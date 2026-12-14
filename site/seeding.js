@@ -7,7 +7,7 @@ import { ELO_K, ELO_START, SEED_MIN_BUDGET, SEED_PAGES, SEED_SERIES_PER_STEP, SE
 import { all, log, one, run } from "./db.js";
 import { playerKey, playerName } from "./pricing.js";
 
-const SEED_RETRY = 1800; // look again at a series with unrated open matches after 30 min
+const SEED_RETRY = 120; // deepen a series that still has unrated open matches every 2 min
 
 export async function seedElo(env, kalshi, data, stamp) {
   if (!env.DB) return { players: 0, series: 0, done: 0, total: 0 };
@@ -31,7 +31,9 @@ export async function seedElo(env, kalshi, data, stamp) {
       if (text.includes("doubles")) return false; // pairs are not single players
       const row = seeded.get(series.ticker);
       const ago = row ? now - Number(row.ts) : Infinity;
-      if (unrated.get(series.ticker)) return ago > SEED_RETRY;
+      // An empty cursor means the whole settled history of this series is read.
+      const exhausted = Boolean(row && row.cursor === "");
+      if (unrated.get(series.ticker)) return !exhausted && ago > SEED_RETRY;
       return !row || ago > SEED_TTL;
     })
     .map((series) => ({ series, weight: (unrated.get(series.ticker) || 0) * 10 }))
@@ -64,6 +66,7 @@ async function seedSeries(env, kalshi, series, known, unrated, stamp, now) {
 
   const markets = [];
   let next = known && known.cursor ? known.cursor : null;
+  let end = next === null && Boolean(known); // history was already read to the end
   const pages = Math.min(SEED_PAGES, Math.max(1, kalshi.budgetLeft() - 2));
   for (let page = 0; page < pages; page += 1) {
     if (kalshi.budgetLeft() < 2) break;
@@ -75,13 +78,17 @@ async function seedSeries(env, kalshi, series, known, unrated, stamp, now) {
     });
     markets.push(...(answer.markets || []));
     next = answer.cursor || null;
-    if (!next) break;
+    if (!next) {
+      end = true;
+      break;
+    }
   }
+  const mark = end ? "" : next;
   if (!markets.length) {
     await run(
       env,
       "INSERT INTO seed_series(ticker, ts, since, cursor) VALUES (?, ?, ?, ?) ON CONFLICT(ticker) DO UPDATE SET ts = excluded.ts, cursor = excluded.cursor",
-      [ticker, now, since, next]
+      [ticker, now, since, mark]
     );
     return 0;
   }
@@ -111,7 +118,7 @@ async function seedSeries(env, kalshi, series, known, unrated, stamp, now) {
     await run(
       env,
       "INSERT INTO seed_series(ticker, ts, since, cursor) VALUES (?, ?, ?, ?) ON CONFLICT(ticker) DO UPDATE SET ts = excluded.ts, cursor = excluded.cursor",
-      [ticker, now, since, next]
+      [ticker, now, since, mark]
     );
     return -1;
   }
@@ -168,7 +175,7 @@ async function seedSeries(env, kalshi, series, known, unrated, stamp, now) {
   await run(
     env,
     "INSERT INTO seed_series(ticker, ts, since, cursor) VALUES (?, ?, ?, ?) ON CONFLICT(ticker) DO UPDATE SET ts = excluded.ts, since = excluded.since, cursor = excluded.cursor",
-    [ticker, now, since, next]
+    [ticker, now, since, mark]
   );
   await log(
     env,
