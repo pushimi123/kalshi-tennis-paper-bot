@@ -3,7 +3,8 @@
 import { DatabaseSync } from "node:sqlite";
 import { rmSync } from "node:fs";
 import worker from "./worker.js";
-import { evaluate, quote, skillFromFutures } from "./pricing.js";
+import { quote, skillFromFutures } from "./pricing.js";
+import { evaluate } from "./model.js";
 
 const DB_FILE = "/tmp/site-engine-test.db";
 try {

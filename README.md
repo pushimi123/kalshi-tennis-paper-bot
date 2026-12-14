@@ -88,7 +88,12 @@ D1 database, bound as `DB`, in both the preview and the production environment.
 ```
 site/manifest.json   Worker entrypoint, modules and assets folder
 site/worker.js       routes: Kalshi reads, live feed, dashboard state, CSV export
-site/engine.js       paper-bet engine and all D1 tables
+site/config.js       rules and constants, the same values as app/config.py
+site/db.js           D1 tables and storage helpers
+site/pricing.js      prices, player strength, bet selection
+site/engine.js       the trading step: settle, seed Elo, price, trade, snapshot
+site/state.js        dashboard state, CSV export, health
+site/test_engine.mjs runs the engine against real Kalshi data on node:sqlite
 site/public/         index.html (dashboard), board.html, dash.js, board.js, CSS
 site/site-id.txt     the site id (not in git)
 ```
