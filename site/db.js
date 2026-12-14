@@ -47,6 +47,12 @@ export async function ensureSchema(env) {
   const statements = SCHEMA.map((text) => env.DB.prepare(text));
   statements.push(env.DB.prepare("INSERT OR IGNORE INTO settings(key, value) VALUES ('paused', '0')"));
   await env.DB.batch(statements);
+  // The seed walks older history with a page cursor; add the column on old databases.
+  try {
+    await env.DB.prepare("ALTER TABLE seed_series ADD COLUMN cursor TEXT").run();
+  } catch {
+    // The column is already there.
+  }
   schemaReady = true;
 }
 

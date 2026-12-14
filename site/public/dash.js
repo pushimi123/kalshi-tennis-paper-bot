@@ -24,16 +24,19 @@ function render(state) {
   $("kpiUnrealized").className = trendClass(bank.unrealized);
   $("kpiTracked").textContent = state.learning.tracked_markets;
   const bot = state.bot;
-  $("kpiRated").textContent = bot.open_markets
-    ? `${bot.priced_markets} of ${bot.open_markets} match markets priced`
+  const singles = bot.priced_markets + bot.unrated_markets;
+  $("kpiRated").textContent = singles
+    ? `${bot.priced_markets} of ${singles} singles markets priced`
     : `${state.learning.rated_players} players rated`;
-  $("coverageLine").textContent = bot.open_markets
-    ? `Rating coverage: ${bot.priced_markets} of ${bot.open_markets} live match markets priced (${fmtPct(
+  $("coverageLine").textContent = singles
+    ? `Rating coverage: ${bot.priced_markets} of ${singles} live singles match markets priced (${fmtPct(
         bot.coverage,
         0
-      )}). Elo history: ${bot.seed_done} of ${bot.seed_total} tennis series seeded. ${
-        bot.unrated_markets
-      } market(s) wait for a rating. The bot prices a match only when both players have one.`
+      )}), so ${bot.unrated_markets} still wait for a rating. Elo history: ${bot.seed_done} of ${
+        bot.seed_total
+      } tennis series seeded. The bot prices a match only when both players have one.${
+        bot.doubles_markets ? ` ${bot.doubles_markets} doubles markets are not priced.` : ""
+      }`
     : `Elo history: ${bot.seed_done} of ${bot.seed_total} tennis series seeded.`;
 
   renderStatus(state);

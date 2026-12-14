@@ -75,6 +75,7 @@ export async function runCycle(env, data, kalshi) {
   await setSetting(env, "open_markets", String(data.counts.match_markets || 0));
   await setSetting(env, "priced_markets", String(data.counts.priced_markets || 0));
   await setSetting(env, "unrated_markets", String(data.counts.unrated_markets || 0));
+  await setSetting(env, "doubles_markets", String(data.counts.doubles_markets || 0));
   await setSetting(env, "open_events", String(data.counts.match_events || 0));
   await setSetting(env, "series_checked", String(data.counts.series_total || 0));
   await setSetting(env, "rated_players", String(data.counts.rated_players || 0));

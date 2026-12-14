@@ -122,9 +122,12 @@ export async function buildState(env, data) {
       open_events: Number(settings.open_events || (data.counts.match_events || 0)),
       priced_markets: Number(settings.priced_markets || 0),
       unrated_markets: Number(settings.unrated_markets || 0),
-      coverage: Number(settings.open_markets || 0)
-        ? round(Number(settings.priced_markets || 0) / Number(settings.open_markets || 1), 4)
-        : 0,
+      coverage: round(
+        Number(settings.priced_markets || 0) /
+          Math.max(1, Number(settings.priced_markets || 0) + Number(settings.unrated_markets || 0)),
+        4
+      ),
+      doubles_markets: Number(settings.doubles_markets || 0),
       seed_done: Number(settings.seed_done || 0),
       seed_total: Number(settings.seed_total || 0),
       series_checked: Number(settings.series_checked || 0),
