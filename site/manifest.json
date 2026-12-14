@@ -1,7 +1,14 @@
 {
   "entrypoint": "worker.js",
   "compatibilityDate": "2026-12-01",
-  "modules": [{ "name": "worker.js", "type": "esm", "path": "worker.js" }],
+  "modules": [
+    { "name": "worker.js", "type": "esm", "path": "worker.js" },
+    { "name": "config.js", "type": "esm", "path": "config.js" },
+    { "name": "db.js", "type": "esm", "path": "db.js" },
+    { "name": "pricing.js", "type": "esm", "path": "pricing.js" },
+    { "name": "engine.js", "type": "esm", "path": "engine.js" },
+    { "name": "state.js", "type": "esm", "path": "state.js" }
+  ],
   "assetsDirectory": "public",
   "spa": false
 }

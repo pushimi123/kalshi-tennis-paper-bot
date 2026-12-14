@@ -139,7 +139,7 @@ function renderErrors(data) {
   if (!errors.length) return;
   const notice = $("notice");
   notice.innerHTML =
-    `Live prices from Kalshi. The page is read-only.<br><strong>Some Kalshi requests failed:</strong> ` +
+    `Live prices from Kalshi. The paper bot runs on this site; the dashboard shows its bankroll.<br><strong>Some Kalshi requests failed:</strong> ` +
     escapeHtml(errors.slice(0, 3).join(" · "));
 }
 

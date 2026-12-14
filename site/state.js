@@ -1,0 +1,222 @@
+// Dashboard state, CSV export and health, all read from D1.
+import {
+  BOT_POLL_SECONDS,
+  BETA_DEFAULT,
+  KELLY_FRACTION,
+  MAX_OPEN_BETS,
+  MAX_PRICE,
+  MAX_STAKE_FRACTION,
+  MIN_EDGE,
+  MIN_MINUTES_TO_CLOSE,
+  MIN_PRICE,
+  STARTING_BANKROLL,
+} from "./config.js";
+import { all, cashBalance, ensureSchema, log, nowIso, one, realizedPnl, round } from "./db.js";
+
+export async function buildState(env, data) {
+  if (!env || !env.DB) return { error: "D1 database is not bound" };
+  await ensureSchema(env);
+  const settings = {};
+  for (const row of await all(env, "SELECT key, value FROM settings")) settings[row.key] = row.value;
+
+  const bets = await all(env, "SELECT * FROM bets ORDER BY id DESC");
+  const openBets = bets.filter((bet) => bet.status === "open");
+  const settledBets = bets.filter((bet) => bet.status === "settled").slice(0, 200);
+  const marks = new Map((data.matches || []).map((row) => [row.ticker, row.mid]));
+  const stored = new Map(
+    (await all(env, "SELECT market_ticker, market_price FROM predictions")).map((row) => [
+      row.market_ticker,
+      row.market_price,
+    ])
+  );
+
+  const openRows = openBets.map((bet) => {
+    const price = marks.get(bet.market_ticker) ?? stored.get(bet.market_ticker) ?? bet.price * 100;
+    const share = bet.side === "yes" ? price / 100 : 1 - price / 100;
+    const value = Number(bet.contracts) * share;
+    const unrealized = round(value - bet.cost - bet.fee, 4);
+    return {
+      id: bet.id,
+      created_at: bet.created_at,
+      event_ticker: bet.event_ticker,
+      market_ticker: bet.market_ticker,
+      tour: bet.tour,
+      event_title: bet.event_title,
+      player: bet.player,
+      side: bet.side,
+      price: bet.price,
+      contracts: bet.contracts,
+      cost: bet.cost,
+      fee: bet.fee,
+      model_prob: bet.model_prob,
+      edge: bet.edge,
+      mark: round(price, 1),
+      value: round(value, 4),
+      unrealized,
+      return_pct: bet.cost ? round(unrealized / (bet.cost + bet.fee), 4) : 0,
+    };
+  });
+
+  const cash = await cashBalance(env);
+  const exposure = round(openRows.reduce((sum, bet) => sum + bet.cost + bet.fee, 0), 4);
+  const openValue = round(openRows.reduce((sum, bet) => sum + bet.value, 0), 4);
+  const equity = round(cash + openValue, 4);
+  const realized = round(await realizedPnl(env), 4);
+  const wins = settledBets.filter((bet) => Number(bet.payout) > Number(bet.cost) + Number(bet.fee)).length;
+
+  const totals = await one(
+    env,
+    "SELECT COUNT(*) AS total, SUM(CASE WHEN status = 'settled' THEN 1 ELSE 0 END) AS settled, SUM(CASE WHEN status = 'settled' AND payout > cost + fee THEN 1 ELSE 0 END) AS wins FROM bets"
+  );
+  const settledCount = totals && totals.settled ? Number(totals.settled) : 0;
+  const winRate = settledCount ? round(Number(totals.wins || 0) / settledCount, 4) : null;
+
+  const calibration = (
+    await all(
+      env,
+      `SELECT MIN(CAST(model_prob * 10 AS INTEGER), 9) AS bucket, COUNT(*) AS n,
+              AVG(model_prob) AS predicted, AVG(outcome) AS actual
+       FROM predictions WHERE outcome IS NOT NULL AND model_prob IS NOT NULL GROUP BY bucket ORDER BY bucket`
+    )
+  ).map((row) => ({
+    label: `${Number(row.bucket) * 10}-${Number(row.bucket) * 10 + 10}%`,
+    n: Number(row.n),
+    predicted: round(Number(row.predicted), 4),
+    actual: round(Number(row.actual), 4),
+  }));
+
+  const brierRow = await one(
+    env,
+    "SELECT AVG((model_prob - outcome) * (model_prob - outcome)) AS brier, COUNT(*) AS n FROM predictions WHERE outcome IS NOT NULL AND model_prob IS NOT NULL"
+  );
+
+  const curve = (await all(env, "SELECT ts, equity FROM snapshots ORDER BY id DESC LIMIT 400")).reverse();
+
+  const watchlist = (
+    await all(
+      env,
+      `SELECT market_ticker, event_title, tour, player, model_prob, market_price, close_time, updated_at
+       FROM predictions WHERE outcome IS NULL AND model_prob IS NOT NULL AND market_price IS NOT NULL
+       ORDER BY (model_prob - market_price / 100.0) DESC LIMIT 40`
+    )
+  ).map((row) => ({ ...row, edge: round(Number(row.model_prob) - Number(row.market_price) / 100, 4) }));
+
+  const trackedRow = await one(env, "SELECT COUNT(*) AS n FROM predictions");
+  const logs = await all(env, "SELECT ts, level, message FROM log ORDER BY id DESC LIMIT 80");
+  const beta = Number(settings.beta || BETA_DEFAULT);
+
+  return {
+    now: nowIso(),
+    paper: true,
+    paused: settings.paused === "1",
+    bot: {
+      last_cycle: settings.last_cycle || null,
+      cycles: Number(settings.cycles || 0),
+      open_markets: Number(settings.open_markets || (data.counts.match_markets || 0)),
+      open_events: Number(settings.open_events || (data.counts.match_events || 0)),
+      series_checked: Number(settings.series_checked || 0),
+      rated_players: Number(settings.rated_players || 0),
+      beta,
+      last_error: settings.last_error || null,
+      last_error_ts: settings.last_error_ts || null,
+      poll_seconds: BOT_POLL_SECONDS,
+      runtime: "Cloudflare Worker + D1",
+    },
+    bankroll: {
+      starting: STARTING_BANKROLL,
+      cash: round(cash, 4),
+      equity,
+      realized,
+      unrealized: round(openValue - exposure, 4),
+      exposure,
+      open_bets: openRows.length,
+      total_bets: totals ? Number(totals.total) : 0,
+      settled_bets: settledCount,
+      wins,
+      win_rate: winRate,
+      roi: round((equity - STARTING_BANKROLL) / STARTING_BANKROLL, 4),
+    },
+    open_bets: openRows,
+    history: settledBets.map((bet) => ({
+      id: bet.id,
+      settled_at: bet.settled_at,
+      event_title: bet.event_title,
+      tour: bet.tour,
+      player: bet.player,
+      side: bet.side,
+      price: bet.price,
+      contracts: bet.contracts,
+      model_prob: bet.model_prob,
+      edge: bet.edge,
+      payout: bet.payout,
+      pnl: bet.pnl,
+    })),
+    watchlist,
+    calibration,
+    learning: {
+      brier: brierRow && brierRow.brier !== null ? round(Number(brierRow.brier), 4) : null,
+      samples: brierRow ? Number(brierRow.n) : 0,
+      tracked_markets: trackedRow ? Number(trackedRow.n) : 0,
+      rated_players: Number(settings.rated_players || 0),
+      beta,
+    },
+    equity_curve: curve.length
+      ? curve.map((row) => ({ ts: row.ts, equity: Number(row.equity) }))
+      : [{ ts: nowIso(), equity: STARTING_BANKROLL }],
+    log: logs,
+    params: {
+      min_edge: MIN_EDGE,
+      min_price: MIN_PRICE,
+      max_price: MAX_PRICE,
+      kelly_fraction: KELLY_FRACTION,
+      max_stake_fraction: MAX_STAKE_FRACTION,
+      max_open_bets: MAX_OPEN_BETS,
+      min_minutes_to_close: MIN_MINUTES_TO_CLOSE,
+    },
+    account: null,
+    kalshi_env: "prod",
+  };
+}
+
+export async function setPaused(env, paused) {
+  await ensureSchema(env);
+  await one(env, "SELECT 1 AS hit FROM settings WHERE key = 'paused'");
+  await env.DB.prepare(
+    "INSERT INTO settings(key, value) VALUES ('paused', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+  )
+    .bind(paused ? "1" : "0")
+    .run();
+  await log(env, "info", paused ? "Bot paused by user" : "Bot resumed by user", nowIso());
+  return paused;
+}
+
+export async function exportCsv(env, table) {
+  await ensureSchema(env);
+  const rows =
+    table === "bets"
+      ? await all(env, "SELECT * FROM bets ORDER BY id")
+      : await all(env, "SELECT * FROM predictions ORDER BY updated_at DESC LIMIT 20000");
+  if (!rows.length) return "\n";
+  const columns = Object.keys(rows[0]);
+  const escape = (value) => {
+    const text = value === null || value === undefined ? "" : String(value);
+    return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  };
+  return [columns.join(","), ...rows.map((row) => columns.map((column) => escape(row[column])).join(","))].join("\n");
+}
+
+export async function health(env) {
+  if (!env || !env.DB) return { ok: false, error: "D1 database is not bound" };
+  await ensureSchema(env);
+  const settings = {};
+  for (const row of await all(env, "SELECT key, value FROM settings")) settings[row.key] = row.value;
+  const seconds = settings.last_cycle ? (Date.now() - Date.parse(settings.last_cycle)) / 1000 : null;
+  return {
+    ok: seconds !== null && seconds < 300,
+    last_cycle: settings.last_cycle || null,
+    cycles: Number(settings.cycles || 0),
+    seconds_since_cycle: seconds === null ? null : Math.round(seconds),
+    last_error: settings.last_error || null,
+    paused: settings.paused === "1",
+  };
+}

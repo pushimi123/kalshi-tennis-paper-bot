@@ -1,12 +1,18 @@
-// Live Kalshi tennis board.
-// The browser cannot call Kalshi directly (Kalshi answers 403 when a browser Origin
-// header is present), so this Worker makes the read-only calls and returns JSON.
+// Live Kalshi tennis board + paper-bet dashboard, running on a Worker with D1.
+//
+// The browser cannot call Kalshi directly (Kalshi answers 403 when a browser
+// Origin header is present), so this Worker makes every read-only call.
 //
 // Two Kalshi/Cloudflare limits shape the design:
-//   * a Worker call may make only a handful of outbound requests, and
+//   * one Worker call may make only about 20 outbound requests, and
 //   * Kalshi rate-limits bursts with HTTP 429.
-// So the Worker stores one snapshot per tennis series in D1, refreshes only the
-// stalest few series per call, and always serves the newest snapshot it has.
+// So each series snapshot is stored in D1, only the stalest few series are
+// refreshed per call, and the newest snapshot is always served.
+import { ensureSchema, nowIso } from "./db.js";
+import { runCycle } from "./engine.js";
+import { attachModel, playerName, quote } from "./pricing.js";
+import { buildState, exportCsv, health, setPaused } from "./state.js";
+
 const BASE = "https://external-api.kalshi.com/trade-api/v2";
 
 const TENNIS_WORDS = ["tennis", "atp", "wta", "itf", "challenger", "davis cup", "united cup", "laver cup", "six kings"];
@@ -22,16 +28,16 @@ const SERIES_TTL = 120; // seconds a series snapshot stays fresh
 const FUTURES_TTL = 120;
 const SERIES_LIST_TTL = 6 * 3600;
 const MAX_REFRESH_PER_CALL = 12;
+const MAX_CALLS = 19; // Kalshi fails a Worker call at 21 outbound requests
 const PACE_MS = 300;
+const FEED_CACHE_MS = 20 * 1000;
 
-const SCHEMA = "CREATE TABLE IF NOT EXISTS series_cache (key TEXT PRIMARY KEY, ts INTEGER NOT NULL, body TEXT NOT NULL)";
-const memory = new Map();
-let schemaReady = false;
-
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let callsMade = 0;
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 async function getJson(path, params) {
+  if (callsMade >= MAX_CALLS) throw new Error(`Too many subrequests: ${path} skipped`);
   const url = new URL(BASE + path);
   for (const [key, value] of Object.entries(params || {})) {
     if (value !== undefined && value !== null) url.searchParams.set(key, String(value));
@@ -40,7 +46,7 @@ async function getJson(path, params) {
     if (callsMade > 0) await sleep(PACE_MS);
     callsMade += 1;
     const res = await fetch(url.toString(), {
-      headers: { Accept: "application/json", "User-Agent": "kalshi-tennis-board/1.0" },
+      headers: { Accept: "application/json", "User-Agent": "kalshi-tennis-board/1.1" },
     });
     if (res.status === 429 && attempt === 0) {
       await res.body?.cancel();
@@ -57,17 +63,18 @@ async function getJson(path, params) {
 }
 
 async function storeReady(env) {
-  if (!env || !env.DB || schemaReady) return;
-  await env.DB.prepare(SCHEMA).run();
-  schemaReady = true;
+  if (!env || !env.DB) return;
+  await ensureSchema(env);
 }
 
 // Load every snapshot once per call: 25 small rows is cheaper than one query per series.
 async function loadStore(env) {
-  const snapshots = new Map(memory);
+  const snapshots = new Map();
   if (!env || !env.DB) return snapshots;
   await storeReady(env);
-  const { results } = await env.DB.prepare("SELECT key, ts, body FROM series_cache").all();
+  const { results } = await env.DB.prepare("SELECT key, ts, body FROM series_cache")
+    .all()
+    .catch(() => ({ results: [] }));
   for (const row of results || []) {
     try {
       snapshots.set(row.key, { ts: Number(row.ts), value: JSON.parse(row.body) });
@@ -80,9 +87,7 @@ async function loadStore(env) {
 
 async function save(env, snapshots, key, value) {
   const ts = nowSeconds();
-  const entry = { ts, value };
-  snapshots.set(key, entry);
-  memory.set(key, entry);
+  snapshots.set(key, { ts, value });
   if (!env || !env.DB) return;
   try {
     await env.DB.prepare(
@@ -114,57 +119,6 @@ function tourFor(series) {
   return text.includes("women") || text.includes("wta") ? "WTA" : "ATP";
 }
 
-function cents(market, field) {
-  const raw = market[`${field}_dollars`];
-  if (raw === undefined || raw === null || raw === "") return null;
-  const value = Number(raw);
-  return Number.isFinite(value) ? Math.round(value * 10000) / 100 : null;
-}
-
-function volume(market) {
-  for (const field of ["volume_fp", "volume_24h_fp", "open_interest_fp"]) {
-    const value = Number(market[field]);
-    if (Number.isFinite(value)) return value;
-  }
-  return 0;
-}
-
-function playerName(market) {
-  for (const field of ["yes_sub_title", "no_sub_title", "title"]) {
-    let value = (market[field] || "").trim();
-    if (!value) continue;
-    for (const suffix of [" wins", " win"]) {
-      if (value.toLowerCase().endsWith(suffix)) value = value.slice(0, -suffix.length).trim();
-    }
-    if (["yes", "no", ""].includes(value.toLowerCase())) continue;
-    return value;
-  }
-  return null;
-}
-
-function quote(market) {
-  const bid = cents(market, "yes_bid");
-  const ask = cents(market, "yes_ask");
-  const last = cents(market, "last_price");
-  let mid = null;
-  if (bid !== null && ask !== null && ask > 0) mid = Math.round(((bid + ask) / 2) * 100) / 100;
-  else if (last !== null && last > 0) mid = last;
-  else if (ask !== null) mid = ask;
-  else mid = bid;
-  return {
-    ticker: market.ticker,
-    player: playerName(market),
-    status: market.status,
-    bid,
-    ask,
-    last,
-    mid,
-    volume: Math.round(volume(market)),
-    open_interest: Math.round(Number(market.open_interest_fp) || 0),
-    close_time: market.close_time || null,
-  };
-}
-
 function groupEvents(markets) {
   const byEvent = new Map();
   for (const market of markets) {
@@ -178,12 +132,16 @@ function groupEvents(markets) {
     const names = [...new Set(group.map(playerName).filter(Boolean))].sort();
     if (names.length < 2) continue;
     const key = `${names.join("|")}|${group[0].close_time || ""}`;
-    const rows = group.map((market) => ({
-      ...quote(market),
-      tour: market._tour,
-      series: market._series,
-      series_age: market._age,
-    }));
+    const rows = group.map((market) => {
+      const priced = quote(market);
+      return {
+        ...priced,
+        tour: market._tour,
+        series: market._series,
+        series_age: market._age,
+        event_title: names.slice(0, 2).join(" vs "),
+      };
+    });
     const entry = {
       title: names.slice(0, 2).join(" vs "),
       tour: group[0]._tour,
@@ -235,7 +193,9 @@ async function getFutures(env, snapshots, errors) {
   for (const [seriesTicker, tour] of [["KXATP", "ATP"], ["KXWTA", "WTA"]]) {
     try {
       const eventsPage = await getJson("/events", { series_ticker: seriesTicker, status: "open", limit: 200 });
-      const titles = new Map((eventsPage.events || []).map((event) => [event.event_ticker, event.title || event.event_ticker]));
+      const titles = new Map(
+        (eventsPage.events || []).map((event) => [event.event_ticker, event.title || event.event_ticker])
+      );
       const page = await getJson("/markets", { series_ticker: seriesTicker, status: "open", limit: 200 });
       for (const market of page.markets || []) {
         rows.push({
@@ -259,7 +219,14 @@ async function getFutures(env, snapshots, errors) {
 async function buildFeed(env) {
   const stamp = nowSeconds();
   const errors = [];
-  const data = { fetched_at: new Date().toISOString(), source: "Kalshi Trade API v2", errors, counts: {}, matches: [], futures: [] };
+  const data = {
+    fetched_at: nowIso(),
+    source: "Kalshi Trade API v2",
+    errors,
+    counts: {},
+    matches: [],
+    futures: [],
+  };
   const snapshots = await loadStore(env);
 
   // Futures first: only four calls, and they must not be starved by the match scan.
@@ -272,6 +239,8 @@ async function buildFeed(env) {
 
   const series = await getSeriesList(env, snapshots, errors);
   data.counts.series_total = series.length;
+  data.counts.match_series = series.length;
+  data.series = series.map((item) => ({ ticker: item.ticker, title: item.title || item.ticker }));
 
   const stale = series
     .map((item) => {
@@ -284,17 +253,15 @@ async function buildFeed(env) {
 
   let refreshed = 0;
   for (const entry of stale) {
+    if (callsMade >= MAX_CALLS - 6) break; // keep room for settlement and history seed
     const ticker = entry.item.ticker;
     try {
       const page = await getJson("/markets", { series_ticker: ticker, status: "open", limit: 200 });
       const markets = (page.markets || []).filter((market) => market.status === "active");
       await save(env, snapshots, `series/${ticker}`, markets);
-      entry.hit = snapshots.get(`series/${ticker}`);
-      entry.age = 0;
       refreshed += 1;
     } catch (err) {
       errors.push(`${ticker}: ${err.message}`);
-      // Once the outbound request budget is gone, every later call fails the same way.
       if (err.message.includes("Too many subrequests")) break;
     }
   }
@@ -321,6 +288,7 @@ async function buildFeed(env) {
   data.counts.match_events = events.length;
   data.counts.series_fresh = fresh;
   data.counts.series_refreshed = refreshed;
+  data.counts.refresh_pending = Math.max(0, stale.length - refreshed);
   data.counts.series_pending = missing.length;
   data.counts.oldest_series_seconds = series.reduce((max, item) => {
     const hit = snapshots.get(`series/${item.ticker}`);
@@ -329,17 +297,59 @@ async function buildFeed(env) {
   return data;
 }
 
+// One feed for both routes. A dashboard load calls /api/state and /api/live together.
+let feedCache = { ts: 0, data: null };
+
+async function getFeed(env) {
+  const ttl = Number(env.FEED_CACHE_MS ?? FEED_CACHE_MS);
+  if (feedCache.data && Date.now() - feedCache.ts < ttl) return feedCache.data;
+  callsMade = 0;
+  const data = await buildFeed(env);
+  await attachModel(env, data);
+  try {
+    await runCycle(env, data, { getJson, budgetLeft: () => MAX_CALLS - callsMade });
+  } catch (err) {
+    data.errors.push(`engine: ${err.message}`);
+  }
+  feedCache = { ts: Date.now(), data };
+  return data;
+}
+
+const json = (body, status = 200) =>
+  Response.json(body, { status, headers: { "cache-control": "no-store" } });
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (url.pathname === "/api/live") {
-      try {
-        const data = await buildFeed(env);
-        return Response.json(data, { headers: { "cache-control": "no-store" } });
-      } catch (err) {
-        return Response.json({ error: `${err.name}: ${err.message}` }, { status: 502, headers: { "cache-control": "no-store" } });
+    try {
+      if (url.pathname === "/api/live") {
+        return json(await getFeed(env));
       }
+      if (url.pathname === "/api/state") {
+        return json(await buildState(env, await getFeed(env)));
+      }
+      if (url.pathname === "/api/health") {
+        return json(await health(env));
+      }
+      if (url.pathname === "/api/pause") {
+        if (request.method !== "POST") return json({ error: "POST only" }, 405);
+        const paused = url.searchParams.get("paused") !== "0";
+        await setPaused(env, paused);
+        return json({ paused });
+      }
+      if (url.pathname === "/api/export/bets.csv" || url.pathname === "/api/export/predictions.csv") {
+        const table = url.pathname.includes("bets") ? "bets" : "predictions";
+        return new Response(await exportCsv(env, table), {
+          headers: {
+            "content-type": "text/csv; charset=utf-8",
+            "content-disposition": `attachment; filename=${table}.csv`,
+            "cache-control": "no-store",
+          },
+        });
+      }
+      return env.ASSETS.fetch(request);
+    } catch (err) {
+      return json({ error: `${err.name}: ${err.message}` }, 502);
     }
-    return env.ASSETS.fetch(request);
   },
 };
