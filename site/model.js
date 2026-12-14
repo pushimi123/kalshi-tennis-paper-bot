@@ -34,8 +34,12 @@ export function skillFor(skills, elo, name, tour) {
   const futures = skills.get(key);
   const entry = elo.get(key);
   let eloSkill = null;
-  if (entry && entry.matches >= ELO_MIN_MATCHES) {
-    eloSkill = ((entry.rating - ELO_START) * Math.log(10)) / 400;
+  // A player below ELO_MIN_MATCHES keeps a provisional rating: the same skill
+  // gap, shrunk toward zero in proportion to the matches seen. That prices a
+  // new player without trusting one lucky result.
+  if (entry && entry.matches > 0) {
+    const raw = ((entry.rating - ELO_START) * Math.log(10)) / 400;
+    eloSkill = raw * Math.min(1, entry.matches / ELO_MIN_MATCHES);
   }
   if (eloSkill !== null && futures !== undefined) return ELO_BLEND * eloSkill + (1 - ELO_BLEND) * futures;
   if (eloSkill !== null) return eloSkill;
@@ -69,6 +73,7 @@ export async function attachModel(env, data) {
     }
   }
   const eloRated = [...elo.values()].filter((entry) => entry.matches >= ELO_MIN_MATCHES).length;
+  const provisional = [...elo.values()].filter((entry) => entry.matches > 0 && entry.matches < ELO_MIN_MATCHES).length;
   // Doubles markets can never be priced from single-player ratings, so they are
   // counted apart and do not lower the coverage figure.
   let priced = 0;
@@ -88,6 +93,7 @@ export async function attachModel(env, data) {
   data.counts.doubles_markets = doubles;
   data.counts.singles_markets = priced + unrated;
   data.counts.rated_players = futures.players + eloRated;
+  data.counts.provisional_players = provisional;
   data.counts.beta = beta;
   data.counts.tournaments = futures.tournaments;
   return { beta, skills: futures.skills, elo };
