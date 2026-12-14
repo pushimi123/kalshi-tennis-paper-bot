@@ -15,7 +15,7 @@ function render(state) {
   $("kpiRealized").className = trendClass(bank.realized);
   $("kpiWins").textContent = bank.settled_bets
     ? `${bank.wins} won of ${bank.settled_bets} · win rate ${fmtPct(bank.win_rate)}`
-    : "no settled bets yet";
+    : "no closed bets yet";
   $("kpiExposure").textContent = fmtMoney(bank.exposure);
   $("kpiOpen").textContent = bank.open_bets
     ? `${bank.open_bets} open bet${bank.open_bets > 1 ? "s" : ""}`
@@ -23,7 +23,18 @@ function render(state) {
   $("kpiUnrealized").textContent = fmtSigned(bank.unrealized);
   $("kpiUnrealized").className = trendClass(bank.unrealized);
   $("kpiTracked").textContent = state.learning.tracked_markets;
-  $("kpiRated").textContent = `${state.learning.rated_players} players rated`;
+  const bot = state.bot;
+  $("kpiRated").textContent = bot.open_markets
+    ? `${bot.priced_markets} of ${bot.open_markets} match markets priced`
+    : `${state.learning.rated_players} players rated`;
+  $("coverageLine").textContent = bot.open_markets
+    ? `Rating coverage: ${bot.priced_markets} of ${bot.open_markets} live match markets priced (${fmtPct(
+        bot.coverage,
+        0
+      )}). Elo history: ${bot.seed_done} of ${bot.seed_total} tennis series seeded. ${
+        bot.unrated_markets
+      } market(s) wait for a rating. The bot prices a match only when both players have one.`
+    : `Elo history: ${bot.seed_done} of ${bot.seed_total} tennis series seeded.`;
 
   renderStatus(state);
   renderChart(state.equity_curve, bank.starting);
@@ -44,7 +55,8 @@ function render(state) {
   $("paramsLine").textContent =
     `Rules: edge ≥ ${fmtPct(p.min_edge, 1)} · price ${fmtPct(p.min_price)}–${fmtPct(p.max_price)} · ` +
     `quarter Kelly capped at ${fmtPct(p.max_stake_fraction)} of equity · max ${p.max_open_bets} open bets · ` +
-    `pre-match only (${Math.round(p.min_minutes_to_close / 60)}h before market close).`;
+    `pre-match only (${Math.round(p.min_minutes_to_close / 60)}h before market close) · ` +
+    `sell at +${fmtPct(p.take_profit_return, 0)} when the edge is gone · stop at −${fmtPct(p.stop_loss_return, 0)}.`;
 
   const notice = $("notice");
   notice.textContent = `Simulated ${fmtMoney(bank.starting)} bankroll. The bot reads live Kalshi prices and records paper bets — no real orders are sent.`;

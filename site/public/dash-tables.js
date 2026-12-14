@@ -1,4 +1,4 @@
-// Open bets, model vs market, settled bets and the activity log.
+// Open bets, model vs market, closed bets and the activity log.
 import { $, escapeHtml, fmtDate, fmtEdge, fmtMoney, fmtPct, fmtSigned, timeAgo, trendClass } from "./dash-format.js";
 
 export function renderOpenBets(bets) {
@@ -46,7 +46,8 @@ export function renderWatchlist(rows, bot) {
     empty.hidden = false;
     empty.innerHTML =
       `<strong>No match markets priced yet.</strong> The bot checks Kalshi tennis match markets every ${bot.poll_seconds || 60}s ` +
-      `and prices a match only when both players have a rating. It last saw ${bot.open_markets || 0} open match markets.`;
+      `and prices a match only when both players have a rating. It last saw ${bot.open_markets || 0} open match markets ` +
+      `and priced ${bot.priced_markets || 0} of them. Elo history is seeded for ${bot.seed_done || 0} of ${bot.seed_total || 0} series.`;
     return;
   }
   empty.hidden = true;
@@ -75,7 +76,10 @@ export function renderHistory(rows) {
   const table = $("history");
   const empty = $("historyEmpty");
   const won = rows.filter((r) => r.payout > 0).length;
-  $("historySummary").textContent = rows.length ? `${won} won / ${rows.length} settled` : "none";
+  const sold = rows.filter((r) => r.kind === "sold").length;
+  $("historySummary").textContent = rows.length
+    ? `${won} won / ${rows.length} closed${sold ? ` · ${sold} sold early` : ""}`
+    : "none";
   if (!rows.length) {
     table.innerHTML = "";
     empty.hidden = false;
@@ -84,13 +88,13 @@ export function renderHistory(rows) {
   empty.hidden = true;
   table.innerHTML = `
     <thead><tr>
-      <th>Settled</th><th>Match</th><th>Side</th><th>Player</th><th class="right">Entry</th>
+      <th>Closed</th><th>Match</th><th>Side</th><th>Player</th><th class="right">Entry</th>
       <th class="right">Model</th><th class="right">P&amp;L</th>
     </tr></thead>
     <tbody>${rows
       .map(
         (r) => `<tr>
-        <td class="muted">${fmtDate(r.settled_at)}</td>
+        <td class="muted">${fmtDate(r.settled_at)}${r.kind === "sold" ? ' <span class="pill tour">sold</span>' : ""}</td>
         <td class="title-cell">${escapeHtml(r.event_title)}</td>
         <td><span class="pill ${r.side}">${r.side.toUpperCase()}</span></td>
         <td>${escapeHtml(r.player)}</td>
