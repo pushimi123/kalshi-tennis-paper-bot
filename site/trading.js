@@ -1,11 +1,5 @@
 // Paper trading: mark open bets, store predictions, pick bets, snapshot equity.
-import {
-  BETA_DEFAULT,
-  MAX_OPEN_BETS,
-  MIN_EDGE,
-  MIN_PRICE,
-  MAX_PRICE,
-} from "./config.js";
+import { BETA_DEFAULT, MAX_OPEN_BETS } from "./config.js";
 import { all, cashBalance, log, realizedPnl, round, run } from "./db.js";
 import { evaluate, sigmoid } from "./model.js";
 
@@ -175,5 +169,3 @@ export async function snapshot(env, data, stamp) {
     round(await realizedPnl(env), 4),
   ]);
 }
-
-export const TRADING_RULES = { MIN_EDGE, MIN_PRICE, MAX_PRICE, MAX_OPEN_BETS };

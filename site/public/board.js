@@ -134,15 +134,6 @@ function renderFutures(data) {
   table.innerHTML = `<thead><tr><th>Player</th><th class="right">Bid</th><th class="right">Ask</th><th class="right">Mid</th><th class="right">Last</th><th class="right">Volume</th><th>Closes</th></tr></thead><tbody>${body}</tbody>`;
 }
 
-function renderErrors(data) {
-  const errors = data.errors || [];
-  if (!errors.length) return;
-  const notice = $("notice");
-  notice.innerHTML =
-    `Live prices from Kalshi. The paper bot runs on this site; the dashboard shows its bankroll.<br><strong>Some Kalshi requests failed:</strong> ` +
-    escapeHtml(errors.slice(0, 3).join(" · "));
-}
-
 async function refresh() {
   try {
     const res = await fetch("/api/live", { cache: "no-store" });
@@ -150,7 +141,6 @@ async function refresh() {
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
     renderMatches(data);
     renderFutures(data);
-    renderErrors(data);
     const fetched = new Date(data.fetched_at);
     setStatus(true, `live · ${fetched.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`);
   } catch (err) {

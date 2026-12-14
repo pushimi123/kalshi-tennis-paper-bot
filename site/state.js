@@ -180,11 +180,11 @@ export async function buildState(env, data) {
 
 export async function setPaused(env, paused) {
   await ensureSchema(env);
-  await one(env, "SELECT 1 AS hit FROM settings WHERE key = 'paused'");
+  const value = paused ? "1" : "0";
   await env.DB.prepare(
     "INSERT INTO settings(key, value) VALUES ('paused', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
   )
-    .bind(paused ? "1" : "0")
+    .bind(value)
     .run();
   await log(env, "info", paused ? "Bot paused by user" : "Bot resumed by user", nowIso());
   return paused;

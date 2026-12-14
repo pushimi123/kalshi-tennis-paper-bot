@@ -76,9 +76,10 @@ the live price board is `site/public/board.html`.
 - Pause / resume, activity log, CSV export of bets and predictions.
 - **Live Kalshi data** card: current bid, ask, mid, last price, volume, open interest and
   model probability for every active tennis match market, plus the tournament markets.
-  `GET /api/live` returns the same JSON (5-second cache).
-- The card and the engine call the same function (`app/pricing.py`) to read prices and
-  to make model probabilities, so the two can never show different numbers for one market.
+  `GET /api/live` returns the same JSON.
+- The card and the engine call the same function (`app/pricing.py` locally,
+  `site/pricing.js` on the site) to read prices and to make model probabilities, so the
+  two can never show different numbers for one market.
 
 ## Deploy the site
 
@@ -86,15 +87,21 @@ The site lives in `site/` and is a Cloudflare Worker plus static files. It needs
 D1 database, bound as `DB`, in both the preview and the production environment.
 
 ```
-site/manifest.json   Worker entrypoint, modules and assets folder
+site/manifest.json   Worker entrypoint, module list and assets folder
 site/worker.js       routes: Kalshi reads, live feed, dashboard state, CSV export
+site/kalshi.js       read-only Kalshi client with the call budget
+site/feed.js         series discovery and per-series snapshots in D1
 site/config.js       rules and constants, the same values as app/config.py
 site/db.js           D1 tables and storage helpers
-site/pricing.js      prices, player strength, bet selection
-site/engine.js       the trading step: settle, seed Elo, price, trade, snapshot
+site/pricing.js      the one price reader plus futures strength
+site/model.js        Elo, skill blend, win probability and the bet rule
+site/settle.js       settle paper bets from the Kalshi result
+site/seeding.js      incremental Elo seed from settled matches
+site/trading.js      predictions, bet placement, snapshots
+site/engine.js       one trading step per request
 site/state.js        dashboard state, CSV export, health
 site/test_engine.mjs runs the engine against real Kalshi data on node:sqlite
-site/public/         index.html (dashboard), board.html, dash.js, board.js, CSS
+site/public/         index.html (dashboard), board.html, dash-*.js, board.js, CSS
 site/site-id.txt     the site id (not in git)
 ```
 
@@ -120,9 +127,9 @@ node site/test_engine.mjs
 ## The engine on the site
 
 The Python bot needs a process and a file. A Site has neither: it runs a Worker for
-a request and nothing in between. So `site/engine.js` is a port of
-`app/engine.py`, `app/pricing.py`, `app/strategy.py` and `app/ratings.py` that keeps
-its state in D1 and runs one **step** per request, at most once a minute:
+a request and nothing in between. So the `site/` modules are a port of
+`app/engine.py`, `app/pricing.py`, `app/strategy.py` and `app/ratings.py` that keep
+their state in D1 and run one **step** per request, at most once a minute:
 
 1. Read futures markets (KXATP, KXWTA) and turn the prices into player strength.
 2. Settle open paper bets from the Kalshi result.

@@ -1,12 +1,11 @@
 // One trading step. A Site has no process, so one Worker request runs one step,
 // at most once a minute: settle, seed history, price, trade, snapshot.
 import { BETA_DEFAULT, CYCLE_SECONDS, PREDICT_SECONDS, SNAPSHOT_SECONDS } from "./config.js";
-import { ensureSchema, getSetting, log, one, setSetting } from "./db.js";
+import { ensureSchema, getSetting, log, nowIso, one, setSetting } from "./db.js";
 import { attachModel } from "./model.js";
 import { seedElo } from "./seeding.js";
 import { settle } from "./settle.js";
 import { fitBeta, recordPredictions, snapshot, trade } from "./trading.js";
-import { nowIso } from "./db.js";
 
 export async function runCycle(env, data, kalshi) {
   if (!env || !env.DB) return null;

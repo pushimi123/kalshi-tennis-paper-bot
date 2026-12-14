@@ -3,6 +3,21 @@
 //
 // quote() and attachModel() are the only price path: the live board reads the
 // same rows the engine trades on.
+import {
+  BETA_DEFAULT,
+  ELO_BLEND,
+  ELO_MIN_MATCHES,
+  ELO_START,
+  KELLY_FRACTION,
+  MAX_PRICE,
+  MAX_STAKE_FRACTION,
+  MIN_EDGE,
+  MIN_MINUTES_TO_CLOSE,
+  MIN_PRICE,
+  MIN_STAKE,
+  MIN_VOLUME_CONTRACTS,
+} from "./config.js";
+import { all, getSetting, round } from "./db.js";
 
 export function dollars(value) {
   if (value === undefined || value === null || value === "") return null;
