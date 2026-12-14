@@ -42,6 +42,15 @@ async function updateElo(env, eventTicker, markets, stamp) {
     losers[0],
     stamp,
   ]);
+  // Dated result for the fatigue and form signals (one match day per player).
+  const day = stamp.slice(0, 10);
+  for (const [name, result] of [[winners[0], "W"], [losers[0], "L"]]) {
+    await run(
+      env,
+      "INSERT OR IGNORE INTO player_recent(player_key, tour, day, result) VALUES (?, ?, ?, ?)",
+      [playerKey(name), tour, day, result]
+    );
+  }
   await log(env, "info", `Elo updated: ${winners[0]} beat ${losers[0]} (${tour})`, stamp);
 }
 
