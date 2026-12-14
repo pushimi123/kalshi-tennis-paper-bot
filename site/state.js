@@ -2,6 +2,7 @@
 import {
   BOT_POLL_SECONDS,
   BETA_DEFAULT,
+  HOLD_EDGE,
   KELLY_FRACTION,
   MAX_OPEN_BETS,
   MAX_PRICE,
@@ -10,6 +11,8 @@ import {
   MIN_MINUTES_TO_CLOSE,
   MIN_PRICE,
   STARTING_BANKROLL,
+  STOP_LOSS_RETURN,
+  TAKE_PROFIT_RETURN,
 } from "./config.js";
 import { all, cashBalance, ensureSchema, log, nowIso, one, realizedPnl, round } from "./db.js";
 
@@ -21,7 +24,9 @@ export async function buildState(env, data) {
 
   const bets = await all(env, "SELECT * FROM bets ORDER BY id DESC");
   const openBets = bets.filter((bet) => bet.status === "open");
-  const settledBets = bets.filter((bet) => bet.status === "settled").slice(0, 200);
+  const settledBets = bets
+    .filter((bet) => bet.status === "settled" || bet.status === "sold")
+    .slice(0, 200);
   const marks = new Map((data.matches || []).map((row) => [row.ticker, row.mid]));
   const stored = new Map(
     (await all(env, "SELECT market_ticker, market_price FROM predictions")).map((row) => [
@@ -63,10 +68,11 @@ export async function buildState(env, data) {
   const equity = round(cash + openValue, 4);
   const realized = round(await realizedPnl(env), 4);
   const wins = settledBets.filter((bet) => Number(bet.payout) > Number(bet.cost) + Number(bet.fee)).length;
+  const soldCount = settledBets.filter((bet) => bet.status === "sold").length;
 
   const totals = await one(
     env,
-    "SELECT COUNT(*) AS total, SUM(CASE WHEN status = 'settled' THEN 1 ELSE 0 END) AS settled, SUM(CASE WHEN status = 'settled' AND payout > cost + fee THEN 1 ELSE 0 END) AS wins FROM bets"
+    "SELECT COUNT(*) AS total, SUM(CASE WHEN status IN ('settled', 'sold') THEN 1 ELSE 0 END) AS settled, SUM(CASE WHEN status IN ('settled', 'sold') AND payout > cost + fee THEN 1 ELSE 0 END) AS wins FROM bets"
   );
   const settledCount = totals && totals.settled ? Number(totals.settled) : 0;
   const winRate = settledCount ? round(Number(totals.wins || 0) / settledCount, 4) : null;
@@ -114,6 +120,13 @@ export async function buildState(env, data) {
       cycles: Number(settings.cycles || 0),
       open_markets: Number(settings.open_markets || (data.counts.match_markets || 0)),
       open_events: Number(settings.open_events || (data.counts.match_events || 0)),
+      priced_markets: Number(settings.priced_markets || 0),
+      unrated_markets: Number(settings.unrated_markets || 0),
+      coverage: Number(settings.open_markets || 0)
+        ? round(Number(settings.priced_markets || 0) / Number(settings.open_markets || 1), 4)
+        : 0,
+      seed_done: Number(settings.seed_done || 0),
+      seed_total: Number(settings.seed_total || 0),
       series_checked: Number(settings.series_checked || 0),
       rated_players: Number(settings.rated_players || 0),
       beta,
@@ -132,6 +145,7 @@ export async function buildState(env, data) {
       open_bets: openRows.length,
       total_bets: totals ? Number(totals.total) : 0,
       settled_bets: settledCount,
+      sold_bets: soldCount,
       wins,
       win_rate: winRate,
       roi: round((equity - STARTING_BANKROLL) / STARTING_BANKROLL, 4),
@@ -150,6 +164,7 @@ export async function buildState(env, data) {
       edge: bet.edge,
       payout: bet.payout,
       pnl: bet.pnl,
+      kind: bet.status,
     })),
     watchlist,
     calibration,
@@ -172,6 +187,9 @@ export async function buildState(env, data) {
       max_stake_fraction: MAX_STAKE_FRACTION,
       max_open_bets: MAX_OPEN_BETS,
       min_minutes_to_close: MIN_MINUTES_TO_CLOSE,
+      take_profit_return: TAKE_PROFIT_RETURN,
+      stop_loss_return: STOP_LOSS_RETURN,
+      hold_edge: HOLD_EDGE,
     },
     account: null,
     kalshi_env: "prod",
