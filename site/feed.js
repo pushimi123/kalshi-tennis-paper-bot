@@ -1,5 +1,6 @@
 // The live tennis feed: which Kalshi series are tennis matches, one snapshot per
 // series in D1, and the grouped match rows the board and the engine share.
+import { MAX_REFRESH_PER_CALL } from "./config.js";
 import { ensureSchema, nowIso } from "./db.js";
 import { budgetLeft, getJson, MAX_CALLS } from "./kalshi.js";
 import { playerName, quote } from "./pricing.js";
@@ -16,7 +17,6 @@ const CORE_SERIES = ["KXATPMATCH", "KXWTAMATCH"];
 const SERIES_TTL = 120; // seconds a series snapshot stays fresh
 const FUTURES_TTL = 120;
 const SERIES_LIST_TTL = 6 * 3600;
-const MAX_REFRESH_PER_CALL = 12;
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 

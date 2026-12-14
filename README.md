@@ -10,6 +10,7 @@ No real money is used and no orders are sent. The Kalshi API is read-only here.
 - Dashboard: <https://kalshi-tennis-board-zyqsta.freebuff.site/>
 - Live price board: <https://kalshi-tennis-board-zyqsta.freebuff.site/board.html>
 - Live JSON: <https://kalshi-tennis-board-zyqsta.freebuff.site/api/live>
+- One engine step: <https://kalshi-tennis-board-zyqsta.freebuff.site/api/tick>
 
 The site runs the same paper-bet engine as this repo, in a Worker with D1 storage.
 See **The engine on the site** below.
@@ -39,9 +40,8 @@ Self-check of the whole pipeline (fake market, throwaway database):
    exhibitions, doubles), not just two fixed tickers.
 1. **Player strength** comes from two sources, both in logit units:
    - Kalshi tournament-winner markets (KXATP / KXWTA), normalized to a field and centered.
-   - An Elo rating. On the first cycle the bot replays every settled tennis match Kalshi
-     keeps (about 25,000 markets) to seed Elo, then updates it after each new result.
-   Elo becomes the main input after 5 observed matches per player.
+   - An Elo rating. The first cycle replays settled tennis matches to seed Elo, then it
+     updates after each new result. Elo becomes the main input after 5 matches.
 2. **Win probability** = `sigmoid(beta * (skill_a - skill_b))`. `beta` starts at 1.0 and is
    refit by Newton's method once 40 predictions have resolved.
 3. **Edge** = model probability − ask price. The bot buys YES or NO only when the edge is
@@ -49,6 +49,9 @@ Self-check of the whole pipeline (fake market, throwaway database):
 4. **Stake** is quarter Kelly, capped at 5% of equity per bet. At most 5 open bets.
 5. **Settlement** uses the market result from Kalshi. Every prediction is stored, so
    calibration and Brier score can be checked later.
+6. **Exits.** An open bet is sold before the result in two cases: a **stop loss** at
+   −40% of the money at risk, or a **take profit** at +25% once the model edge has
+   gone (under 5c). While the model still sees 5c or more of edge the bot holds.
 
 ## Honest limits
 
@@ -60,7 +63,8 @@ Self-check of the whole pipeline (fake market, throwaway database):
 - **Kalshi lists no tennis match markets in some weeks.** When that happens the live
   card says zero and the bot places no bets. It polls every 60 s until markets appear.
 - **A player with no Kalshi history has no rating.** The model leaves that market
-  unpriced (`—`) and never bets on it.
+  unpriced (`—`) and never bets on it. The dashboard shows how many live markets are
+  still unrated and how much Elo history is seeded.
 - Paper fills use the live ask price plus the Kalshi fee formula (7% × p × (1−p), rounded
   up to a cent). Real fills can be worse.
 
@@ -70,7 +74,9 @@ The dashboard is `web/index.html` locally and `site/public/index.html` on the si
 the live price board is `site/public/board.html`.
 
 - Equity curve, cash, realized and unrealized P&L, win rate.
-- Open bets marked to the current price.
+- Open bets marked to the current price, plus closed bets, including ones sold early.
+- Rating coverage: how many live match markets are priced, how many still wait for a
+  rating, and how many tennis series the Elo seed has finished.
 - "Model vs market" table for every tennis market the bot prices.
 - Calibration bars (predicted vs observed) and Brier score.
 - Pause / resume, activity log, CSV export of bets and predictions.
@@ -87,22 +93,23 @@ The site lives in `site/` and is a Cloudflare Worker plus static files. It needs
 D1 database, bound as `DB`, in both the preview and the production environment.
 
 ```
-site/manifest.json   Worker entrypoint, module list and assets folder
-site/worker.js       routes: Kalshi reads, live feed, dashboard state, CSV export
-site/kalshi.js       read-only Kalshi client with the call budget
-site/feed.js         series discovery and per-series snapshots in D1
-site/config.js       rules and constants, the same values as app/config.py
-site/db.js           D1 tables and storage helpers
-site/pricing.js      the one price reader plus futures strength
-site/model.js        Elo, skill blend, win probability and the bet rule
-site/settle.js       settle paper bets from the Kalshi result
-site/seeding.js      incremental Elo seed from settled matches
-site/trading.js      predictions, bet placement, snapshots
-site/engine.js       one trading step per request
-site/state.js        dashboard state, CSV export, health
-site/test_engine.mjs runs the engine against real Kalshi data on node:sqlite
-site/public/         index.html (dashboard), board.html, dash-*.js, board.js, CSS
-site/site-id.txt     the site id (not in git)
+site/manifest.json       Worker entrypoint, module list and assets folder
+site/worker.js           routes: Kalshi reads, live feed, state, tick, CSV export
+site/kalshi.js           read-only Kalshi client with the call budget
+site/feed.js             series discovery and per-series snapshots in D1
+site/config.js           rules and constants, the same values as app/config.py
+site/db.js               D1 tables and storage helpers
+site/pricing.js          the one price reader plus futures strength
+site/model.js            Elo, skill blend, win probability and the bet rule
+site/settle.js           settle paper bets from the Kalshi result
+site/seeding.js          Elo seed from settled matches, two series per step
+site/trading.js          predictions, bets, take profit, stop loss, snapshots
+site/engine.js           one trading step per request
+site/state.js            dashboard state, CSV export, health
+site/test_engine.mjs     runs the engine against real Kalshi data on node:sqlite
+site/public/             index.html (dashboard), board.html, dash-*.js, board.js, CSS
+site/site-id.txt         the site id (not in git)
+.github/workflows/       tick.yml: the 5-minute pinger for /api/tick
 ```
 
 Steps:
@@ -113,7 +120,7 @@ Steps:
 2. Deploy to preview first and open
    `https://kalshi-tennis-board-zyqsta-preview.freebuff.site/`. A cold site shows
    `0` priced matches at first; the engine fills in the series snapshots and the
-   Elo history one step per minute.
+   Elo history a few series per step.
 3. When the preview is good, deploy to production and publish it.
 4. Check `…/api/health`: `ok` is true when a cycle ran in the last 5 minutes.
 
@@ -133,28 +140,33 @@ their state in D1 and run one **step** per request, at most once a minute:
 
 1. Read futures markets (KXATP, KXWTA) and turn the prices into player strength.
 2. Settle open paper bets from the Kalshi result.
-3. Seed Elo from settled tennis results, one series at a time, when the price
-   refresh did not need the outbound call budget.
-4. Price every open match with the same `quote()` and model as the board, then
+3. Seed Elo from settled tennis results: two series per step, three pages of 1,000
+   settled markets each, taken from the calls the price refresh leaves free. Series
+   with unrated open matches go first, so coverage lifts where it is missing.
+4. Sell an open bet on a stop loss or on a take profit whose edge has gone.
+5. Price every open match with the same `quote()` and model as the board, then
    place paper bets: edge of 7c or more, 10c to 85c, quarter Kelly, at most 5 open
    bets, one per match, only 4 hours or more before close.
-5. Write a bankroll snapshot and the activity log.
+6. Write a bankroll snapshot and the activity log.
 
 Same rules, same prices, same $20 paper bankroll as the local bot. What is
 different on the site, and why:
 
-- **It steps when someone visits.** Sites has no cron and no daemon, so a page
-  view (or the dashboard's 10-second poll) runs the step. A site nobody opens does
-  not trade.
-- **One Worker call can make about 20 Kalshi requests.** Prices are cached in D1
-  per series, and the history seed gets only the calls the refresh leaves.
-- **The Elo history seed is incremental.** The local bot replays about 25,000
-  settled markets at start-up. The site reads up to 8 pages of 1,000 settled
-  markets per series, one series per step, so a first pass over all 23 series
-  takes about 20 minutes of visits. Until a player has 5 rated matches, their
-  matches show `—` and the engine does not bet on them.
-- **No real account link.** `KALSHI_KEY_ID` and `KALSHI_PRIVATE_KEY_PATH` are not
-  used on the site; the account card stays hidden.
+- **One step per request, driven from outside.** Sites has no cron and no daemon.
+  `.github/workflows/tick.yml` calls `GET /api/tick` every 5 minutes, and a page view
+  or the dashboard poll also runs a step. GitHub can delay a scheduled job and turns
+  the schedule off after 60 days without repo activity; open the Actions tab and
+  re-enable it if that happens.
+- **One Worker call can make about 20 Kalshi requests.** Prices are cached in D1 per
+  series (6 series refreshed per step), and the history seed gets the calls the
+  refresh leaves free.
+- **Exits are paper too.** A take profit or a stop loss sells at the live bid, pays the
+  same fee formula, and is stored as a `sold` bet with its own P&L line.
+- **The Elo history seed is incremental.** The local bot replays about 25,000 settled
+  markets at start-up. The site reads 2 series per step, 3 pages of 1,000 settled
+  markets each, so a first pass over the 23 tennis series takes about 12 steps.
+- **No real account link.** `KALSHI_KEY_ID` and `KALSHI_PRIVATE_KEY_PATH` are not used
+  on the site; the account card stays hidden.
 
 ## Run 24/7
 
@@ -183,6 +195,19 @@ sudo systemctl enable --now tennis-bot
 
 State lives in `data/bot.db` (SQLite). Back that file up to keep the history.
 
+### The published site
+
+Sites has no cron, so the published engine is driven from outside:
+
+- `.github/workflows/tick.yml` calls `GET /api/tick` every 5 minutes. GitHub can delay
+  a schedule, and it turns the schedule off after 60 days of repo inactivity; open the
+  Actions tab and re-enable it if that happens.
+- The dashboard polls `/api/state` every 10 seconds and the live card polls `/api/live`
+  every 15 seconds. Each poll runs an engine step when the 55-second gate is open.
+
+`/api/tick` returns the health object plus the priced, unrated and open market counts,
+so a pinger log shows coverage growing.
+
 ## Optional: link your Kalshi account (read-only)
 
 Set `KALSHI_KEY_ID` and `KALSHI_PRIVATE_KEY_PATH` (PEM file) to show your real balance and
@@ -191,7 +216,7 @@ key file out of git.
 
 ## Settings
 
-All are environment variables; defaults in `app/config.py`.
+All are environment variables; defaults in `app/config.py` and `site/config.js`.
 
 | Variable | Default | Meaning |
 | - | - | - |
@@ -205,4 +230,7 @@ All are environment variables; defaults in `app/config.py`.
 | `MAX_STAKE_FRACTION` | 0.05 | Max equity share per bet |
 | `MAX_OPEN_BETS` | 5 | Concurrent open bets |
 | `MIN_MINUTES_TO_CLOSE` | 240 | Pre-match safety window |
+| `TAKE_PROFIT_RETURN` | 0.25 | Sell a paper bet at +25% once the edge is gone |
+| `STOP_LOSS_RETURN` | 0.40 | Sell a paper bet at −40% |
+| `HOLD_EDGE` | 0.05 | Edge that keeps a winner in the book |
 | `BETA_DEFAULT` | 1.0 | Starting model scale |
