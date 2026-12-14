@@ -40,8 +40,10 @@ Self-check of the whole pipeline (fake market, throwaway database):
    exhibitions, doubles), not just two fixed tickers.
 1. **Player strength** comes from two sources, both in logit units:
    - Kalshi tournament-winner markets (KXATP / KXWTA), normalized to a field and centered.
-   - An Elo rating. The first cycle replays settled tennis matches to seed Elo, then it
-     updates after each new result. Elo becomes the main input after 5 matches.
+   - An Elo rating built from settled Kalshi results. Elo becomes the main input after 5
+     matches. A player with 1 to 4 matches keeps a **provisional** rating: the same skill
+     gap, shrunk toward zero in proportion to the matches seen, so a lucky result cannot
+     dominate and more of the field can be priced.
 2. **Win probability** = `sigmoid(beta * (skill_a - skill_b))`. `beta` starts at 1.0 and is
    refit by Newton's method once 40 predictions have resolved.
 3. **Edge** = model probability − ask price. The bot buys YES or NO only when the edge is
@@ -62,9 +64,10 @@ Self-check of the whole pipeline (fake market, throwaway database):
   the market closes (`MIN_MINUTES_TO_CLOSE`), which is before most matches end.
 - **Kalshi lists no tennis match markets in some weeks.** When that happens the live
   card says zero and the bot places no bets. It polls every 60 s until markets appear.
-- **A player with no Kalshi history has no rating.** The model leaves that market
-  unpriced (`—`) and never bets on it. The dashboard shows how many live markets are
-  still unrated and how much Elo history is seeded.
+- **Some markets stay unpriced.** A player with no settled Kalshi match, or a doubles
+  pair, cannot be priced: the model leaves it `—` and never bets on it. The dashboard
+  shows how many live singles markets are priced, how many wait for a rating, and how
+  many doubles are left out. In December 2026 that was about 81% of singles markets.
 - Paper fills use the live ask price plus the Kalshi fee formula (7% × p × (1−p), rounded
   up to a cent). Real fills can be worse.
 
@@ -75,8 +78,8 @@ the live price board is `site/public/board.html`.
 
 - Equity curve, cash, realized and unrealized P&L, win rate.
 - Open bets marked to the current price, plus closed bets, including ones sold early.
-- Rating coverage: how many live match markets are priced, how many still wait for a
-  rating, and how many tennis series the Elo seed has finished.
+- Rating coverage: how many live singles match markets are priced, how many still wait
+  for a rating, how many doubles are left out, and how many series the Elo seed finished.
 - "Model vs market" table for every tennis market the bot prices.
 - Calibration bars (predicted vs observed) and Brier score.
 - Pause / resume, activity log, CSV export of bets and predictions.
@@ -100,7 +103,7 @@ site/feed.js             series discovery and per-series snapshots in D1
 site/config.js           rules and constants, the same values as app/config.py
 site/db.js               D1 tables and storage helpers
 site/pricing.js          the one price reader plus futures strength
-site/model.js            Elo, skill blend, win probability and the bet rule
+site/model.js            Elo, provisional skill, win probability and the bet rule
 site/settle.js           settle paper bets from the Kalshi result
 site/seeding.js          Elo seed from settled matches, two series per step
 site/trading.js          predictions, bets, take profit, stop loss, snapshots
@@ -118,11 +121,12 @@ Steps:
    `site/manifest.json`. Add a D1 database named `DB` to the preview and to
    production. The engine creates its tables on the first request.
 2. Deploy to preview first and open
-   `https://kalshi-tennis-board-zyqsta-preview.freebuff.site/`. A cold site shows
-   `0` priced matches at first; the engine fills in the series snapshots and the
-   Elo history a few series per step.
+   `https://kalshi-tennis-board-zyqsta-preview.freebuff.site/`. A cold site prices
+   `0` markets at first; the engine fills in the series snapshots and the Elo history
+   a few series per step.
 3. When the preview is good, deploy to production and publish it.
-4. Check `…/api/health`: `ok` is true when a cycle ran in the last 5 minutes.
+4. Check `…/api/health`: `ok` is true when a cycle ran in the last 5 minutes, and it
+   reports how many markets are priced and how many still wait for a rating.
 
 To test the engine without deploying, run it against the real Kalshi API. The test
 uses `node:sqlite` in place of D1, so it needs Node 22 or newer and no install:
@@ -142,7 +146,8 @@ their state in D1 and run one **step** per request, at most once a minute:
 2. Settle open paper bets from the Kalshi result.
 3. Seed Elo from settled tennis results: two series per step, three pages of 1,000
    settled markets each, taken from the calls the price refresh leaves free. Series
-   with unrated open matches go first, so coverage lifts where it is missing.
+   with unrated open matches go first, and each series keeps its page cursor so the
+   next step reads deeper history.
 4. Sell an open bet on a stop loss or on a take profit whose edge has gone.
 5. Price every open match with the same `quote()` and model as the board, then
    place paper bets: edge of 7c or more, 10c to 85c, quarter Kelly, at most 5 open
@@ -164,7 +169,8 @@ different on the site, and why:
   same fee formula, and is stored as a `sold` bet with its own P&L line.
 - **The Elo history seed is incremental.** The local bot replays about 25,000 settled
   markets at start-up. The site reads 2 series per step, 3 pages of 1,000 settled
-  markets each, so a first pass over the 23 tennis series takes about 12 steps.
+  markets each, and then walks into older pages. Some ITF series hold only a short
+  history, so a few players keep a provisional rating from one to four matches.
 - **No real account link.** `KALSHI_KEY_ID` and `KALSHI_PRIVATE_KEY_PATH` are not used
   on the site; the account card stays hidden.
 
