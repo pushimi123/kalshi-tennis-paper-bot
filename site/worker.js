@@ -3,6 +3,7 @@
 // The browser cannot call Kalshi directly (Kalshi answers 403 when a browser
 // Origin header is present), so this Worker makes every read-only call and
 // serves the result from D1.
+import { enrichStep } from "./external.js";
 import { buildFeed } from "./feed.js";
 import { budgetLeft, getJson, resetCalls } from "./kalshi.js";
 import { runCycle } from "./engine.js";
@@ -47,6 +48,14 @@ export default {
           cycle: data.counts.cycle || null,
           errors: (data.errors || []).slice(0, 3),
         });
+      }
+      // Extra data only: run the news read and one archive file when due. The
+      // feed comes from the cache when it is warm, and enrichment makes at most
+      // two outbound calls, so the gate never needs to block this route.
+      if (url.pathname === "/api/enrich") {
+        const data = await getFeed(env);
+        const summary = await enrichStep(env, data, { budgetLeft: () => 99 });
+        return json({ ...(await health(env)), enrich: summary });
       }
       if (url.pathname === "/api/state") return json(await buildState(env, await getFeed(env)));
       if (url.pathname === "/api/health") return json(await health(env));

@@ -2,6 +2,8 @@
 // at most once a minute: settle, seed history, sell exits, price, trade, snapshot.
 import { BETA_DEFAULT, CYCLE_SECONDS, PREDICT_SECONDS, SNAPSHOT_SECONDS } from "./config.js";
 import { ensureSchema, getSetting, log, nowIso, one, setSetting } from "./db.js";
+import { resetContextCache } from "./signals.js";
+import { enrichStep } from "./external.js";
 import { attachModel } from "./model.js";
 import { seedElo } from "./seeding.js";
 import { settle } from "./settle.js";
@@ -33,8 +35,11 @@ export async function runCycle(env, data, kalshi) {
     await setSetting(env, "seed_done", String(seed.done));
     await setSetting(env, "seed_total", String(seed.total));
     await setSetting(env, "seed_pending", String(seed.pending ?? 0));
-    // New ratings change model probabilities, so price the table again now.
-    if (seededPlayers) await setSetting(env, "predicted_at", "0");
+    // New ratings and new results change the price, so read them again now.
+    if (seededPlayers) {
+      resetContextCache();
+      await setSetting(env, "predicted_at", "0");
+    }
   } catch (err) {
     data.errors.push(`elo seed: ${err.message}`);
   }
@@ -73,6 +78,18 @@ export async function runCycle(env, data, kalshi) {
     await setSetting(env, "snapshot_ts", String(now));
   }
 
+  // Extra data for the next price: news now, one archive file per step.
+  let enrich = null;
+  try {
+    enrich = await enrichStep(env, data, kalshi);
+  } catch (err) {
+    data.errors.push(`extra data: ${err.message}`);
+  }
+  if (enrich && enrich.calls) resetContextCache();
+  await setSetting(env, "surface_known", String(data.counts.surface_known || 0));
+  await setSetting(env, "signal_markets", String(data.counts.signal_markets || 0));
+  await setSetting(env, "form_known", String(data.counts.form_known || 0));
+
   await setSetting(env, "open_markets", String(data.counts.match_markets || 0));
   await setSetting(env, "priced_markets", String(data.counts.priced_markets || 0));
   await setSetting(env, "unrated_markets", String(data.counts.unrated_markets || 0));
@@ -84,5 +101,5 @@ export async function runCycle(env, data, kalshi) {
   await setSetting(env, "last_error", data.errors.length ? data.errors.slice(0, 3).join(" · ") : "");
   if (data.errors.length) await setSetting(env, "last_error_ts", stamp);
 
-  return { placed, settled, sold: exits.sold };
+  return { placed, settled, sold: exits.sold, enrich };
 }
