@@ -1,0 +1,63 @@
+"""Runtime configuration. All values can be overridden with environment variables."""
+import os
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA_DIR = Path(os.getenv("DATA_DIR", ROOT / "data"))
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, default))
+    except ValueError:
+        return default
+
+
+def _int(name: str, default: int) -> int:
+    try:
+        return int(os.getenv(name, default))
+    except ValueError:
+        return default
+
+
+# --- account / storage -------------------------------------------------------
+STARTING_BANKROLL = _float("STARTING_BANKROLL", 20.0)
+DB_PATH = str(DATA_DIR / "bot.db")
+
+# --- Kalshi ------------------------------------------------------------------
+KALSHI_ENV = os.getenv("KALSHI_ENV", "prod").lower()
+if KALSHI_ENV == "demo":
+    KALSHI_BASE_URL = "https://external-api.demo.kalshi.co/trade-api/v2"
+else:
+    KALSHI_BASE_URL = "https://external-api.kalshi.com/trade-api/v2"
+KALSHI_KEY_ID = os.getenv("KALSHI_KEY_ID", "").strip()
+KALSHI_PRIVATE_KEY_PATH = os.getenv("KALSHI_PRIVATE_KEY_PATH", "").strip()
+
+TENNIS_MATCH_SERIES = ["KXATPMATCH", "KXWTAMATCH"]
+# series ticker -> tour label used by the model
+TENNIS_FUTURES_SERIES = {"KXATP": "ATP", "KXWTA": "WTA"}
+
+# --- loop timing -------------------------------------------------------------
+POLL_SECONDS = _int("POLL_SECONDS", 60)
+FUTURES_REFRESH_SECONDS = _int("FUTURES_REFRESH_SECONDS", 1800)
+SNAPSHOT_SECONDS = _int("SNAPSHOT_SECONDS", 120)
+
+# --- betting rules (paper money) --------------------------------------------
+MIN_EDGE = _float("MIN_EDGE", 0.07)          # model probability minus price
+MIN_PRICE = _float("MIN_PRICE", 0.10)        # 10c
+MAX_PRICE = _float("MAX_PRICE", 0.85)        # 85c
+KELLY_FRACTION = _float("KELLY_FRACTION", 0.25)
+MAX_STAKE_FRACTION = _float("MAX_STAKE_FRACTION", 0.05)  # of equity, per bet
+MIN_STAKE = _float("MIN_STAKE", 0.50)
+MAX_OPEN_BETS = _int("MAX_OPEN_BETS", 5)
+MIN_MINUTES_TO_CLOSE = _int("MIN_MINUTES_TO_CLOSE", 240)
+MIN_VOLUME_CONTRACTS = _float("MIN_VOLUME_CONTRACTS", 1.0)
+BETA_DEFAULT = _float("BETA_DEFAULT", 1.0)
+FEE_RATE = 0.07
+
+# --- model -------------------------------------------------------------------
+ELO_K = 24.0
+ELO_START = 1500.0
+ELO_MIN_MATCHES = 5
+ELO_BLEND = 0.65  # weight of the Elo skill when both Elo and futures ratings exist
