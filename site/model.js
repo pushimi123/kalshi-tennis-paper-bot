@@ -69,6 +69,9 @@ export async function attachModel(env, data) {
     }
   }
   const eloRated = [...elo.values()].filter((entry) => entry.matches >= ELO_MIN_MATCHES).length;
+  const priced = (data.matches || []).filter((row) => row.model_prob !== null && row.model_prob !== undefined).length;
+  data.counts.priced_markets = priced;
+  data.counts.unrated_markets = Math.max(0, (data.matches || []).length - priced);
   data.counts.rated_players = futures.players + eloRated;
   data.counts.beta = beta;
   data.counts.tournaments = futures.tournaments;
