@@ -50,13 +50,14 @@ export async function seedElo(env, kalshi, data, stamp) {
   }
 
   const seededCount = await one(env, "SELECT COUNT(*) AS n FROM seed_series");
+  const singles = (data.series || []).filter((series) => !/doubles/i.test(`${series.ticker} ${series.title || ""}`));
   return {
     players,
     pending: candidates.length,
     budget: kalshi.budgetLeft(),
     series: done,
     done: seededCount ? Number(seededCount.n) : 0,
-    total: (data.series || []).length,
+    total: singles.length,
   };
 }
 
