@@ -5,6 +5,7 @@ import { rmSync } from "node:fs";
 import worker from "./worker.js";
 import { quote, skillFromFutures } from "./pricing.js";
 import { evaluate } from "./model.js";
+import { exitDecision } from "./trading.js";
 
 const DB_FILE = "/tmp/site-engine-test.db";
 try {
@@ -89,9 +90,28 @@ check(
   `${[...skills.skills.values()]}`
 );
 
+// ------------------------------------------------------------- exit checks
+const position = { side: "yes", price: 0.3, contracts: 10, cost: 3, fee: 0 };
+const sold = exitDecision(position, { bid: 60, ask: 62 }, 0.62);
+check(
+  "take profit sells when the edge has gone",
+  sold.sell === true && sold.reason === "take profit" && sold.ret > 0.9,
+  JSON.stringify(sold)
+);
+const kept = exitDecision(position, { bid: 60, ask: 62 }, 0.78);
+check("a bet with 5c or more of edge is held, not sold", kept.sell === false && kept.edgeNow >= 0.05, JSON.stringify(kept));
+const stopped = exitDecision(position, { bid: 15, ask: 17 }, 0.3);
+check(
+  "stop loss sells a losing bet",
+  stopped.sell === true && stopped.reason === "stop loss" && stopped.ret <= -0.4,
+  JSON.stringify(stopped)
+);
+const noSide = exitDecision({ side: "no", price: 0.4, contracts: 5, cost: 2, fee: 0 }, { bid: 55, ask: 60 }, 0.25);
+check("a NO position exits at the NO bid", noSide.cents === 40, String(noSide.cents));
+
 // --------------------------------------------------------------- live checks
 // Warm a few real cycles first: the engine seeds Elo from settled results before
-// it can price a match, one step per minute.
+// it can price a match, a few series per step.
 const forceCycle = async () => {
   try {
     env.DB.db.prepare("UPDATE settings SET value = '0' WHERE key = 'last_cycle_ts'").run();
@@ -157,6 +177,19 @@ check(
   `${state.bankroll.equity} vs ${state.bankroll.cash} + ${state.bankroll.exposure} + ${state.bankroll.unrealized}`
 );
 check("the model priced markets into the prediction table", state.learning.tracked_markets > 0, String(state.learning.tracked_markets));
+check(
+  "the dashboard shows how much of the feed is priced",
+  state.bot.priced_markets > 0 &&
+    state.bot.priced_markets + state.bot.unrated_markets === state.bot.open_markets &&
+    state.bot.coverage > 0 &&
+    state.bot.coverage <= 1,
+  `${state.bot.priced_markets} priced + ${state.bot.unrated_markets} unrated = ${state.bot.open_markets} (${state.bot.coverage})`
+);
+check(
+  "the dashboard shows the Elo seed progress",
+  state.bot.seed_total > 0 && state.bot.seed_done >= 0,
+  `${state.bot.seed_done} of ${state.bot.seed_total} series`
+);
 check("the dashboard watchlist shows priced markets", state.watchlist.length > 0, `${state.watchlist.length} rows`);
 check("every open bet respects the edge rule", state.open_bets.every((bet) => bet.edge >= 0.07 && bet.price >= 0.1 && bet.price <= 0.85), JSON.stringify(state.open_bets.map((bet) => bet.edge)));
 check("no more than 5 open bets", state.bankroll.open_bets <= 5, String(state.bankroll.open_bets));
@@ -182,6 +215,14 @@ if (state.bot.last_error) console.log("bot last_error:", state.bot.last_error);
 
 const health = await (await get("/api/health")).json();
 check("/api/health reports a fresh cycle", health.ok === true, JSON.stringify(health));
+
+const tickRes = await get("/api/tick");
+const tick = await tickRes.json();
+check(
+  "/api/tick runs a step for an external pinger",
+  tickRes.status === 200 && typeof tick.match_markets === "number" && typeof tick.priced_markets === "number",
+  JSON.stringify(tick).slice(0, 160)
+);
 
 const csv = await get("/api/export/predictions.csv");
 const text = await csv.text();
