@@ -1,0 +1,78 @@
+// One trading step. A Site has no process, so one Worker request runs one step,
+// at most once a minute: settle, seed history, price, trade, snapshot.
+import { BETA_DEFAULT, CYCLE_SECONDS, PREDICT_SECONDS, SNAPSHOT_SECONDS } from "./config.js";
+import { ensureSchema, getSetting, log, nowIso, one, setSetting } from "./db.js";
+import { attachModel } from "./model.js";
+import { seedElo } from "./seeding.js";
+import { settle } from "./settle.js";
+import { fitBeta, recordPredictions, snapshot, trade } from "./trading.js";
+
+export async function runCycle(env, data, kalshi) {
+  if (!env || !env.DB) return null;
+  await ensureSchema(env);
+  const stamp = nowIso();
+  const now = Math.floor(Date.now() / 1000);
+  const paused = (await getSetting(env, "paused", "0")) === "1";
+  const last = Number(await getSetting(env, "last_cycle_ts", "0")) || 0;
+  if (paused || now - last < CYCLE_SECONDS) return null;
+  await setSetting(env, "last_cycle_ts", String(now));
+  await setSetting(env, "last_cycle", stamp);
+  await setSetting(env, "cycles", String((Number(await getSetting(env, "cycles", "0")) || 0) + 1));
+
+  // The caller may already have priced the feed; do not price it twice.
+  const model =
+    data.counts && data.counts.beta !== undefined
+      ? { beta: Number(data.counts.beta) || BETA_DEFAULT }
+      : await attachModel(env, data);
+
+  const settled = await settle(env, kalshi, data, stamp);
+  let seededPlayers = 0;
+  try {
+    seededPlayers = await seedElo(env, kalshi, data, stamp);
+    // New ratings change model probabilities, so price the table again now.
+    if (seededPlayers) await setSetting(env, "predicted_at", "0");
+  } catch (err) {
+    data.errors.push(`elo seed: ${err.message}`);
+  }
+
+  const publishedAt = Number(await getSetting(env, "predicted_at", "0")) || 0;
+  if (now - publishedAt >= PREDICT_SECONDS) {
+    const written = await recordPredictions(env, data, stamp);
+    await setSetting(env, "predicted_at", String(now));
+    await log(env, "info", `Priced ${written} open tennis market(s)`, stamp);
+  }
+
+  const placed = await trade(env, data, stamp);
+
+  const outcomes = await one(
+    env,
+    "SELECT COUNT(*) AS n FROM predictions WHERE outcome IS NOT NULL AND side_skill_diff IS NOT NULL"
+  );
+  const samples = outcomes ? Number(outcomes.n) : 0;
+  const fittedAt = Number(await getSetting(env, "beta_fit_n", "0")) || 0;
+  if (samples >= 40 && samples - fittedAt >= 25) {
+    const beta = await fitBeta(env);
+    if (beta) {
+      await setSetting(env, "beta", beta.toFixed(5));
+      await setSetting(env, "beta_fit_n", String(samples));
+      await log(env, "info", `Model refit: beta=${beta.toFixed(3)} on ${samples} outcomes`, stamp);
+      model.beta = beta;
+    }
+  }
+
+  const lastSnapshot = Number(await getSetting(env, "snapshot_ts", "0")) || 0;
+  if (now - lastSnapshot >= SNAPSHOT_SECONDS) {
+    await snapshot(env, data, stamp);
+    await setSetting(env, "snapshot_ts", String(now));
+  }
+
+  await setSetting(env, "open_markets", String(data.counts.match_markets || 0));
+  await setSetting(env, "open_events", String(data.counts.match_events || 0));
+  await setSetting(env, "series_checked", String(data.counts.series_total || 0));
+  await setSetting(env, "rated_players", String(data.counts.rated_players || 0));
+  await setSetting(env, "beta", String(model.beta));
+  await setSetting(env, "last_error", data.errors.length ? data.errors.slice(0, 3).join(" · ") : "");
+  if (data.errors.length) await setSetting(env, "last_error_ts", stamp);
+
+  return { placed, settled };
+}
