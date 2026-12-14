@@ -1,7 +1,9 @@
-// Paper trading: mark open bets, store predictions, pick bets, snapshot equity.
-import { BETA_DEFAULT, MAX_OPEN_BETS } from "./config.js";
+// Paper trading: mark open bets, sell them on a stop or a take profit, store
+// predictions, pick bets, snapshot equity.
+import { BETA_DEFAULT, HOLD_EDGE, MAX_OPEN_BETS, STOP_LOSS_RETURN, TAKE_PROFIT_RETURN } from "./config.js";
 import { all, cashBalance, log, realizedPnl, round, run } from "./db.js";
 import { evaluate, sigmoid } from "./model.js";
+import { feeCents } from "./pricing.js";
 
 export async function openBetValue(env, data) {
   const bets = await all(env, "SELECT * FROM bets WHERE status = 'open'");
@@ -21,6 +23,88 @@ export async function openBetValue(env, data) {
     exposure += Number(bet.cost) + Number(bet.fee);
   }
   return { value: round(value, 4), exposure: round(exposure, 4), count: bets.length };
+}
+
+// The cents a holder gets for selling now: the YES bid, or the NO bid
+// (100c minus the YES ask) for a NO position.
+export function exitCents(bet, row) {
+  if (!row) return null;
+  if (bet.side === "yes") return row.bid === null || row.bid === undefined ? null : row.bid;
+  if (row.ask === null || row.ask === undefined) return null;
+  return round(100 - row.ask, 2);
+}
+
+// Hold while the model still sees an edge; sell on a stop, or on a take profit
+// once the edge has gone.
+export function exitDecision(bet, row, modelProb) {
+  const cents = exitCents(bet, row);
+  const stake = Number(bet.cost) + Number(bet.fee);
+  if (cents === null || cents <= 0) return { sell: false, reason: "no price", cents: null, pnl: 0, ret: 0 };
+  const value = round((Number(bet.contracts) * cents) / 100, 4);
+  const pnl = round(value - stake, 4);
+  const ret = stake ? round(pnl / stake, 4) : 0;
+  const edgeNow =
+    modelProb === null || modelProb === undefined
+      ? null
+      : bet.side === "yes"
+        ? round(modelProb - cents / 100, 4)
+        : round(1 - modelProb - cents / 100, 4);
+  if (ret <= -STOP_LOSS_RETURN) return { sell: true, reason: "stop loss", cents, value, pnl, ret, edgeNow };
+  if (ret >= TAKE_PROFIT_RETURN && edgeNow !== null && edgeNow < HOLD_EDGE) {
+    return { sell: true, reason: "take profit", cents, value, pnl, ret, edgeNow };
+  }
+  const holding = edgeNow !== null && edgeNow >= HOLD_EDGE ? "holding, model still sees value" : "holding";
+  return { sell: false, reason: holding, cents, value, pnl, ret, edgeNow };
+}
+
+// Sell open paper bets that hit a stop or lost their edge. No order is sent.
+export async function manageOpen(env, data, stamp) {
+  const bets = await all(env, "SELECT * FROM bets WHERE status = 'open'");
+  if (!bets.length) return { sold: 0, held: 0 };
+  const rows = new Map((data.matches || []).map((row) => [row.ticker, row]));
+  const stored = new Map(
+    (await all(env, "SELECT market_ticker, model_prob FROM predictions")).map((row) => [
+      row.market_ticker,
+      row.model_prob,
+    ])
+  );
+  let sold = 0;
+  let held = 0;
+  for (const bet of bets) {
+    const row = rows.get(bet.market_ticker);
+    if (!row) continue;
+    const modelProb = row.model_prob === undefined ? stored.get(bet.market_ticker) : row.model_prob;
+    const decision = exitDecision(bet, row, modelProb);
+    if (!decision.sell) {
+      held += 1;
+      continue;
+    }
+    const fee = round(feeCents(decision.cents, Number(bet.contracts)) / 100, 4);
+    const proceeds = round(decision.value - fee, 4);
+    const pnl = round(proceeds - bet.cost - bet.fee, 4);
+    await run(
+      env,
+      "UPDATE bets SET status = 'sold', payout = ?, pnl = ?, settled_at = ? WHERE id = ? AND status = 'open'",
+      [proceeds, pnl, stamp, bet.id]
+    );
+    const balance = round((await cashBalance(env)) + proceeds, 4);
+    await run(env, "INSERT INTO ledger(ts, kind, amount, balance, note) VALUES (?, 'sell', ?, ?, ?)", [
+      stamp,
+      proceeds,
+      balance,
+      `Sold #${bet.id} ${bet.side.toUpperCase()} ${bet.player} at ${Math.round(decision.cents)}c (${decision.reason})`,
+    ]);
+    await log(
+      env,
+      "settle",
+      `${decision.reason.toUpperCase()} ${bet.event_title} | sold ${bet.side.toUpperCase()} ${bet.player} @ ${Math.round(
+        decision.cents
+      )}c (${(decision.ret * 100).toFixed(0)}%) | P&L ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} | balance $${balance.toFixed(2)}`,
+      stamp
+    );
+    sold += 1;
+  }
+  return { sold, held };
 }
 
 export async function recordPredictions(env, data, stamp) {
