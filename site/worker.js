@@ -36,6 +36,18 @@ export default {
     const url = new URL(request.url);
     try {
       if (url.pathname === "/api/live") return json(await getFeed(env));
+      // External pinger: one engine step, so the bot trades with no visitor.
+      if (url.pathname === "/api/tick") {
+        const data = await getFeed(env);
+        return json({
+          ...(await health(env)),
+          match_markets: data.counts.match_markets || 0,
+          priced_markets: data.counts.priced_markets || 0,
+          unrated_markets: data.counts.unrated_markets || 0,
+          cycle: data.counts.cycle || null,
+          errors: (data.errors || []).slice(0, 3),
+        });
+      }
       if (url.pathname === "/api/state") return json(await buildState(env, await getFeed(env)));
       if (url.pathname === "/api/health") return json(await health(env));
       if (url.pathname === "/api/pause") {

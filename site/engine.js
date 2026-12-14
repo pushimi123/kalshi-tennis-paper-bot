@@ -1,11 +1,11 @@
 // One trading step. A Site has no process, so one Worker request runs one step,
-// at most once a minute: settle, seed history, price, trade, snapshot.
+// at most once a minute: settle, seed history, sell exits, price, trade, snapshot.
 import { BETA_DEFAULT, CYCLE_SECONDS, PREDICT_SECONDS, SNAPSHOT_SECONDS } from "./config.js";
 import { ensureSchema, getSetting, log, nowIso, one, setSetting } from "./db.js";
 import { attachModel } from "./model.js";
 import { seedElo } from "./seeding.js";
 import { settle } from "./settle.js";
-import { fitBeta, recordPredictions, snapshot, trade } from "./trading.js";
+import { fitBeta, manageOpen, recordPredictions, snapshot, trade } from "./trading.js";
 
 export async function runCycle(env, data, kalshi) {
   if (!env || !env.DB) return null;
@@ -28,12 +28,18 @@ export async function runCycle(env, data, kalshi) {
   const settled = await settle(env, kalshi, data, stamp);
   let seededPlayers = 0;
   try {
-    seededPlayers = await seedElo(env, kalshi, data, stamp);
+    const seed = await seedElo(env, kalshi, data, stamp);
+    seededPlayers = seed.players;
+    await setSetting(env, "seed_done", String(seed.done));
+    await setSetting(env, "seed_total", String(seed.total));
     // New ratings change model probabilities, so price the table again now.
     if (seededPlayers) await setSetting(env, "predicted_at", "0");
   } catch (err) {
     data.errors.push(`elo seed: ${err.message}`);
   }
+
+  // Sell on a stop or a take profit before any new bet takes the cash.
+  const exits = await manageOpen(env, data, stamp);
 
   const publishedAt = Number(await getSetting(env, "predicted_at", "0")) || 0;
   if (now - publishedAt >= PREDICT_SECONDS) {
@@ -67,6 +73,8 @@ export async function runCycle(env, data, kalshi) {
   }
 
   await setSetting(env, "open_markets", String(data.counts.match_markets || 0));
+  await setSetting(env, "priced_markets", String(data.counts.priced_markets || 0));
+  await setSetting(env, "unrated_markets", String(data.counts.unrated_markets || 0));
   await setSetting(env, "open_events", String(data.counts.match_events || 0));
   await setSetting(env, "series_checked", String(data.counts.series_total || 0));
   await setSetting(env, "rated_players", String(data.counts.rated_players || 0));
@@ -74,5 +82,5 @@ export async function runCycle(env, data, kalshi) {
   await setSetting(env, "last_error", data.errors.length ? data.errors.slice(0, 3).join(" · ") : "");
   if (data.errors.length) await setSetting(env, "last_error_ts", stamp);
 
-  return { placed, settled };
+  return { placed, settled, sold: exits.sold };
 }
