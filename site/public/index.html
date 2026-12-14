@@ -59,6 +59,7 @@
       <h2>Live Kalshi data</h2>
       <span class="muted" id="liveMeta">loading…</span>
     </div>
+    <p class="fineprint" id="coverageLine">—</p>
     <h3 class="subhead">Tournament winner markets <span class="muted" id="futuresCount"></span></h3>
     <div class="table-wrap scroll"><table id="futures"></table></div>
     <div class="empty" id="futuresEmpty" hidden></div>
@@ -78,9 +79,9 @@
 
   <div class="grid two">
     <section class="card">
-      <div class="card-head"><h2>Settled bets</h2><span class="muted" id="historySummary">—</span></div>
+      <div class="card-head"><h2>Closed bets</h2><span class="muted" id="historySummary">—</span></div>
       <div class="table-wrap"><table id="history"></table></div>
-      <div class="empty" id="historyEmpty" hidden>No settled bets yet.</div>
+      <div class="empty" id="historyEmpty" hidden>No closed bets yet.</div>
     </section>
     <section class="card">
       <div class="card-head"><h2>Activity</h2><span class="muted">latest first</span></div>
@@ -95,6 +96,7 @@
       <div><span class="rule-num">2</span><p>The model turns the strength gap into a win probability for each player.</p></div>
       <div><span class="rule-num">3</span><p>The bot buys the side whose probability beats the live price by at least the edge threshold.</p></div>
       <div><span class="rule-num">4</span><p>Stake is quarter Kelly, capped per bet. It settles each bet from the Kalshi result and records everything.</p></div>
+      <div><span class="rule-num">5</span><p>It holds a bet while the model still sees value. It sells at +25% once that edge is gone, and stops a bet out at −40%.</p></div>
     </div>
     <p class="fineprint" id="paramsLine"></p>
     <div class="downloads">
@@ -110,6 +112,6 @@
 <footer>
   <span>Paper trading only. No guarantee of winning. Past results do not predict future results.</span>
 </footer>
-<script type="module" src="/dash.js?v=2"></script>
+<script type="module" src="/dash.js?v=3"></script>
 </body>
 </html>
