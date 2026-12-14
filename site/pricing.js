@@ -97,3 +97,41 @@ export function feeCents(price, contracts) {
   const fee = 0.07 * p * (1 - p) * contracts * 100;
   return Math.ceil(Math.round(fee * 1e6) / 1e6);
 }
+
+// Futures rows -> one strength number per player, in logit units.
+export function skillFromFutures(rows) {
+  const events = new Map();
+  for (const row of rows || []) {
+    if (!row.player || row.mid === null || row.mid === undefined) continue;
+    const price = row.mid / 100;
+    if (!(price > 0 && price < 1)) continue;
+    const eventKey = `${row.tour}|${row.event_title}`;
+    if (!events.has(eventKey)) events.set(eventKey, new Map());
+    const prices = events.get(eventKey);
+    const pk = playerKey(row.player);
+    if (!prices.has(pk)) prices.set(pk, { name: row.player, tour: row.tour, price });
+  }
+  const totals = new Map();
+  let tournaments = 0;
+  for (const [, prices] of events) {
+    if (prices.size < 3) continue;
+    let total = 0;
+    for (const entry of prices.values()) total += entry.price;
+    if (total <= 0) continue;
+    const logits = [];
+    for (const [pk, entry] of prices) {
+      const q = Math.min(Math.max(entry.price / total, 0.002), 0.995);
+      logits.push([pk, entry.tour, Math.log(q / (1 - q))]);
+    }
+    const mean = logits.reduce((sum, item) => sum + item[2], 0) / logits.length;
+    for (const [pk, tour, value] of logits) {
+      const key = `${pk}|${tour}`;
+      if (!totals.has(key)) totals.set(key, []);
+      totals.get(key).push(value - mean);
+    }
+    tournaments += 1;
+  }
+  const skills = new Map();
+  for (const [key, values] of totals) skills.set(key, values.reduce((s, v) => s + v, 0) / values.length);
+  return { skills, tournaments, players: skills.size };
+}
