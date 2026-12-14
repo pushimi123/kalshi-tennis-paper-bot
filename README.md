@@ -10,7 +10,7 @@ No real money is used and no orders are sent. The Kalshi API is read-only here.
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-./run.sh            # http://localhost:3000
+bash run.sh         # http://localhost:3000
 ```
 
 The bot starts with the web server and runs a cycle every `POLL_SECONDS` (60s by default):
