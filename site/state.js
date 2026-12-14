@@ -15,6 +15,7 @@ import {
   TAKE_PROFIT_RETURN,
 } from "./config.js";
 import { all, cashBalance, ensureSchema, log, nowIso, one, realizedPnl, round } from "./db.js";
+import { enrichSummary } from "./external.js";
 
 export async function buildState(env, data) {
   if (!env || !env.DB) return { error: "D1 database is not bound" };
@@ -35,8 +36,10 @@ export async function buildState(env, data) {
     ])
   );
 
+  const extra = new Map((data.matches || []).map((row) => [row.ticker, row]));
   const openRows = openBets.map((bet) => {
     const price = marks.get(bet.market_ticker) ?? stored.get(bet.market_ticker) ?? bet.price * 100;
+    const context = extra.get(bet.market_ticker);
     const share = bet.side === "yes" ? price / 100 : 1 - price / 100;
     const value = Number(bet.contracts) * share;
     const unrealized = round(value - bet.cost - bet.fee, 4);
@@ -59,8 +62,34 @@ export async function buildState(env, data) {
       value: round(value, 4),
       unrealized,
       return_pct: bet.cost ? round(unrealized / (bet.cost + bet.fee), 4) : 0,
+      surface: context ? context.surface : null,
+      signals: context ? context.signals || "" : "",
+      form: context ? context.form : null,
+      fatigue: context ? context.fatigue : null,
     };
   });
+
+  // Priced markets where extra data moved the model, strongest first.
+  const contextMarkets = (data.matches || [])
+    .filter((row) => row.model_prob !== null && row.model_prob !== undefined && row.signals)
+    .sort((a, b) => Math.abs(Number(b.adj) || 0) - Math.abs(Number(a.adj) || 0))
+    .slice(0, 12)
+    .map((row) => ({
+      market_ticker: row.ticker,
+      event_title: row.event_title,
+      tour: row.tour,
+      player: row.player,
+      model_prob: row.model_prob,
+      mid: row.mid,
+      surface: row.surface || null,
+      tournament: row.tournament || null,
+      signals: row.signals || "",
+      form: row.form || null,
+      fatigue: Number(row.fatigue) || 0,
+      rank: row.rank === null || row.rank === undefined ? null : Number(row.rank),
+      injury: Boolean(row.injury),
+      adj: Number(row.adj) || 0,
+    }));
 
   const cash = await cashBalance(env);
   const exposure = round(openRows.reduce((sum, bet) => sum + bet.cost + bet.fee, 0), 4);
@@ -110,6 +139,9 @@ export async function buildState(env, data) {
   const trackedRow = await one(env, "SELECT COUNT(*) AS n FROM predictions");
   const logs = await all(env, "SELECT ts, level, message FROM log ORDER BY id DESC LIMIT 80");
   const beta = Number(settings.beta || BETA_DEFAULT);
+  const enrich = await enrichSummary(env);
+  const surfaceKnown = Number(settings.surface_known || 0);
+  const signalMarkets = Number(settings.signal_markets || 0);
 
   return {
     now: nowIso(),
@@ -128,6 +160,9 @@ export async function buildState(env, data) {
         4
       ),
       doubles_markets: Number(settings.doubles_markets || 0),
+      surface_known: surfaceKnown,
+      signal_markets: signalMarkets,
+      form_known: Number(settings.form_known || 0),
       seed_done: Number(settings.seed_done || 0),
       seed_total: Number(settings.seed_total || 0),
       series_checked: Number(settings.series_checked || 0),
@@ -154,6 +189,8 @@ export async function buildState(env, data) {
       roi: round((equity - STARTING_BANKROLL) / STARTING_BANKROLL, 4),
     },
     open_bets: openRows,
+    context_markets: contextMarkets,
+    enrich,
     history: settledBets.map((bet) => ({
       id: bet.id,
       settled_at: bet.settled_at,
