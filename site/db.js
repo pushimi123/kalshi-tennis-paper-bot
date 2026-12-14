@@ -74,6 +74,6 @@ export async function cashBalance(env) {
 }
 
 export async function realizedPnl(env) {
-  const row = await one(env, "SELECT COALESCE(SUM(pnl), 0) AS s FROM bets WHERE status = 'settled'");
+  const row = await one(env, "SELECT COALESCE(SUM(pnl), 0) AS s FROM bets WHERE status IN ('settled', 'sold')");
   return row ? Number(row.s) : 0;
 }
