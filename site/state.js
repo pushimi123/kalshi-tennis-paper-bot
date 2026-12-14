@@ -234,6 +234,9 @@ export async function health(env) {
   const seconds = settings.last_cycle ? (Date.now() - Date.parse(settings.last_cycle)) / 1000 : null;
   return {
     ok: seconds !== null && seconds < 300,
+    seed_pending: Number(settings.seed_pending || 0),
+    priced_markets: Number(settings.priced_markets || 0),
+    unrated_markets: Number(settings.unrated_markets || 0),
     last_cycle: settings.last_cycle || null,
     cycles: Number(settings.cycles || 0),
     seconds_since_cycle: seconds === null ? null : Math.round(seconds),
