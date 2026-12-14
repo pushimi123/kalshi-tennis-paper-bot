@@ -5,6 +5,15 @@ A bot that prices Kalshi ATP and WTA match markets, places **simulated** bets fr
 
 No real money is used and no orders are sent. The Kalshi API is read-only here.
 
+## Live site
+
+- Dashboard: <https://kalshi-tennis-board-zyqsta.freebuff.site/>
+- Live price board: <https://kalshi-tennis-board-zyqsta.freebuff.site/board.html>
+- Live JSON: <https://kalshi-tennis-board-zyqsta.freebuff.site/api/live>
+
+The site runs the same paper-bet engine as this repo, in a Worker with D1 storage.
+See **The engine on the site** below.
+
 ## Run it
 
 ```bash
@@ -57,6 +66,9 @@ Self-check of the whole pipeline (fake market, throwaway database):
 
 ## Dashboard
 
+The dashboard is `web/index.html` locally and `site/public/index.html` on the site;
+the live price board is `site/public/board.html`.
+
 - Equity curve, cash, realized and unrealized P&L, win rate.
 - Open bets marked to the current price.
 - "Model vs market" table for every tennis market the bot prices.
@@ -64,9 +76,85 @@ Self-check of the whole pipeline (fake market, throwaway database):
 - Pause / resume, activity log, CSV export of bets and predictions.
 - **Live Kalshi data** card: current bid, ask, mid, last price, volume, open interest and
   model probability for every active tennis match market, plus the tournament markets.
-  `GET /api/live` returns the same JSON (5-second cache).
-- The card and the engine call the same function (`app/pricing.py`) to read prices and
-  to make model probabilities, so the two can never show different numbers for one market.
+  `GET /api/live` returns the same JSON.
+- The card and the engine call the same function (`app/pricing.py` locally,
+  `site/pricing.js` on the site) to read prices and to make model probabilities, so the
+  two can never show different numbers for one market.
+
+## Deploy the site
+
+The site lives in `site/` and is a Cloudflare Worker plus static files. It needs one
+D1 database, bound as `DB`, in both the preview and the production environment.
+
+```
+site/manifest.json   Worker entrypoint, module list and assets folder
+site/worker.js       routes: Kalshi reads, live feed, dashboard state, CSV export
+site/kalshi.js       read-only Kalshi client with the call budget
+site/feed.js         series discovery and per-series snapshots in D1
+site/config.js       rules and constants, the same values as app/config.py
+site/db.js           D1 tables and storage helpers
+site/pricing.js      the one price reader plus futures strength
+site/model.js        Elo, skill blend, win probability and the bet rule
+site/settle.js       settle paper bets from the Kalshi result
+site/seeding.js      incremental Elo seed from settled matches
+site/trading.js      predictions, bet placement, snapshots
+site/engine.js       one trading step per request
+site/state.js        dashboard state, CSV export, health
+site/test_engine.mjs runs the engine against real Kalshi data on node:sqlite
+site/public/         index.html (dashboard), board.html, dash-*.js, board.js, CSS
+site/site-id.txt     the site id (not in git)
+```
+
+Steps:
+
+1. Deploy the site from the Freebuff Sites panel with manifest path
+   `site/manifest.json`. Add a D1 database named `DB` to the preview and to
+   production. The engine creates its tables on the first request.
+2. Deploy to preview first and open
+   `https://kalshi-tennis-board-zyqsta-preview.freebuff.site/`. A cold site shows
+   `0` priced matches at first; the engine fills in the series snapshots and the
+   Elo history one step per minute.
+3. When the preview is good, deploy to production and publish it.
+4. Check `…/api/health`: `ok` is true when a cycle ran in the last 5 minutes.
+
+To test the engine without deploying, run it against the real Kalshi API. The test
+uses `node:sqlite` in place of D1, so it needs Node 22 or newer and no install:
+
+```bash
+node site/test_engine.mjs
+```
+
+## The engine on the site
+
+The Python bot needs a process and a file. A Site has neither: it runs a Worker for
+a request and nothing in between. So the `site/` modules are a port of
+`app/engine.py`, `app/pricing.py`, `app/strategy.py` and `app/ratings.py` that keep
+their state in D1 and run one **step** per request, at most once a minute:
+
+1. Read futures markets (KXATP, KXWTA) and turn the prices into player strength.
+2. Settle open paper bets from the Kalshi result.
+3. Seed Elo from settled tennis results, one series at a time, when the price
+   refresh did not need the outbound call budget.
+4. Price every open match with the same `quote()` and model as the board, then
+   place paper bets: edge of 7c or more, 10c to 85c, quarter Kelly, at most 5 open
+   bets, one per match, only 4 hours or more before close.
+5. Write a bankroll snapshot and the activity log.
+
+Same rules, same prices, same $20 paper bankroll as the local bot. What is
+different on the site, and why:
+
+- **It steps when someone visits.** Sites has no cron and no daemon, so a page
+  view (or the dashboard's 10-second poll) runs the step. A site nobody opens does
+  not trade.
+- **One Worker call can make about 20 Kalshi requests.** Prices are cached in D1
+  per series, and the history seed gets only the calls the refresh leaves.
+- **The Elo history seed is incremental.** The local bot replays about 25,000
+  settled markets at start-up. The site reads up to 8 pages of 1,000 settled
+  markets per series, one series per step, so a first pass over all 23 series
+  takes about 20 minutes of visits. Until a player has 5 rated matches, their
+  matches show `—` and the engine does not bet on them.
+- **No real account link.** `KALSHI_KEY_ID` and `KALSHI_PRIVATE_KEY_PATH` are not
+  used on the site; the account card stays hidden.
 
 ## Run 24/7
 
