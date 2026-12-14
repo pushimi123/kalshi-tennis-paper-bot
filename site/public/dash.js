@@ -1,0 +1,76 @@
+// Dashboard entry: read /api/state, paint every card, keep it fresh.
+import { $, fmtEdge, fmtMoney, fmtPct, fmtSigned, trendClass } from "./dash-format.js";
+import { renderCalibration, renderChart } from "./dash-charts.js";
+import { renderHistory, renderLog, renderOpenBets, renderWatchlist } from "./dash-tables.js";
+import { refreshLive, renderStatus } from "./dash-live.js";
+
+function render(state) {
+  const bank = state.bankroll;
+  $("kpiEquity").textContent = fmtMoney(bank.equity);
+  $("kpiEquity").className = trendClass(bank.equity - bank.starting);
+  $("kpiRoi").textContent = `${fmtEdge(bank.roi)} vs $${bank.starting.toFixed(0)} start`;
+  $("kpiRoi").className = `hint ${trendClass(bank.equity - bank.starting)}`;
+  $("kpiCash").textContent = fmtMoney(bank.cash);
+  $("kpiRealized").textContent = fmtSigned(bank.realized);
+  $("kpiRealized").className = trendClass(bank.realized);
+  $("kpiWins").textContent = bank.settled_bets
+    ? `${bank.wins} won of ${bank.settled_bets} · win rate ${fmtPct(bank.win_rate)}`
+    : "no settled bets yet";
+  $("kpiExposure").textContent = fmtMoney(bank.exposure);
+  $("kpiOpen").textContent = bank.open_bets
+    ? `${bank.open_bets} open bet${bank.open_bets > 1 ? "s" : ""}`
+    : "no open bets";
+  $("kpiUnrealized").textContent = fmtSigned(bank.unrealized);
+  $("kpiUnrealized").className = trendClass(bank.unrealized);
+  $("kpiTracked").textContent = state.learning.tracked_markets;
+  $("kpiRated").textContent = `${state.learning.rated_players} players rated`;
+
+  renderStatus(state);
+  renderChart(state.equity_curve, bank.starting);
+  renderCalibration(state.calibration);
+  const brier = state.learning.brier;
+  $("brierText").textContent =
+    brier === null ? "no results yet" : `Brier ${brier.toFixed(3)} · ${state.learning.samples} calls`;
+  $("learningFoot").textContent =
+    `Model scale β ${state.learning.beta.toFixed(2)} · ${state.learning.samples} resolved predictions · ` +
+    `${state.learning.rated_players} rated players. White line = observed win rate, bar = predicted.`;
+
+  renderOpenBets(state.open_bets);
+  renderWatchlist(state.watchlist, state.bot);
+  renderHistory(state.history);
+  renderLog(state.log);
+
+  const p = state.params;
+  $("paramsLine").textContent =
+    `Rules: edge ≥ ${fmtPct(p.min_edge, 1)} · price ${fmtPct(p.min_price)}–${fmtPct(p.max_price)} · ` +
+    `quarter Kelly capped at ${fmtPct(p.max_stake_fraction)} of equity · max ${p.max_open_bets} open bets · ` +
+    `pre-match only (${Math.round(p.min_minutes_to_close / 60)}h before market close).`;
+
+  const notice = $("notice");
+  notice.textContent = `Simulated ${fmtMoney(bank.starting)} bankroll. The bot reads live Kalshi prices and records paper bets — no real orders are sent.`;
+  if (state.account && state.account.error) {
+    notice.textContent = `Kalshi account: ${state.account.error} — paper trading continues.`;
+  }
+}
+
+async function refresh() {
+  try {
+    const res = await fetch("/api/state", { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    render(await res.json());
+  } catch (err) {
+    $("liveText").textContent = "cannot reach bot";
+    $("liveState").querySelector(".dot").className = "dot bad";
+  } finally {
+    setTimeout(refresh, document.hidden ? 30000 : 10000);
+  }
+}
+
+$("pauseBtn").addEventListener("click", async () => {
+  const paused = $("pauseBtn").textContent === "Pause";
+  await fetch(`/api/pause?paused=${paused ? 1 : 0}`, { method: "POST" });
+  refresh();
+});
+
+refresh();
+refreshLive();
