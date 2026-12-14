@@ -180,10 +180,10 @@ check("the model priced markets into the prediction table", state.learning.track
 check(
   "the dashboard shows how much of the feed is priced",
   state.bot.priced_markets > 0 &&
-    state.bot.priced_markets + state.bot.unrated_markets === state.bot.open_markets &&
+    state.bot.priced_markets + state.bot.unrated_markets + state.bot.doubles_markets === state.bot.open_markets &&
     state.bot.coverage > 0 &&
     state.bot.coverage <= 1,
-  `${state.bot.priced_markets} priced + ${state.bot.unrated_markets} unrated = ${state.bot.open_markets} (${state.bot.coverage})`
+  `${state.bot.priced_markets} priced + ${state.bot.unrated_markets} unrated + ${state.bot.doubles_markets} doubles = ${state.bot.open_markets} (${state.bot.coverage})`
 );
 check(
   "the dashboard shows the Elo seed progress",
