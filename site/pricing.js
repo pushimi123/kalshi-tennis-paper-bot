@@ -17,6 +17,7 @@ import {
   MIN_STAKE,
   MIN_VOLUME_CONTRACTS,
 } from "./config.js";
+import { tournamentFromRules } from "./context.js";
 import { all, getSetting, round } from "./db.js";
 
 export function dollars(value) {
@@ -75,6 +76,8 @@ export function quote(market) {
     volume: Math.round(volumeOf(market)),
     open_interest: Math.round(Number(market.open_interest_fp) || 0),
     close_time: market.close_time || null,
+    // The tournament name sits in the rules text: it gives the court surface.
+    tournament: tournamentFromRules(market.rules_primary || market.rules || ""),
   };
 }
 
