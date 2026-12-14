@@ -32,6 +32,7 @@ export async function runCycle(env, data, kalshi) {
     seededPlayers = seed.players;
     await setSetting(env, "seed_done", String(seed.done));
     await setSetting(env, "seed_total", String(seed.total));
+    await setSetting(env, "seed_pending", String(seed.pending ?? 0));
     // New ratings change model probabilities, so price the table again now.
     if (seededPlayers) await setSetting(env, "predicted_at", "0");
   } catch (err) {
