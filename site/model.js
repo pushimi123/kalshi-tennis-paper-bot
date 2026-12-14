@@ -69,9 +69,24 @@ export async function attachModel(env, data) {
     }
   }
   const eloRated = [...elo.values()].filter((entry) => entry.matches >= ELO_MIN_MATCHES).length;
-  const priced = (data.matches || []).filter((row) => row.model_prob !== null && row.model_prob !== undefined).length;
+  // Doubles markets can never be priced from single-player ratings, so they are
+  // counted apart and do not lower the coverage figure.
+  let priced = 0;
+  let unrated = 0;
+  let doubles = 0;
+  for (const row of data.matches || []) {
+    if (/doubles/i.test(row.series || "")) {
+      doubles += 1;
+    } else if (row.model_prob === null || row.model_prob === undefined) {
+      unrated += 1;
+    } else {
+      priced += 1;
+    }
+  }
   data.counts.priced_markets = priced;
-  data.counts.unrated_markets = Math.max(0, (data.matches || []).length - priced);
+  data.counts.unrated_markets = unrated;
+  data.counts.doubles_markets = doubles;
+  data.counts.singles_markets = priced + unrated;
   data.counts.rated_players = futures.players + eloRated;
   data.counts.beta = beta;
   data.counts.tournaments = futures.tournaments;
