@@ -10,7 +10,7 @@ import { playerKey, playerName } from "./pricing.js";
 const SEED_RETRY = 120; // deepen a series that still has unrated open matches every 2 min
 
 export async function seedElo(env, kalshi, data, stamp) {
-  if (!env.DB) return { players: 0, series: 0, done: 0, total: 0 };
+  if (!env.DB) return { players: 0, series: 0, done: 0, total: 0, pending: 0 };
   const seeded = new Map(
     (await all(env, "SELECT ticker, ts, since, cursor FROM seed_series")).map((row) => [row.ticker, row])
   );
@@ -52,6 +52,8 @@ export async function seedElo(env, kalshi, data, stamp) {
   const seededCount = await one(env, "SELECT COUNT(*) AS n FROM seed_series");
   return {
     players,
+    pending: candidates.length,
+    budget: kalshi.budgetLeft(),
     series: done,
     done: seededCount ? Number(seededCount.n) : 0,
     total: (data.series || []).length,
@@ -120,6 +122,14 @@ async function seedSeries(env, kalshi, series, known, unrated, stamp, now) {
       "INSERT INTO seed_series(ticker, ts, since, cursor) VALUES (?, ?, ?, ?) ON CONFLICT(ticker) DO UPDATE SET ts = excluded.ts, cursor = excluded.cursor",
       [ticker, now, since, mark]
     );
+    if (markets.length) {
+      await log(
+        env,
+        "info",
+        `Seed ${ticker}: ${markets.length} settled markets, ${events.size} events, no new singles result`,
+        stamp
+      );
+    }
     return -1;
   }
 
