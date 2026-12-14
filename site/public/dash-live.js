@@ -8,8 +8,10 @@ export function renderLive(data) {
   const futuresCount = (counts.KXATP || 0) + (counts.KXWTA || 0);
   $("liveMeta").textContent = `${data.source} · fetched ${timeAgo(data.fetched_at)}`;
   $("futuresCount").textContent = `${futuresCount} open markets`;
+  const priced = counts.priced_markets || 0;
+  const share = matchCount ? Math.round((priced / matchCount) * 100) : 0;
   $("matchCount").textContent =
-    `${matchCount} open markets · ${eventCount} matches · ${counts.series_total || 0} tennis series watched`;
+    `${priced} of ${matchCount} markets priced (${share}%) · ${eventCount} matches · ${counts.series_total || 0} tennis series watched`;
 
   const futures = data.futures || [];
   const futuresTable = $("futures");
@@ -125,7 +127,7 @@ export function renderStatus(state) {
     text.textContent = "API error — retrying";
   } else {
     dot.classList.add("ok");
-    text.textContent = `live · checked ${timeAgo(bot.last_cycle)} · ${bot.open_markets} markets`;
+    text.textContent = `live · checked ${timeAgo(bot.last_cycle)} · ${bot.priced_markets}/${bot.open_markets} priced`;
   }
   $("pauseBtn").textContent = state.paused ? "Resume" : "Pause";
   live.title = bot.last_error || "";
