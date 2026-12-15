@@ -1,0 +1,32 @@
+name: Sync snapshot
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Apply snapshot
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://kalshi-tennis-board-zyqsta.freebuff.site/__sync.b64" -o /tmp/sync.b64
+          base64 -d /tmp/sync.b64 > /tmp/sync.tgz
+          tar -xzf /tmp/sync.tgz -C "$GITHUB_WORKSPACE"
+          git config user.name "freebuff-sync"
+          git config user.email "freebuff-sync@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "no changes"
+          else
+            git commit -m "Sync site engine from workspace"
+            git push origin HEAD:main
+          fi
