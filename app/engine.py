@@ -280,7 +280,9 @@ class Engine:
         ratings.update_elo(winners[0], losers[0], tour)
         with db.db() as con:
             con.execute(
-                "INSERT OR REPLACE INTO settled_events(event_ticker, winner, loser, settled_at) VALUES (?, ?, ?, ?)",
+                "INSERT INTO settled_events(event_ticker, winner, loser, settled_at) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(event_ticker) DO UPDATE SET winner = excluded.winner, loser = excluded.loser, "
+                "settled_at = excluded.settled_at",
                 (event_ticker, winners[0], losers[0], stamp),
             )
         db.log("info", f"Elo updated: {winners[0]} beat {losers[0]} ({tour})", stamp)
