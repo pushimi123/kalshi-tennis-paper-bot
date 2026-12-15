@@ -1,0 +1,518 @@
+// Local test of the Worker + D1 engine against the real Kalshi API.
+// node:sqlite stands in for D1 so the SQL is the same SQL.
+import { DatabaseSync } from "node:sqlite";
+import { rmSync } from "node:fs";
+import worker from "./worker.js";
+import { quote, skillFromFutures } from "./pricing.js";
+import { calibratedProb, evaluate, fitSkillWeight } from "./model.js";
+import { annotateLive, liveWindow } from "./livefeed.js";
+import { exitDecision } from "./trading.js";
+import { normalizeTournament, surfaceFor, tournamentFromRules } from "./context.js";
+import { skillAdjustment } from "./signals.js";
+import { applySeason, parseCsv, seasonJobs } from "./archive.js";
+import { newsFlags } from "./external.js";
+
+const DB_FILE = "/tmp/site-engine-test.db";
+try {
+  rmSync(DB_FILE);
+} catch {}
+
+class Stmt {
+  constructor(db, sql, args = []) {
+    this.db = db;
+    this.sql = sql;
+    this.args = args;
+  }
+  bind(...args) {
+    return new Stmt(this.db, this.sql, args);
+  }
+  async all() {
+    const rows = this.db.prepare(this.sql).all(...this.args);
+    return { results: rows.map((row) => ({ ...row })), success: true, meta: {} };
+  }
+  async first() {
+    const row = this.db.prepare(this.sql).get(...this.args);
+    return row ? { ...row } : null;
+  }
+  async run() {
+    const info = this.db.prepare(this.sql).run(...this.args);
+    return { success: true, meta: { changes: Number(info.changes), last_row_id: Number(info.lastInsertRowid) } };
+  }
+}
+
+class D1 {
+  constructor() {
+    this.db = new DatabaseSync(DB_FILE);
+  }
+  prepare(sql) {
+    return new Stmt(this.db, sql);
+  }
+  async exec(text) {
+    this.db.exec(text);
+    return { count: 0, duration: 0 };
+  }
+  async batch(statements) {
+    const out = [];
+    for (const statement of statements) out.push(await statement.run());
+    return out;
+  }
+}
+
+const env = { DB: new D1(), FEED_CACHE_MS: 0, ASSETS: { fetch: async () => new Response("asset", { status: 200 }) } };
+const base = "https://kalshi-tennis-board.test";
+const get = async (path, init) => worker.fetch(new Request(base + path, init), env);
+
+const problems = [];
+const check = (label, ok, detail = "") => {
+  if (!ok) problems.push(`${label}${detail ? `: ${detail}` : ""}`);
+  console.log(`${ok ? "PASS" : "FAIL"} ${label}${detail ? ` — ${detail}` : ""}`);
+};
+
+// ---------------------------------------------------------------- unit checks
+const synthetic = {
+  status: "active",
+  close_time: new Date(Date.now() + 48 * 3600 * 1000).toISOString(),
+  volume: 50,
+  ask: 45,
+  no_ask: 58,
+  mid: 46,
+};
+const bet = evaluate(synthetic, 0.7, 20);
+check(
+  "evaluate makes a YES bet when the net edge beats the ask",
+  Boolean(bet) && bet.side === "yes" && bet.edge > 0.05 && bet.edge < 0.7 - 0.45,
+  JSON.stringify(bet)
+);
+check("evaluate sizes the bet under the 5% cap", Boolean(bet) && bet.cost + bet.fee <= 20 * 0.05 + 0.02, bet ? `${bet.cost + bet.fee}` : "none");
+check("evaluate rejects a low edge", evaluate({ ...synthetic, ask: 69 }, 0.7, 20) === null);
+const nearMarket = calibratedProb(0.5, 0.25, 0);
+check("a zero skill weight keeps the model at the market price", Math.abs(nearMarket - 0.25) < 1e-6, String(nearMarket));
+const shifted = calibratedProb(3, 0.25, 1);
+check("the model stays within 12c of the market price", Math.abs(shifted - 0.25) <= 0.12 + 1e-6, String(shifted));
+const syntheticFit = [];
+for (let i = 0; i < 80; i += 1) {
+  const x = i % 2 ? 0.8 : -0.8;
+  const price = 50;
+  const p = 1 / (1 + Math.exp(-(0 + 0.6 * x)));
+  syntheticFit.push({ side_skill_diff: x, market_price: price, outcome: i % 10 < Math.round(p * 10) ? 1 : 0 });
+}
+const fitted = fitSkillWeight(syntheticFit);
+check("fitSkillWeight shrinks the skill weight toward zero", fitted.n === 80 && fitted.weight > 0 && fitted.weight < fitted.raw, JSON.stringify(fitted));
+const soon = evaluate({ ...synthetic, close_time: new Date(Date.now() + 3600 * 1000).toISOString() }, 0.7, 20);
+check("evaluate allows a pre-match bet under 4h before the match", Boolean(soon) && soon.live === false, JSON.stringify(soon));
+const past = evaluate({ ...synthetic, close_time: new Date(Date.now() - 2 * 3600 * 1000).toISOString() }, 0.7, 20);
+check("evaluate rejects a market past its expected end when it is not live", past === null);
+const liveNear = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+const liveBet = evaluate({ ...synthetic, close_time: liveNear }, 0.7, 20, { live: true });
+check(
+  "evaluate allows a live bet inside the live window",
+  Boolean(liveBet) && liveBet.side === "yes" && liveBet.live === true,
+  JSON.stringify(liveBet)
+);
+check("a live bet still uses the 4% stake cap", Boolean(liveBet) && liveBet.cost + liveBet.fee <= 20 * 0.04 + 0.02, liveBet ? `${liveBet.cost + liveBet.fee}` : "none");
+const thinEdge = { ...synthetic, ask: 63, no_ask: null, mid: 63 };
+check(
+  "live bets need a higher edge than pre-match bets",
+  Boolean(evaluate(thinEdge, 0.7, 20)) && evaluate(thinEdge, 0.7, 20, { live: true }) === null,
+  JSON.stringify(evaluate(thinEdge, 0.7, 20, { live: true }))
+);
+const nowSec = Math.floor(Date.now() / 1000);
+const windowLive = liveWindow(new Date(Date.now() + 60 * 60 * 1000).toISOString(), nowSec);
+check("the clock window marks a match near its expected end live", windowLive.live === true && windowLive.source === "window", JSON.stringify(windowLive));
+check("a match days away is not live", liveWindow(new Date(Date.now() + 48 * 3600 * 1000).toISOString(), nowSec).live === false);
+check("a match long past its expected end is not live", liveWindow(new Date(Date.now() - 2 * 3600 * 1000).toISOString(), nowSec).live === false);
+const liveRowsTest = [
+  { event_ticker: "LIVE-TEST", player: "John Smith", close_time: new Date(Date.now() + 30 * 60 * 1000).toISOString(), series: "KXTEST" },
+  { event_ticker: "LIVE-TEST", player: "Alex Jones", close_time: new Date(Date.now() + 30 * 60 * 1000).toISOString(), series: "KXTEST" },
+];
+const liveCountsTest = annotateLive(
+  liveRowsTest,
+  [{ p1: "J. Smith", p2: "Alex Jones", status: "live", score: { games: [[6, 3], [4, 2]], points: ["40", "30"], server: 1 } }],
+  nowSec
+);
+check(
+  "the score feed marks the match live and reads the score",
+  liveCountsTest.live_events === 1 && liveRowsTest[0].live === true && liveRowsTest[0].live_source === "score" && liveRowsTest[0].live_score.startsWith("6-4 3-2"),
+  JSON.stringify({ counts: liveCountsTest, row: liveRowsTest[0] })
+);
+
+const skills = skillFromFutures([
+  { player: "A", tour: "ATP", event_title: "T", mid: 30 },
+  { player: "B", tour: "ATP", event_title: "T", mid: 20 },
+  { player: "C", tour: "ATP", event_title: "T", mid: 10 },
+]);
+check(
+  "futures strength is centered around zero",
+  Math.abs([...skills.skills.values()].reduce((s, v) => s + v, 0)) < 1e-9,
+  `${[...skills.skills.values()]}`
+);
+
+// ------------------------------------------------------------- exit checks
+const position = { side: "yes", price: 0.3, contracts: 10, cost: 3, fee: 0 };
+const sold = exitDecision(position, { bid: 60, ask: 62 }, 0.62);
+check(
+  "take profit sells when the edge has gone",
+  sold.sell === true && sold.reason === "take profit" && sold.ret > 0.9,
+  JSON.stringify(sold)
+);
+const kept = exitDecision(position, { bid: 60, ask: 62 }, 0.78);
+check("a bet with 5c or more of edge is held, not sold", kept.sell === false && kept.edgeNow >= 0.05, JSON.stringify(kept));
+const stopped = exitDecision(position, { bid: 10, ask: 12 }, 0.3);
+check(
+  "stop loss sells a losing bet at -60%",
+  stopped.sell === true && stopped.reason === "stop loss" && stopped.ret <= -0.6,
+  JSON.stringify(stopped)
+);
+const halfDown = exitDecision(position, { bid: 15, ask: 17 }, 0.3);
+check("a 50% loss is held, not stopped", halfDown.sell === false && halfDown.ret === -0.5, JSON.stringify(halfDown));
+const noSide = exitDecision({ side: "no", price: 0.4, contracts: 5, cost: 2, fee: 0 }, { bid: 55, ask: 60 }, 0.25);
+check("a NO position exits at the NO bid", noSide.cents === 40, String(noSide.cents));
+const trailing = exitDecision(
+  { side: "yes", price: 0.3, contracts: 10, cost: 3, fee: 0, last_cents: 60, peak_cents: 60 },
+  { bid: 48, ask: 50 },
+  0.49
+);
+check(
+  "hard trailing stop sells after a good profit gives back 10 points",
+  trailing.sell === true && trailing.reason === "trailing stop" && trailing.peakRet >= 0.2 && trailing.ret <= trailing.peakRet - 0.1,
+  JSON.stringify(trailing)
+);
+const momentumExit = exitDecision(
+  { side: "yes", price: 0.3, contracts: 10, cost: 3, fee: 0, last_cents: 38, peak_cents: 38 },
+  { bid: 36, ask: 38 },
+  0.38
+);
+check(
+  "a momentum take profit sells when price falls and the edge is gone",
+  momentumExit.sell === true && momentumExit.reason === "take profit (momentum)" && momentumExit.momentum < 0 && momentumExit.edgeNow < 0.05,
+  JSON.stringify(momentumExit)
+);
+const stillMoving = exitDecision(
+  { side: "yes", price: 0.3, contracts: 10, cost: 3, fee: 0, last_cents: 33, peak_cents: 36 },
+  { bid: 35, ask: 37 },
+  0.37
+);
+check("a rising price holds even when the edge is small", stillMoving.sell === false && stillMoving.momentum > 0, JSON.stringify(stillMoving));
+
+// -------------------------------------------------- extra data unit checks
+const csvText = 'a,b\n1,"x, y"\n2,"he said ""hi"""\n';
+const parsed = parseCsv(csvText);
+check(
+  "the CSV reader keeps quoted commas and quotes",
+  parsed[1][1] === "x, y" && parsed[2][1] === 'he said "hi"',
+  JSON.stringify(parsed)
+);
+check(
+  "the tournament comes out of the Kalshi rules text",
+  tournamentFromRules(
+    "If A wins the A vs B professional men's tennis match in the 2026 ATP Challenger La Paz Round Of 32, then the market resolves to Yes."
+  ) === "2026 ATP Challenger La Paz",
+  String(
+    tournamentFromRules(
+      "If A wins the A vs B professional men's tennis match in the 2026 ATP Challenger La Paz Round Of 32, then the market resolves to Yes."
+    )
+  )
+);
+check("tournament names lose the generic words", normalizeTournament("2026 ATP Challenger La Paz") === "la paz", normalizeTournament("2026 ATP Challenger La Paz"));
+check("a Grand Slam gets its surface from the known list", surfaceFor("2026 Roland Garros", null) === "Clay" && surfaceFor("2026 Wimbledon", null) === "Grass");
+check(
+  "an imported tournament name gives the surface",
+  surfaceFor("2026 La Paz Challenger", new Map([["la paz challenger", "Clay"]])) === "Clay"
+);
+check("an unknown tournament has no surface", surfaceFor("2026 M25 Tauranga", new Map()) === null);
+
+const baseCtx = { surface: "Clay", surface_matches: 20, surface_wins: 16, matches: 40, wins: 24, fatigue: 0, injury: false };
+const surfaceOnly = skillAdjustment(baseCtx, null);
+check("a clay specialist gains strength on clay", surfaceOnly.adjust > 0 && surfaceOnly.signals.includes("surface"), JSON.stringify(surfaceOnly));
+const tired = skillAdjustment({ ...baseCtx, fatigue: 7 }, null);
+check(
+  "seven matches in 14 days costs strength",
+  tired.adjust < surfaceOnly.adjust && tired.signals.includes("fatigue"),
+  JSON.stringify(tired)
+);
+const hurt = skillAdjustment({ ...baseCtx, injury: true }, null);
+check("an injury flag costs strength", hurt.adjust <= surfaceOnly.adjust - 0.3, JSON.stringify(hurt));
+check(
+  "the adjustment stays inside its cap",
+  Math.abs(skillAdjustment({ ...baseCtx, surface_matches: 20, surface_wins: 20, matches: 20, wins: 4 }, null).adjust) <= 0.36
+);
+check("a thin surface record is ignored", skillAdjustment({ ...baseCtx, surface_matches: 4 }, null).signals.includes("surface") === false);
+
+const rss = `<?xml version="1.0"?><rss><channel>
+<item><title>Carlos Alcaraz withdraws from Paris with a wrist injury</title><description>bad news for the Spaniard</description><link>https://example.test/1</link></item>
+<item><title>Jannik Sinner wins a thriller</title><link>https://example.test/2</link></item>
+</channel></rss>`;
+const flags = newsFlags(rss, [{ name: "Carlos Alcaraz", tour: "ATP" }, { name: "Jannik Sinner", tour: "ATP" }]);
+check(
+  "a news headline flags the injured player only",
+  flags.length === 1 && flags[0].player.name === "Carlos Alcaraz",
+  JSON.stringify(flags)
+);
+const shared = newsFlags(rss, [
+  { name: "Carlos Alcaraz", tour: "ATP" },
+  { name: "Mateo Alcaraz", tour: "ATP" },
+]);
+check("a shared surname does not flag the wrong player", shared.every((flag) => flag.player.name === "Carlos Alcaraz"), JSON.stringify(shared));
+check("season jobs cover both tours and two years", seasonJobs(new Date("2026-12-14T00:00:00Z")).length === 4);
+
+// --------------------------------------------------------------- live checks
+// Warm a few real cycles first: the engine seeds Elo from settled results before
+// it can price a match, a few series per step.
+const forceCycle = async () => {
+  try {
+    // The cycle gate is stored in the bot_state JSON row (and the old key).
+    env.DB.db.prepare("DELETE FROM settings WHERE key = 'bot_state'").run();
+    env.DB.db.prepare("DELETE FROM settings WHERE key = 'last_cycle_ts'").run();
+  } catch {}
+  return (await get("/api/live")).json();
+};
+for (let i = 0; i < 4; i += 1) await forceCycle();
+
+const liveRes = await get("/api/live");
+const live = await liveRes.json();
+check("/api/live answers 200", liveRes.status === 200, String(liveRes.status));
+check("/api/live reports no fatal error", !live.error, live.error || "");
+console.log(
+  `live counts: ${live.counts.match_markets} markets, ${live.counts.match_events} matches, ` +
+    `${live.counts.series_total} series, ${live.counts.series_fresh} fresh, ${live.counts.futures_markets} futures, ` +
+    `${live.counts.rated_players} rated players`
+);
+if (live.errors && live.errors.length) console.log("live errors:", live.errors.slice(0, 3));
+const priced = (live.matches || []).filter((row) => row.model_prob !== null);
+check("the live feed prices match markets with the engine model", priced.length > 0, `${priced.length} priced`);
+check(
+  "the live feed reports live match counts",
+  typeof live.counts.live_markets === "number" && typeof live.counts.live_events === "number" && typeof live.counts.live_feed === "string",
+  JSON.stringify({ live_markets: live.counts.live_markets, live_events: live.counts.live_events, live_feed: live.counts.live_feed })
+);
+check(
+  "every priced row carries a probability between 0 and 1",
+  priced.every((row) => row.model_prob > 0 && row.model_prob < 1 && row.ticker),
+  ""
+);
+const sample = priced[0];
+if (sample) {
+  console.log(
+    `sample: ${sample.event_title} | ${sample.player} bid ${sample.bid} ask ${sample.ask} mid ${sample.mid} model ${(sample.model_prob * 100).toFixed(1)}%`
+  );
+  const mirrored = (live.matches || []).filter(
+    (row) => row.event_ticker === sample.event_ticker && row.player !== sample.player
+  );
+  if (mirrored.length) {
+    check(
+      "the two sides of one match add up to 100%",
+      Math.abs(sample.model_prob + mirrored[0].model_prob - 1) < 0.002,
+      `${sample.model_prob} + ${mirrored[0].model_prob}`
+    );
+  }
+  const fromRaw = quote({
+    ticker: sample.ticker,
+    yes_bid_dollars: sample.bid === null ? null : String(sample.bid / 100),
+    yes_ask_dollars: sample.ask === null ? null : String(sample.ask / 100),
+    status: sample.status,
+    close_time: sample.close_time,
+  });
+  check("quote() returns the same mid as the feed", fromRaw.mid === sample.mid, `${fromRaw.mid} vs ${sample.mid}`);
+}
+
+const stateRes = await get("/api/state");
+const state = await stateRes.json();
+check("/api/state answers 200", stateRes.status === 200, String(stateRes.status));
+check("/api/state has a bankroll", Boolean(state.bankroll) && typeof state.bankroll.equity === "number", JSON.stringify(state.bankroll));
+check(
+  "the dashboard counts equal the live feed counts",
+  state.bot.open_markets === live.counts.match_markets && state.bot.open_events === live.counts.match_events,
+  `${state.bot.open_markets}/${state.bot.open_events} vs ${live.counts.match_markets}/${live.counts.match_events}`
+);
+check(
+  "equity equals cash plus open bet value",
+  Math.abs(state.bankroll.equity - (state.bankroll.cash + state.bankroll.exposure + state.bankroll.unrealized)) < 0.02,
+  `${state.bankroll.equity} vs ${state.bankroll.cash} + ${state.bankroll.exposure} + ${state.bankroll.unrealized}`
+);
+check("the model priced markets into the prediction table", state.learning.tracked_markets > 0, String(state.learning.tracked_markets));
+check(
+  "the dashboard shows how much of the feed is priced",
+  state.bot.priced_markets > 0 &&
+    state.bot.priced_markets + state.bot.unrated_markets + state.bot.doubles_markets === state.bot.open_markets &&
+    state.bot.coverage > 0 &&
+    state.bot.coverage <= 1,
+  `${state.bot.priced_markets} priced + ${state.bot.unrated_markets} unrated + ${state.bot.doubles_markets} doubles = ${state.bot.open_markets} (${state.bot.coverage})`
+);
+check(
+  "the dashboard shows the Elo seed progress",
+  state.bot.seed_total > 0 && state.bot.seed_done >= 0,
+  `${state.bot.seed_done} of ${state.bot.seed_total} series`
+);
+check("the dashboard watchlist shows priced markets", state.watchlist.length > 0, `${state.watchlist.length} rows`);
+check("every open bet respects the net edge rule", state.open_bets.every((bet) => bet.edge >= 0.05 - 1e-6 && bet.price >= 0.1 && bet.price <= 0.85), JSON.stringify(state.open_bets.map((bet) => bet.edge)));
+check("no more than 25 open bets", state.bankroll.open_bets <= 25, String(state.bankroll.open_bets));
+check(
+  "the dashboard reports the live betting rules",
+  state.params.live_min_edge === 0.06 && state.params.live_max_stake_fraction === 0.04 && state.params.live_max_open === 12 && state.params.live_window_minutes === 210,
+  JSON.stringify({ edge: state.params.live_min_edge, stake: state.params.live_max_stake_fraction, max: state.params.live_max_open, window: state.params.live_window_minutes })
+);
+check(
+  "open and closed bets carry a live flag",
+  state.open_bets.every((bet) => typeof bet.live === "boolean") && state.history.every((bet) => typeof bet.live === "boolean"),
+  ""
+);
+check(
+  "at most one bet per match",
+  new Set(state.open_bets.map((bet) => bet.event_ticker)).size === state.open_bets.length,
+  JSON.stringify(state.open_bets.map((bet) => bet.event_ticker))
+);
+// Extra data can move a price between cycles, so compare against the feed the
+// dashboard was built from, not the first snapshot of the run.
+const freshLive = await (await get("/api/live")).json();
+const pricedWatch = state.watchlist[0];
+if (pricedWatch) {
+  const row = (freshLive.matches || []).find((match) => match.ticker === pricedWatch.market_ticker);
+  check(
+    "the model price in the dashboard equals the live feed price",
+    row && Math.abs(row.model_prob - pricedWatch.model_prob) < 0.02,
+    row ? `${row.model_prob} vs ${pricedWatch.model_prob}` : "market left the feed"
+  );
+}
+check("the dashboard has an equity curve", state.equity_curve.length > 0, String(state.equity_curve.length));
+console.log(
+  `state: equity $${state.bankroll.equity} cash $${state.bankroll.cash} tracked ${state.learning.tracked_markets} skill ${state.learning.skill_weight} model Brier ${state.learning.brier} market Brier ${state.learning.market_brier}`
+);
+check(
+  "the dashboard reports the model Brier and the market Brier",
+  "brier" in state.learning &&
+    "market_brier" in state.learning &&
+    typeof state.learning.skill_weight === "number" &&
+    (state.learning.samples === 0 || (state.learning.brier !== null && state.learning.market_brier !== null)),
+  JSON.stringify({ model: state.learning.brier, market: state.learning.market_brier, skill: state.learning.skill_weight })
+);
+if (state.bot.last_error) console.log("bot last_error:", state.bot.last_error);
+
+const health = await (await get("/api/health")).json();
+check("/api/health reports a fresh cycle", health.ok === true, JSON.stringify(health));
+
+// Legacy fake-edge bets close, and old prediction rows are recalibrated.
+const rawDb = env.DB.db;
+rawDb
+  .prepare(
+    "INSERT INTO predictions(market_ticker, event_ticker, tour, event_title, player, side_skill_diff, model_prob, market_price, close_time, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  )
+  .run("TEST-LEGACY-1", "TEST-LEGACY-EVENT", "ATP", "Test Legacy vs Test Other", "Test Legacy", 0.5, 0.5, 20, null, new Date().toISOString());
+const legacyRow = priced[0];
+const legacyInsert = rawDb
+  .prepare(
+    "INSERT INTO bets(created_at, event_ticker, market_ticker, tour, event_title, player, side, price, contracts, cost, fee, model_prob, edge, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open')"
+  )
+  .run(
+    new Date().toISOString(),
+    legacyRow.event_ticker,
+    legacyRow.ticker,
+    legacyRow.tour || "ATP",
+    legacyRow.event_title || "Test",
+    legacyRow.player || "Test",
+    "yes",
+    0.2,
+    5,
+    1,
+    0.02,
+    0.5,
+    0.3
+  );
+const legacyId = Number(legacyInsert.lastInsertRowid);
+await forceCycle();
+const oldPred = await env.DB.prepare(
+  "SELECT model_prob, market_prob FROM predictions WHERE market_ticker = 'TEST-LEGACY-1'"
+).first();
+check(
+  "old predictions are recalibrated with the calibrated model",
+  Boolean(oldPred) && Math.abs(Number(oldPred.model_prob) - 0.2) < 1e-4 && Math.abs(Number(oldPred.market_prob) - 0.2) < 1e-4,
+  JSON.stringify(oldPred)
+);
+const legacyClosed = await env.DB.prepare("SELECT status, payout, pnl FROM bets WHERE id = ?").bind(legacyId).first();
+check(
+  "legacy open bets are closed or voided",
+  Boolean(legacyClosed) && (legacyClosed.status === "sold" || legacyClosed.status === "void") && legacyClosed.payout !== null,
+  JSON.stringify(legacyClosed)
+);
+const afterLegacy = await (await get("/api/state")).json();
+check(
+  "legacy bets are gone from the open book",
+  afterLegacy.open_bets.every((bet) => bet.id !== legacyId),
+  JSON.stringify(afterLegacy.open_bets.map((bet) => bet.id).slice(0, 5))
+);
+
+const tickRes = await get("/api/tick");
+const tick = await tickRes.json();
+check(
+  "/api/tick runs a step for an external pinger",
+  tickRes.status === 200 && typeof tick.match_markets === "number" && typeof tick.priced_markets === "number",
+  JSON.stringify(tick).slice(0, 160)
+);
+
+// ------------------------------------------------ extra data live checks
+const fixture = [
+  "tourney_id,tourney_name,surface,tourney_date,winner_name,winner_rank,winner_hand,winner_ht,winner_age,loser_name,loser_rank,loser_hand,loser_ht,loser_age",
+  "2026-1,La Paz Challenger,Clay,20261101,Test Player One,120,R,185,24.5,Test Player Two,200,L,180,30.1",
+  "2026-2,La Paz Challenger,Clay,20261102,Test Player One,120,R,185,24.5,Test Player Two,200,L,180,30.1",
+  "2026-3,La Paz Challenger,Clay,20261103,Test Player Two,200,L,180,30.1,Test Player One,120,R,185,24.5",
+].join("\n");
+const applied = await applySeason(env, "ATP", 2026, fixture, new Date().toISOString());
+check(
+  "the archive file is read into per-surface records",
+  applied.players === 2 && applied.tournaments === 1,
+  JSON.stringify(applied)
+);
+const surfaced = await env.DB.prepare(
+  "SELECT matches, wins FROM player_surface WHERE player_key = 'test player one' AND surface = 'Clay'"
+).first();
+check("per-surface records are stored", surfaced && Number(surfaced.matches) === 3, JSON.stringify(surfaced));
+const named = await env.DB.prepare("SELECT surface FROM surface_names WHERE name = 'la paz challenger'").first();
+check("the tournament surface is stored", named && named.surface === "Clay", JSON.stringify(named));
+const h2hRow = await env.DB.prepare("SELECT a_wins, b_wins FROM h2h").first();
+check("head-to-head is stored for repeat meetings", Boolean(h2hRow), JSON.stringify(h2hRow));
+
+const enrichRes = await get("/api/enrich");
+const enriched = await enrichRes.json();
+check(
+  "/api/enrich runs an extra-data step",
+  enrichRes.status === 200 && enriched.enrich && typeof enriched.enrich.calls === "number",
+  JSON.stringify(enriched.enrich || {}).slice(0, 160)
+);
+await forceCycle();
+const after = await (await get("/api/state")).json();
+check(
+  "the dashboard reports the extra data and its sources",
+  after.enrich && after.enrich.available === true && (after.enrich.sources || []).length >= 2 && after.enrich.tournaments > 0,
+  JSON.stringify({ tournaments: after.enrich && after.enrich.tournaments, sources: after.enrich && (after.enrich.sources || []).length })
+);
+check(
+  "surface coverage is reported against the live singles feed",
+  typeof after.bot.surface_known === "number" && after.bot.surface_known <= after.bot.priced_markets + after.bot.unrated_markets,
+  `${after.bot.surface_known} of ${after.bot.priced_markets + after.bot.unrated_markets}`
+);
+check(
+  "dated results reach the priced markets",
+  after.bot.form_known > 0,
+  `${after.bot.form_known} of ${after.bot.priced_markets} priced markets`
+);
+check(
+  "an extra signal only reprices markets that already have a price",
+  (live.matches || []).every(
+    (row) => !row.signals || (row.model_prob !== null && row.model_prob !== undefined)
+  ),
+  ""
+);
+console.log(
+  `extra data: ${after.enrich.tournaments} tournaments, ${after.enrich.profiled_players} players, ` +
+    `${after.enrich.surface_players} with surface records, ${after.enrich.news_flags} news flags, ` +
+    `${after.bot.signal_markets} markets moved`
+);
+
+const csv = await get("/api/export/predictions.csv");
+const text = await csv.text();
+check("the predictions CSV downloads", csv.status === 200 && text.split("\n").length > 1, `${text.split("\n").length} lines`);
+
+const board = await get("/board.html");
+check("board.html is served from the assets", board.status === 200, String(board.status));
+
+console.log(problems.length ? `\n${problems.length} FAILED` : "\nALL CHECKS PASSED");
+process.exit(problems.length ? 1 : 0);

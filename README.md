@@ -289,8 +289,8 @@ request, at most once a minute:
 1. Read futures markets (KXATP, KXWTA) and turn the prices into player strength.
 2. Settle open paper bets and stored predictions. An active market carries the outer
    deadline in `close_time` (often a week out) and the expected match end in
-   `expected_expiration_time`; the price reader uses the expected end for the 4-hour
-   bet window. Settlement does not wait for that time: each step reads the newest
+   `expected_expiration_time`; the price reader uses the expected end for the live
+   window. Settlement does not wait for that time: each step reads the newest
    settled markets of three series (rotating through the list, series with open bets
    first) and settles every result it finds, including matches that ended early.
 3. Seed Elo from settled tennis results: two series per step, three pages of 1,000
@@ -304,7 +304,7 @@ request, at most once a minute:
 6. Fit the skill weight on resolved predictions and price every open match with the
    same `quote()` and model as the board, then place paper bets: net edge of 5c or
    more after the Kalshi fee, 10c to 85c, quarter Kelly, at most 25 open
-   bets, one per match, only 4 hours or more before close.
+   bets, one per match, any time before the match starts or while it is live.
 7. Write a bankroll snapshot and the activity log.
 8. Read the extra data when it is due: the tennis news every 30 minutes, one archive
    file per step. Each archive file is applied once.
@@ -406,7 +406,6 @@ All are environment variables; defaults in `app/config.py` and `site/config.js`.
 | `KELLY_FRACTION` | 0.25 | Fraction of full Kelly |
 | `MAX_STAKE_FRACTION` | 0.05 | Max equity share per bet |
 | `MAX_OPEN_BETS` | 25 | Concurrent open bets |
-| `MIN_MINUTES_TO_CLOSE` | 240 | Pre-match safety window (live bets use the live window) |
 | `LIVE_MIN_EDGE` | 0.06 | Minimum net edge (after fee) for a live bet |
 | `LIVE_MAX_STAKE_FRACTION` | 0.04 | Max equity share per live bet |
 | `LIVE_MAX_OPEN` | 12 | Concurrent live bets |
