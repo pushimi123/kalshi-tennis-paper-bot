@@ -339,6 +339,56 @@ if (state.bot.last_error) console.log("bot last_error:", state.bot.last_error);
 const health = await (await get("/api/health")).json();
 check("/api/health reports a fresh cycle", health.ok === true, JSON.stringify(health));
 
+// Legacy fake-edge bets close, and old prediction rows are recalibrated.
+const rawDb = env.DB.db;
+rawDb
+  .prepare(
+    "INSERT INTO predictions(market_ticker, event_ticker, tour, event_title, player, side_skill_diff, model_prob, market_price, close_time, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  )
+  .run("TEST-LEGACY-1", "TEST-LEGACY-EVENT", "ATP", "Test Legacy vs Test Other", "Test Legacy", 0.5, 0.5, 20, null, new Date().toISOString());
+const legacyRow = priced[0];
+const legacyInsert = rawDb
+  .prepare(
+    "INSERT INTO bets(created_at, event_ticker, market_ticker, tour, event_title, player, side, price, contracts, cost, fee, model_prob, edge, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open')"
+  )
+  .run(
+    new Date().toISOString(),
+    legacyRow.event_ticker,
+    legacyRow.ticker,
+    legacyRow.tour || "ATP",
+    legacyRow.event_title || "Test",
+    legacyRow.player || "Test",
+    "yes",
+    0.2,
+    5,
+    1,
+    0.02,
+    0.5,
+    0.3
+  );
+const legacyId = Number(legacyInsert.lastInsertRowid);
+await forceCycle();
+const oldPred = await env.DB.prepare(
+  "SELECT model_prob, market_prob FROM predictions WHERE market_ticker = 'TEST-LEGACY-1'"
+).first();
+check(
+  "old predictions are recalibrated with the calibrated model",
+  Boolean(oldPred) && Math.abs(Number(oldPred.model_prob) - 0.2) < 1e-4 && Math.abs(Number(oldPred.market_prob) - 0.2) < 1e-4,
+  JSON.stringify(oldPred)
+);
+const legacyClosed = await env.DB.prepare("SELECT status, payout, pnl FROM bets WHERE id = ?").bind(legacyId).first();
+check(
+  "legacy open bets are closed or voided",
+  Boolean(legacyClosed) && (legacyClosed.status === "sold" || legacyClosed.status === "void") && legacyClosed.payout !== null,
+  JSON.stringify(legacyClosed)
+);
+const afterLegacy = await (await get("/api/state")).json();
+check(
+  "legacy bets are gone from the open book",
+  afterLegacy.open_bets.every((bet) => bet.id !== legacyId),
+  JSON.stringify(afterLegacy.open_bets.map((bet) => bet.id).slice(0, 5))
+);
+
 const tickRes = await get("/api/tick");
 const tick = await tickRes.json();
 check(

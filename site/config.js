@@ -32,6 +32,9 @@ export const SKILL_PRIOR_VAR = 1.0; // prior variance of the skill weight
 export const SKILL_MIN_SAMPLES = 60; // resolved outcomes before a fit is used
 export const SKILL_WEIGHT_MAX = 2.0;
 export const MAX_MODEL_SHIFT = 0.12; // model stays within 12c of the market
+// Bets placed with this model version follow the calibrated rules. Older open
+// bets have no version and are closed as legacy fake-edge bets.
+export const MODEL_VERSION = "calibrated-market-skill";
 
 export const BETA_DEFAULT = 1.0;
 export const ELO_K = 24;
