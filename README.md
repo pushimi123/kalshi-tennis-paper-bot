@@ -41,7 +41,9 @@ it, it uses the local SQLite file `data/bot.db`.
 - `neon.ts` holds the branch policy. `neon deploy` applies it and writes the
   branch variables (`DATABASE_URL`, `DATABASE_URL_UNPOOLED`, ...) into
   `.env.local`. The app reads `.env.local` at start-up; real environment
-  variables win.
+  variables win. Freebuff rewrites `.env.local` from the project secrets, so if
+  `DATABASE_URL` is missing there, run `npx neon@latest deploy` again before
+  `npm start`; without it the app falls back to SQLite.
 - `app/db.py` uses `psycopg` when `DATABASE_URL` is set and SQLite otherwise.
   The same SQL runs on both; tables are created at start-up.
 - `scripts/selftest.py` does not set `DATABASE_URL`, so the self-test stays on
