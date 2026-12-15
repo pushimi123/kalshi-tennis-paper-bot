@@ -1,19 +1,29 @@
 // Paper trading: mark open bets, sell them on a stop or a take profit, store
 // predictions, pick bets, snapshot equity.
-import { BETA_DEFAULT, HOLD_EDGE, MAX_OPEN_BETS, STOP_LOSS_RETURN, TAKE_PROFIT_RETURN } from "./config.js";
-import { all, cashBalance, log, realizedPnl, round, run } from "./db.js";
+import {
+  BETA_DEFAULT,
+  HOLD_EDGE,
+  MAX_OPEN_BETS,
+  STARTING_BANKROLL,
+  STOP_LOSS_RETURN,
+  TAKE_PROFIT_RETURN,
+} from "./config.js";
+import { all, logStatement, many, round, run } from "./db.js";
 import { evaluate, sigmoid } from "./model.js";
 import { feeCents } from "./pricing.js";
 
-export async function openBetValue(env, data) {
-  const bets = await all(env, "SELECT * FROM bets WHERE status = 'open'");
+function marksAndStored(data, storedRows) {
   const marks = new Map((data.matches || []).map((row) => [row.ticker, row.mid]));
-  const stored = new Map(
-    (await all(env, "SELECT market_ticker, market_price FROM predictions")).map((row) => [
-      row.market_ticker,
-      row.market_price,
-    ])
-  );
+  const stored = new Map(storedRows.map((row) => [row.market_ticker, row.market_price]));
+  return { marks, stored };
+}
+
+export async function openBetValue(env, data) {
+  const [bets, storedRows] = await many(env, [
+    ["SELECT * FROM bets WHERE status = 'open'", []],
+    ["SELECT market_ticker, market_price FROM predictions", []],
+  ]);
+  const { marks, stored } = marksAndStored(data, storedRows);
   let value = 0;
   let exposure = 0;
   for (const bet of bets) {
@@ -59,15 +69,15 @@ export function exitDecision(bet, row, modelProb) {
 
 // Sell open paper bets that hit a stop or lost their edge. No order is sent.
 export async function manageOpen(env, data, stamp) {
-  const bets = await all(env, "SELECT * FROM bets WHERE status = 'open'");
+  const [bets, storedRows, balanceRows] = await many(env, [
+    ["SELECT * FROM bets WHERE status = 'open'", []],
+    ["SELECT market_ticker, model_prob FROM predictions", []],
+    ["SELECT balance FROM ledger ORDER BY id DESC LIMIT 1", []],
+  ]);
   if (!bets.length) return { sold: 0, held: 0 };
   const rows = new Map((data.matches || []).map((row) => [row.ticker, row]));
-  const stored = new Map(
-    (await all(env, "SELECT market_ticker, model_prob FROM predictions")).map((row) => [
-      row.market_ticker,
-      row.model_prob,
-    ])
-  );
+  const stored = new Map(storedRows.map((row) => [row.market_ticker, row.model_prob]));
+  let balance = balanceRows.length ? Number(balanceRows[0].balance) : STARTING_BANKROLL;
   let sold = 0;
   let held = 0;
   for (const bet of bets) {
@@ -82,26 +92,29 @@ export async function manageOpen(env, data, stamp) {
     const fee = round(feeCents(decision.cents, Number(bet.contracts)) / 100, 4);
     const proceeds = round(decision.value - fee, 4);
     const pnl = round(proceeds - bet.cost - bet.fee, 4);
-    await run(
-      env,
-      "UPDATE bets SET status = 'sold', payout = ?, pnl = ?, settled_at = ? WHERE id = ? AND status = 'open'",
-      [proceeds, pnl, stamp, bet.id]
-    );
-    const balance = round((await cashBalance(env)) + proceeds, 4);
-    await run(env, "INSERT INTO ledger(ts, kind, amount, balance, note) VALUES (?, 'sell', ?, ?, ?)", [
-      stamp,
-      proceeds,
-      balance,
-      `Sold #${bet.id} ${bet.side.toUpperCase()} ${bet.player} at ${Math.round(decision.cents)}c (${decision.reason})`,
+    balance = round(balance + proceeds, 4);
+    // The bet, the ledger row and the log line in one round trip.
+    await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE bets SET status = 'sold', payout = ?, pnl = ?, settled_at = ? WHERE id = ? AND status = 'open'"
+      ).bind(proceeds, pnl, stamp, bet.id),
+      env.DB.prepare("INSERT INTO ledger(ts, kind, amount, balance, note) VALUES (?, 'sell', ?, ?, ?)").bind(
+        stamp,
+        proceeds,
+        balance,
+        `Sold #${bet.id} ${bet.side.toUpperCase()} ${bet.player} at ${Math.round(decision.cents)}c (${decision.reason})`
+      ),
+      logStatement(
+        env,
+        "settle",
+        `${decision.reason.toUpperCase()} ${bet.event_title} | sold ${bet.side.toUpperCase()} ${bet.player} @ ${Math.round(
+          decision.cents
+        )}c (${(decision.ret * 100).toFixed(0)}%) | P&L ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} | balance $${balance.toFixed(
+          2
+        )}`,
+        stamp
+      ),
     ]);
-    await log(
-      env,
-      "settle",
-      `${decision.reason.toUpperCase()} ${bet.event_title} | sold ${bet.side.toUpperCase()} ${bet.player} @ ${Math.round(
-        decision.cents
-      )}c (${(decision.ret * 100).toFixed(0)}%) | P&L ${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} | balance $${balance.toFixed(2)}`,
-      stamp
-    );
     sold += 1;
   }
   return { sold, held };
@@ -115,7 +128,8 @@ const near = (a, b, tolerance) => {
 
 // D1 counts every upserted row against the daily write limit, even when the
 // values did not change. So write only new rows and rows whose price, model
-// probability or match details moved.
+// probability or match details moved. The same check keeps the Postgres tables
+// small and the number of HTTP calls low.
 export async function recordPredictions(env, data, stamp) {
   const rows = (data.matches || []).filter((row) => row.event_ticker && row.player);
   if (!rows.length) return 0;
@@ -166,8 +180,11 @@ export async function recordPredictions(env, data, stamp) {
       )
     );
   }
-  for (let start = 0; start < statements.length; start += 40) {
-    await env.DB.batch(statements.slice(start, start + 40));
+  // D1 takes small batches; the Postgres shim sends each batch as one HTTP
+  // transaction, so larger chunks keep the request count low.
+  const chunk = env.DB.kind === "postgres" ? 400 : 40;
+  for (let start = 0; start < statements.length; start += chunk) {
+    await env.DB.batch(statements.slice(start, start + chunk));
   }
   return statements.length;
 }
@@ -197,19 +214,33 @@ export async function fitBeta(env) {
 }
 
 export async function trade(env, data, stamp) {
-  const open = await openBetValue(env, data);
-  if (open.count >= MAX_OPEN_BETS) return 0;
-  const usedEvents = new Set((await all(env, "SELECT DISTINCT event_ticker FROM bets")).map((row) => row.event_ticker));
+  // One round trip: open bets, stored prices, events already bet on, cash.
+  const [openBets, storedRows, usedRows, balanceRows] = await many(env, [
+    ["SELECT * FROM bets WHERE status = 'open'", []],
+    ["SELECT market_ticker, market_price FROM predictions", []],
+    ["SELECT DISTINCT event_ticker FROM bets", []],
+    ["SELECT balance FROM ledger ORDER BY id DESC LIMIT 1", []],
+  ]);
+  if (openBets.length >= MAX_OPEN_BETS) return 0;
+  const { marks, stored } = marksAndStored(data, storedRows);
+  let openValue = 0;
+  for (const bet of openBets) {
+    const price = marks.get(bet.market_ticker) ?? stored.get(bet.market_ticker) ?? bet.price * 100;
+    const share = bet.side === "yes" ? price / 100 : 1 - price / 100;
+    openValue += Number(bet.contracts) * share;
+  }
+  openValue = round(openValue, 4);
+  const usedEvents = new Set(usedRows.map((row) => row.event_ticker));
   const groups = new Map();
   for (const row of data.matches || []) {
     if (!row.event_ticker) continue;
     if (!groups.has(row.event_ticker)) groups.set(row.event_ticker, []);
     groups.get(row.event_ticker).push(row);
   }
-  let cash = await cashBalance(env);
-  let equity = round(cash + open.value, 4);
+  let cash = balanceRows.length ? Number(balanceRows[0].balance) : STARTING_BANKROLL;
+  let equity = round(cash + openValue, 4);
   let placed = 0;
-  let count = open.count;
+  let count = openBets.length;
 
   for (const [eventTicker, rows] of groups) {
     if (count >= MAX_OPEN_BETS) break;
@@ -247,39 +278,63 @@ export async function trade(env, data, stamp) {
     );
     if (!inserted || !inserted.meta || !inserted.meta.changes) continue;
     cash = round(cash - debit, 4);
-    await run(env, "INSERT INTO ledger(ts, kind, amount, balance, note) VALUES (?, 'bet', ?, ?, ?)", [
-      stamp,
-      -debit,
-      cash,
-      `${best.side.toUpperCase()} ${best.contracts}x ${best.row.player} @ ${best.price.toFixed(2)}`,
-    ]);
     const edgeText = `${best.edge >= 0 ? "+" : ""}${(best.edge * 100).toFixed(1)}%`;
-    await log(
-      env,
-      "bet",
-      `BET ${title}: ${best.side.toUpperCase()} ${best.contracts}x ${best.row.player} @ ${Math.round(
-        best.price_cents
-      )}c | model ${(best.model_prob * 100).toFixed(1)}% vs ${(best.price * 100).toFixed(1)}% (edge ${edgeText}) | balance $${cash.toFixed(
-        2
-      )}`,
-      stamp
-    );
+    // The ledger row and the log line in one round trip.
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO ledger(ts, kind, amount, balance, note) VALUES (?, 'bet', ?, ?, ?)").bind(
+        stamp,
+        -debit,
+        cash,
+        `${best.side.toUpperCase()} ${best.contracts}x ${best.row.player} @ ${best.price.toFixed(2)}`
+      ),
+      logStatement(
+        env,
+        "bet",
+        `BET ${title}: ${best.side.toUpperCase()} ${best.contracts}x ${best.row.player} @ ${Math.round(
+          best.price_cents
+        )}c | model ${(best.model_prob * 100).toFixed(1)}% vs ${(best.price * 100).toFixed(1)}% (edge ${edgeText}) | balance $${cash.toFixed(
+          2
+        )}`,
+        stamp
+      ),
+    ]);
     usedEvents.add(eventTicker);
     count += 1;
-    equity = round(cash + (await openBetValue(env, data)).value, 4);
+    // Mark the new bet at the same price openBetValue() would read, without
+    // another database round trip: the other open bets keep their value.
+    const mark = best.row.mid === null || best.row.mid === undefined ? best.price * 100 : best.row.mid;
+    const share = best.side === "yes" ? mark / 100 : 1 - mark / 100;
+    openValue = round(openValue + best.contracts * share, 4);
+    equity = round(cash + openValue, 4);
     placed += 1;
   }
   return placed;
 }
 
 export async function snapshot(env, data, stamp) {
-  const open = await openBetValue(env, data);
-  const cash = await cashBalance(env);
+  // One round trip: open bets, stored prices, cash, realized P&L.
+  const [bets, storedRows, balanceRows, realizedRows] = await many(env, [
+    ["SELECT * FROM bets WHERE status = 'open'", []],
+    ["SELECT market_ticker, market_price FROM predictions", []],
+    ["SELECT balance FROM ledger ORDER BY id DESC LIMIT 1", []],
+    ["SELECT COALESCE(SUM(pnl), 0) AS s FROM bets WHERE status IN ('settled', 'sold')", []],
+  ]);
+  const { marks, stored } = marksAndStored(data, storedRows);
+  let value = 0;
+  let exposure = 0;
+  for (const bet of bets) {
+    const price = marks.get(bet.market_ticker) ?? stored.get(bet.market_ticker) ?? bet.price * 100;
+    const share = bet.side === "yes" ? price / 100 : 1 - price / 100;
+    value += Number(bet.contracts) * share;
+    exposure += Number(bet.cost) + Number(bet.fee);
+  }
+  const cash = balanceRows.length ? Number(balanceRows[0].balance) : STARTING_BANKROLL;
+  const realized = realizedRows.length ? Number(realizedRows[0].s) : 0;
   await run(env, "INSERT INTO snapshots(ts, cash, equity, open_exposure, realized) VALUES (?, ?, ?, ?, ?)", [
     stamp,
     round(cash, 4),
-    round(cash + open.value, 4),
-    open.exposure,
-    round(await realizedPnl(env), 4),
+    round(cash + value, 4),
+    round(exposure, 4),
+    round(realized, 4),
   ]);
 }

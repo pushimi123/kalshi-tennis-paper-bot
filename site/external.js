@@ -8,7 +8,7 @@
 //  - BBC Sport tennis feed: headlines that flag an injury or a withdrawal.
 import { ENRICH_CALLS_PER_STEP, ENRICH_MIN_BUDGET, ENRICH_NEWS_DAYS, ENRICH_NEWS_TTL } from "./config.js";
 import { key } from "./context.js";
-import { getSetting, log, nowIso, one, run, setSetting } from "./db.js";
+import { all, logStatement, many, nowIso, setSetting, settingStatement } from "./db.js";
 import { applySeason, ARCHIVE, fetchText, seasonJobs } from "./archive.js";
 
 const NEWS_URL = "https://feeds.bbci.co.uk/sport/tennis/rss.xml";
@@ -96,25 +96,30 @@ async function refreshNews(env, data, stamp) {
     return 0;
   }
   const flags = newsFlags(xml, players);
-  const statements = [];
+  const nowSec = Math.floor(Date.now() / 1000);
+  // Inserts, the prune of old headlines and the counters in one round trip.
+  const writes = [];
   for (const flag of flags) {
-    statements.push(
+    writes.push(
       env.DB.prepare(
-        "INSERT OR REPLACE INTO player_news(player_key, tour, kind, headline, link, ts) VALUES (?, ?, ?, ?, ?, ?)"
+        "INSERT INTO player_news(player_key, tour, kind, headline, link, ts) VALUES (?, ?, ?, ?, ?, ?) " +
+          "ON CONFLICT(player_key, tour, headline) DO UPDATE SET kind = excluded.kind, link = excluded.link, ts = excluded.ts"
       ).bind(key(flag.player.name), flag.player.tour, flag.kind, flag.headline, flag.link, stamp)
     );
   }
-  for (let start = 0; start < statements.length; start += 40) {
-    await env.DB.batch(statements.slice(start, start + 40));
-  }
-  await run(env, "DELETE FROM player_news WHERE ts < ?", [
-    new Date(Date.now() - ENRICH_NEWS_DAYS * 86400000).toISOString(),
-  ]);
-  await setSetting(env, "news_ts", String(Math.floor(Date.now() / 1000)));
-  await setSetting(env, "news_flags", String(flags.length));
+  writes.push(
+    env.DB.prepare("DELETE FROM player_news WHERE ts < ?").bind(
+      new Date(Date.now() - ENRICH_NEWS_DAYS * 86400000).toISOString()
+    )
+  );
+  writes.push(settingStatement(env, "news_ts", String(nowSec)));
+  writes.push(settingStatement(env, "news_flags", String(flags.length)));
   if (flags.length) {
-    await log(env, "info", `News flags: ${flags.slice(0, 2).map((flag) => flag.headline).join(" · ")}`, stamp);
+    writes.push(
+      logStatement(env, "info", `News flags: ${flags.slice(0, 2).map((flag) => flag.headline).join(" · ")}`, stamp)
+    );
   }
+  await env.DB.batch(writes);
   return flags.length;
 }
 
@@ -128,7 +133,11 @@ export async function enrichStep(env, data, kalshi) {
   const summary = { calls: 0, news: 0, season: null, errors: [] };
   const errors = data?.errors || summary.errors;
 
-  if (now - Number(await getSetting(env, "news_ts", "0")) >= ENRICH_NEWS_TTL) {
+  // One read of every setting the enrichment looks at.
+  const settings = {};
+  for (const row of await all(env, "SELECT key, value FROM settings")) settings[row.key] = row.value;
+
+  if (now - Number(settings.news_ts || "0") >= ENRICH_NEWS_TTL) {
     summary.news = await refreshNews(env, data, stamp);
     summary.calls += 1;
   }
@@ -140,8 +149,8 @@ export async function enrichStep(env, data, kalshi) {
     if (summary.calls >= ENRICH_CALLS_PER_STEP) break;
     const setting = `season_${job.name}_ts`;
     const doneKey = `season_${job.name}_done`;
-    if (await getSetting(env, doneKey, "")) continue;
-    if (await getSetting(env, setting, "")) {
+    if (settings[doneKey]) continue;
+    if (settings[setting]) {
       await setSetting(env, doneKey, "1");
       continue;
     }
@@ -149,16 +158,18 @@ export async function enrichStep(env, data, kalshi) {
       const text = await fetchText(`${ARCHIVE}/${job.file}`);
       summary.calls += 1;
       const result = await applySeason(env, job.tour, Number(job.name.split("_")[1]), text, stamp);
-      await setSetting(env, doneKey, "1");
-      await setSetting(env, setting, String(now));
-      await setSetting(env, `season_${job.name}_rows`, String(result.matches));
+      await env.DB.batch([
+        settingStatement(env, doneKey, "1"),
+        settingStatement(env, setting, String(now)),
+        settingStatement(env, `season_${job.name}_rows`, String(result.matches)),
+        logStatement(
+          env,
+          "info",
+          `Extra data: ${job.name} archive read, ${result.matches} matches, ${result.players} players, ${result.tournaments} tournaments`,
+          stamp
+        ),
+      ]);
       summary.season = { ...result, file: job.name };
-      await log(
-        env,
-        "info",
-        `Extra data: ${job.name} archive read, ${result.matches} matches, ${result.players} players, ${result.tournaments} tournaments`,
-        stamp
-      );
       break; // one archive file per step
     } catch (err) {
       errors.push(`archive ${job.name}: ${err.message}`);
@@ -168,12 +179,14 @@ export async function enrichStep(env, data, kalshi) {
   }
 
   if (summary.calls) {
-    await setSetting(env, "enrich_last", stamp);
-    await setSetting(
-      env,
-      "enrich_summary",
-      JSON.stringify({ when: stamp, news: summary.news, season: summary.season ? summary.season.file : null })
-    );
+    await env.DB.batch([
+      settingStatement(env, "enrich_last", stamp),
+      settingStatement(
+        env,
+        "enrich_summary",
+        JSON.stringify({ when: stamp, news: summary.news, season: summary.season ? summary.season.file : null })
+      ),
+    ]);
   }
   return summary;
 }
@@ -184,33 +197,36 @@ let countCache = { ts: 0, value: null };
 export async function enrichSummary(env) {
   if (!env || !env.DB) return { available: false, sources: SOURCES };
   if (countCache.value && Date.now() - countCache.ts < 60000) return countCache.value;
-  const [names, profiled, rated, pairs, news, recent, stored] = await Promise.all([
-    one(env, "SELECT COUNT(*) AS n FROM surface_names"),
-    one(env, "SELECT COUNT(*) AS n FROM player_meta"),
-    one(
-      env,
-      "SELECT COUNT(*) AS n FROM (SELECT player_key FROM player_surface GROUP BY player_key, tour HAVING SUM(matches) >= 8)"
-    ),
-    one(env, "SELECT COUNT(*) AS n FROM h2h"),
-    one(env, "SELECT COUNT(*) AS n FROM player_news"),
-    one(env, "SELECT COUNT(DISTINCT player_key) AS n FROM player_recent"),
-    getSetting(env, "enrich_summary", ""),
+  // One round trip on Postgres: six counts and the two settings rows.
+  const [names, profiled, rated, pairs, news, recent, settingRows] = await many(env, [
+    ["SELECT COUNT(*) AS n FROM surface_names", []],
+    ["SELECT COUNT(*) AS n FROM player_meta", []],
+    [
+      "SELECT COUNT(*) AS n FROM (SELECT player_key FROM player_surface GROUP BY player_key, tour HAVING SUM(matches) >= 8) AS surface_players",
+      [],
+    ],
+    ["SELECT COUNT(*) AS n FROM h2h", []],
+    ["SELECT COUNT(*) AS n FROM player_news", []],
+    ["SELECT COUNT(DISTINCT player_key) AS n FROM player_recent", []],
+    ["SELECT key, value FROM settings WHERE key IN ('enrich_summary', 'enrich_last')", []],
   ]);
+  const settings = {};
+  for (const row of settingRows) settings[row.key] = row.value;
   let summary = null;
   try {
-    summary = stored ? JSON.parse(stored) : null;
+    summary = settings.enrich_summary ? JSON.parse(settings.enrich_summary) : null;
   } catch {
     summary = null;
   }
   const value = {
     available: true,
-    tournaments: names ? Number(names.n) : 0,
-    profiled_players: profiled ? Number(profiled.n) : 0,
-    surface_players: rated ? Number(rated.n) : 0,
-    h2h_pairs: pairs ? Number(pairs.n) : 0,
-    news_flags: news ? Number(news.n) : 0,
-    players_with_results: recent ? Number(recent.n) : 0,
-    last_update: (await getSetting(env, "enrich_last", "")) || null,
+    tournaments: names.length ? Number(names[0].n) : 0,
+    profiled_players: profiled.length ? Number(profiled[0].n) : 0,
+    surface_players: rated.length ? Number(rated[0].n) : 0,
+    h2h_pairs: pairs.length ? Number(pairs[0].n) : 0,
+    news_flags: news.length ? Number(news[0].n) : 0,
+    players_with_results: recent.length ? Number(recent[0].n) : 0,
+    last_update: settings.enrich_last || null,
     summary,
     sources: SOURCES,
   };

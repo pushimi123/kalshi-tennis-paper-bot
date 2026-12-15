@@ -1,7 +1,7 @@
 // One trading step. A Site has no process, so one Worker request runs one step,
 // at most once a minute: settle, seed history, sell exits, price, trade, snapshot.
 import { BETA_DEFAULT, CYCLE_SECONDS, PREDICT_SECONDS, SNAPSHOT_SECONDS } from "./config.js";
-import { ensureSchema, getBotState, getSetting, log, nowIso, one, setBotState } from "./db.js";
+import { ensureSchema, log, many, nowIso, one, setBotState } from "./db.js";
 import { resetContextCache } from "./signals.js";
 import { enrichStep } from "./external.js";
 import { attachModel } from "./model.js";
@@ -14,17 +14,45 @@ export async function runCycle(env, data, kalshi) {
   await ensureSchema(env);
   const stamp = nowIso();
   const now = Math.floor(Date.now() / 1000);
-  const paused = (await getSetting(env, "paused", "0")) === "1";
+  // One round trip: paused flag, the JSON state row, the old single-key
+  // fallbacks, the rows settlement and the history seed start from.
+  const [pausedRows, botRows, legacyRows, settleBets, settleDue, settleBalance, backfillRows, seriesRows] =
+    await many(env, [
+      ["SELECT value FROM settings WHERE key = 'paused'", []],
+      ["SELECT value FROM settings WHERE key = 'bot_state'", []],
+      [
+        "SELECT key, value FROM settings WHERE key IN ('last_cycle_ts','cycles','predicted_at','snapshot_ts','beta_fit_n')",
+        [],
+      ],
+      ["SELECT * FROM bets WHERE status = 'open'", []],
+      [
+        "SELECT DISTINCT event_ticker FROM predictions WHERE outcome IS NULL AND close_time IS NOT NULL AND close_time < ? LIMIT 12",
+        [stamp],
+      ],
+      ["SELECT balance FROM ledger ORDER BY id DESC LIMIT 1", []],
+      ["SELECT value FROM settings WHERE key = 'recent_backfill'", []],
+      ["SELECT ticker, ts, since, cursor FROM seed_series", []],
+    ]);
+  const paused = pausedRows.length ? pausedRows[0].value === "1" : false;
+  const bot = {};
+  if (botRows.length) {
+    try {
+      Object.assign(bot, JSON.parse(botRows[0].value) || {});
+    } catch {
+      // A corrupt state row starts a fresh one.
+    }
+  }
+  const legacy = {};
+  for (const row of legacyRows) legacy[row.key] = row.value;
   // All counters and timestamps sit in one JSON row, so a cycle writes two rows
   // (one to claim the minute, one with the results), not twenty.
-  const bot = await getBotState(env);
-  const last = Number(bot.last_cycle_ts || (await getSetting(env, "last_cycle_ts", "0"))) || 0;
+  const last = Number(bot.last_cycle_ts || legacy.last_cycle_ts || 0) || 0;
   if (paused || now - last < CYCLE_SECONDS) return null;
   bot.last_cycle_ts = now;
   bot.last_cycle = stamp;
-  bot.cycles = (Number(bot.cycles || (await getSetting(env, "cycles", "0"))) || 0) + 1;
-  bot.predicted_at = Number(bot.predicted_at || (await getSetting(env, "predicted_at", "0"))) || 0;
-  bot.snapshot_ts = Number(bot.snapshot_ts || (await getSetting(env, "snapshot_ts", "0"))) || 0;
+  bot.cycles = (Number(bot.cycles || legacy.cycles || 0) || 0) + 1;
+  bot.predicted_at = Number(bot.predicted_at || legacy.predicted_at || 0) || 0;
+  bot.snapshot_ts = Number(bot.snapshot_ts || legacy.snapshot_ts || 0) || 0;
   await setBotState(env, bot);
 
   // The caller may already have priced the feed; do not price it twice.
@@ -33,10 +61,14 @@ export async function runCycle(env, data, kalshi) {
       ? { beta: Number(data.counts.beta) || BETA_DEFAULT }
       : await attachModel(env, data);
 
-  const settled = await settle(env, kalshi, data, stamp);
+  const settled = await settle(env, kalshi, data, stamp, {
+    openBets: settleBets,
+    due: settleDue,
+    balanceRows: settleBalance,
+  });
   let seededPlayers = 0;
   try {
-    const seed = await seedElo(env, kalshi, data, stamp);
+    const seed = await seedElo(env, kalshi, data, stamp, { backfillRows, seriesRows });
     seededPlayers = seed.players;
     bot.seed_done = seed.done;
     bot.seed_total = seed.total;
@@ -67,7 +99,7 @@ export async function runCycle(env, data, kalshi) {
     "SELECT COUNT(*) AS n FROM predictions WHERE outcome IS NOT NULL AND side_skill_diff IS NOT NULL"
   );
   const samples = outcomes ? Number(outcomes.n) : 0;
-  const fittedAt = Number(bot.beta_fit_n || (await getSetting(env, "beta_fit_n", "0"))) || 0;
+  const fittedAt = Number(bot.beta_fit_n || legacy.beta_fit_n || 0) || 0;
   if (samples >= 40 && samples - fittedAt >= 25) {
     const beta = await fitBeta(env);
     if (beta) {

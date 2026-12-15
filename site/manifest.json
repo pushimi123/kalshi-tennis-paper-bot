@@ -17,6 +17,7 @@
     { "name": "seeding.js", "type": "esm", "path": "seeding.js" },
     { "name": "trading.js", "type": "esm", "path": "trading.js" },
     { "name": "engine.js", "type": "esm", "path": "engine.js" },
+    { "name": "live.js", "type": "esm", "path": "live.js" },
     { "name": "state.js", "type": "esm", "path": "state.js" }
   ],
   "assetsDirectory": "public",

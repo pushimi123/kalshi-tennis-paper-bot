@@ -8,14 +8,14 @@ export const MAX_PRICE = 0.85;
 export const KELLY_FRACTION = 0.25;
 export const MAX_STAKE_FRACTION = 0.05;
 export const MIN_STAKE = 0.5;
-export const MAX_OPEN_BETS = 5;
+export const MAX_OPEN_BETS = 25;
 export const MIN_MINUTES_TO_CLOSE = 240;
 export const MIN_VOLUME_CONTRACTS = 1;
 
 // Exit rules: a paper position is sold before the result when it hits a stop,
 // or when it is well in profit and the model no longer sees an edge.
 export const TAKE_PROFIT_RETURN = 0.25; // +25% of the money at risk
-export const STOP_LOSS_RETURN = 0.4; // -40% of the money at risk
+export const STOP_LOSS_RETURN = 0.6; // -60% of the money at risk
 export const HOLD_EDGE = 0.05; // still 5c of edge: hold, do not sell
 
 export const BETA_DEFAULT = 1.0;

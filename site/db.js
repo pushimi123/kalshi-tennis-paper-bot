@@ -1,5 +1,10 @@
-// D1 storage for the site engine. The tables match app/db.py in shape, so the
+// Storage for the site engine. The tables match app/db.py in shape, so the
 // same rules and the same reports work on both runtimes.
+//
+// The site keeps its state in Neon Postgres when the Worker has a DATABASE_URL
+// secret: queries go over Neon's HTTP SQL endpoint with plain fetch, so no npm
+// package is needed. Without the secret the code falls back to the D1 binding
+// (env.DB), which the local engine test uses as a node:sqlite stand-in.
 import { LOG_KEEP, STARTING_BANKROLL } from "./config.js";
 
 // One statement per entry: D1 runs these as a batch, and D1 exec() does not take
@@ -26,13 +31,200 @@ export const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS player_news (player_key TEXT NOT NULL, tour TEXT NOT NULL, kind TEXT NOT NULL, headline TEXT NOT NULL, link TEXT, ts TEXT NOT NULL, PRIMARY KEY (player_key, tour, headline))",
 ];
 
-let schemaReady = false;
-
 export const round = (value, digits = 4) => Math.round(value * 10 ** digits) / 10 ** digits;
 
 export function nowIso() {
   return new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
 }
+
+// --- SQL shared by both engines ---------------------------------------------
+// The SQL in this module and its callers uses "?" placeholders and
+// INSERT OR IGNORE, as both SQLite and the Postgres shim accept it.
+
+function translatePlaceholders(text) {
+  let out = "";
+  let index = 0;
+  let inQuote = false;
+  for (const ch of text) {
+    if (ch === "'") {
+      inQuote = !inQuote;
+      out += ch;
+    } else if (ch === "?" && !inQuote) {
+      index += 1;
+      out += `$${index}`;
+    } else out += ch;
+  }
+  return out;
+}
+
+export function toPostgres(text) {
+  let out = translatePlaceholders(text);
+  if (/^\s*INSERT\s+OR\s+REPLACE/i.test(out)) {
+    throw new Error("INSERT OR REPLACE is not portable; use ON CONFLICT ... DO UPDATE");
+  }
+  if (/^\s*INSERT\s+OR\s+IGNORE\s+INTO/i.test(out)) {
+    out = out.replace(/INSERT\s+OR\s+IGNORE\s+INTO/i, "INSERT INTO");
+    if (!/ON\s+CONFLICT/i.test(out)) {
+      out = `${out.trimEnd().replace(/;$/, "")} ON CONFLICT DO NOTHING`;
+    }
+  }
+  return out;
+}
+
+const pgSchema = (text) => text.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "BIGSERIAL PRIMARY KEY");
+
+// Postgres takes numbers, strings, booleans and null as JSON parameters. A
+// missing value becomes NULL instead of an error.
+function cleanParams(params) {
+  return (params || []).map((value) => (value === undefined ? null : value));
+}
+
+// --- Neon Postgres over HTTP -------------------------------------------------
+// One query is POST {query, params}; a batch is POST {queries: [...]} and runs
+// as one transaction. Request bodies may not exceed 1 MiB, so batches are split.
+
+const PG_BATCH_STATEMENTS = 800;
+const PG_BATCH_BYTES = 850 * 1024;
+
+// Outbound HTTP requests to Postgres in this invocation. Workers count each one
+// against the subrequest limit, so the count is exposed for diagnostics.
+let pgSends = 0;
+const pgTrace = [];
+export function resetPgSends() {
+  pgSends = 0;
+  pgTrace.length = 0;
+}
+export function pgSendCount() {
+  return pgSends;
+}
+export function pgSendTrace() {
+  return pgTrace.slice();
+}
+
+class PgStatement {
+  constructor(db, text, args = []) {
+    this.db = db;
+    this.text = text;
+    this.args = args;
+  }
+
+  bind(...args) {
+    return new PgStatement(this.db, this.text, args);
+  }
+
+  async all() {
+    const result = await this.db.request(this.text, this.args);
+    return { results: result.rows || [], meta: { changes: Number(result.rowCount || 0) } };
+  }
+
+  async first() {
+    const { results } = await this.all();
+    return results.length ? results[0] : null;
+  }
+
+  async run() {
+    const result = await this.db.request(this.text, this.args);
+    return { results: result.rows || [], meta: { changes: Number(result.rowCount || 0) } };
+  }
+}
+
+class PgDatabase {
+  constructor(connectionString) {
+    this.kind = "postgres";
+    const url = new URL(connectionString);
+    this.endpoint = `https://${url.hostname}/sql`;
+    this.connectionString = connectionString;
+  }
+
+  async send(body) {
+    pgSends += 1;
+    const size = JSON.stringify(body).length;
+    const label = body.queries
+      ? `txn(${body.queries.length},${Math.round(size / 1024)}k) ${body.queries[0].query.slice(0, 26)}`
+      : `one(${Math.round(size / 1024)}k) ${body.query.slice(0, 40)}`;
+    pgTrace.push(label);
+    const response = await fetch(this.endpoint, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "Neon-Connection-String": this.connectionString,
+      },
+      body: JSON.stringify(body),
+      // A redirect must not forward the connection string header: refuse it.
+      redirect: "manual",
+      signal: AbortSignal.timeout(30000),
+    });
+    if (response.status >= 300 && response.status < 400) {
+      throw new Error(`Postgres HTTP ${response.status}: redirect refused`);
+    }
+    if (!response.ok) {
+      const raw = await response.text();
+      let detail = raw;
+      try {
+        const parsed = JSON.parse(raw);
+        detail = [parsed.message, parsed.code, parsed.detail, parsed.hint].filter(Boolean).join(" | ");
+      } catch {
+        // Keep the raw body when it is not JSON.
+      }
+      const err = new Error(`Postgres HTTP ${response.status}: ${String(detail).slice(0, 300)}`);
+      err.status = response.status;
+      throw err;
+    }
+    return response.json();
+  }
+
+  prepare(text) {
+    return new PgStatement(this, text);
+  }
+
+  async request(text, params = []) {
+    return this.send({ query: toPostgres(text), params: cleanParams(params) });
+  }
+
+  // Run the statements as one or more transactions, in order. The result list
+  // matches the input order; each entry carries meta.changes like D1.
+  async batch(statements) {
+    const output = [];
+    let entries = [];
+    let bytes = 0;
+    const flush = async () => {
+      if (!entries.length) return;
+      const answer = await this.send({ queries: entries });
+      for (const item of answer.results || []) {
+        output.push({ results: item.rows || [], meta: { changes: Number(item.rowCount || 0) } });
+      }
+      entries = [];
+      bytes = 0;
+    };
+    for (const statement of statements) {
+      const entry = { query: toPostgres(statement.text), params: cleanParams(statement.args) };
+      const size = JSON.stringify(entry).length;
+      if (entries.length && (entries.length >= PG_BATCH_STATEMENTS || bytes + size > PG_BATCH_BYTES)) {
+        await flush();
+      }
+      entries.push(entry);
+      bytes += size;
+    }
+    await flush();
+    return output;
+  }
+}
+
+const pgInstances = new Map();
+
+export function pgDb(connectionString) {
+  if (!pgInstances.has(connectionString)) pgInstances.set(connectionString, new PgDatabase(connectionString));
+  return pgInstances.get(connectionString);
+}
+
+// The env a request runs with: Postgres when the site has a DATABASE_URL
+// secret, otherwise the D1 binding.
+export function withDatabase(env) {
+  const db = env.DATABASE_URL ? pgDb(env.DATABASE_URL) : env.DB;
+  return { ...env, DB: db };
+}
+
+// --- helpers shared by the engine -------------------------------------------
 
 export const sql = (env, text, args = []) => env.DB.prepare(text).bind(...args);
 
@@ -49,18 +241,42 @@ export async function run(env, text, args = []) {
   return await sql(env, text, args).run();
 }
 
-export async function ensureSchema(env) {
-  if (!env || !env.DB || schemaReady) return;
-  const statements = SCHEMA.map((text) => env.DB.prepare(text));
-  statements.push(env.DB.prepare("INSERT OR IGNORE INTO settings(key, value) VALUES ('paused', '0')"));
-  await env.DB.batch(statements);
-  // The seed walks older history with a page cursor; add the column on old databases.
-  try {
-    await env.DB.prepare("ALTER TABLE seed_series ADD COLUMN cursor TEXT").run();
-  } catch {
-    // The column is already there.
+// Several SELECTs in one round trip on Postgres; one by one on D1 and the
+// SQLite test stand-in (whose batch does not return rows).
+export async function many(env, queries) {
+  if (!env || !env.DB || !queries.length) return [];
+  if (env.DB.kind !== "postgres") {
+    const output = [];
+    for (const [text, args] of queries) output.push(await all(env, text, args || []));
+    return output;
   }
-  schemaReady = true;
+  const prepared = queries.map(([text, args]) => env.DB.prepare(text).bind(...(args || [])));
+  const results = await env.DB.batch(prepared);
+  return results.map((item) => item.results || []);
+}
+
+let schemaDb = null;
+
+export async function ensureSchema(env) {
+  if (!env || !env.DB || schemaDb === env.DB) return;
+  const isPg = env.DB.kind === "postgres";
+  const statements = SCHEMA.map((text) => env.DB.prepare(isPg ? pgSchema(text) : text));
+  statements.push(env.DB.prepare("INSERT OR IGNORE INTO settings(key, value) VALUES ('paused', '0')"));
+  if (isPg) {
+    // The seed walks older history with a page cursor; add the column on old
+    // databases. Postgres has ADD COLUMN IF NOT EXISTS, so this stays in the
+    // same transaction and costs no extra request.
+    statements.push(env.DB.prepare("ALTER TABLE seed_series ADD COLUMN IF NOT EXISTS cursor TEXT"));
+  }
+  await env.DB.batch(statements);
+  if (!isPg) {
+    try {
+      await env.DB.prepare("ALTER TABLE seed_series ADD COLUMN cursor TEXT").run();
+    } catch {
+      // The column is already there.
+    }
+  }
+  schemaDb = env.DB;
 }
 
 // Bot status lives in one settings row (JSON), so one cycle writes one row
@@ -103,15 +319,34 @@ export async function getSetting(env, key, fallback = "") {
   return row ? row.value : fallback;
 }
 
+// A settings upsert as a prepared statement, so callers can join it to a batch.
+export function settingStatement(env, key, value) {
+  return env.DB.prepare(
+    "INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+  ).bind(key, String(value));
+}
+
 export async function setSetting(env, key, value) {
-  await run(
-    env,
-    "INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-    [key, String(value)]
-  );
+  await settingStatement(env, key, value).run();
+}
+
+// A log line as a prepared statement. On Postgres the insert and the prune are
+// one statement, so it costs one round trip even when it joins a batch.
+export function logStatement(env, level, message, stamp) {
+  const cut = String(message).slice(0, 2000);
+  if (env.DB.kind === "postgres") {
+    return env.DB.prepare(
+      "WITH inserted AS (INSERT INTO log(ts, level, message) VALUES (?, ?, ?)) DELETE FROM log WHERE id NOT IN (SELECT id FROM log ORDER BY id DESC LIMIT ?)"
+    ).bind(stamp, level, cut, LOG_KEEP);
+  }
+  return env.DB.prepare("INSERT INTO log(ts, level, message) VALUES (?, ?, ?)").bind(stamp, level, cut);
 }
 
 export async function log(env, level, message, stamp) {
+  if (env.DB.kind === "postgres") {
+    await logStatement(env, level, message, stamp).run();
+    return;
+  }
   await run(env, "INSERT INTO log(ts, level, message) VALUES (?, ?, ?)", [stamp, level, String(message).slice(0, 2000)]);
   await run(env, "DELETE FROM log WHERE id NOT IN (SELECT id FROM log ORDER BY id DESC LIMIT ?)", [LOG_KEEP]);
 }

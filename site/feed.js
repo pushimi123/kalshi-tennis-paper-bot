@@ -1,5 +1,5 @@
 // The live tennis feed: which Kalshi series are tennis matches, one snapshot per
-// series in D1, and the grouped match rows the board and the engine share.
+// series in the database, and the grouped match rows the board and the engine share.
 import { MAX_REFRESH_PER_CALL } from "./config.js";
 import { ensureSchema, nowIso } from "./db.js";
 import { budgetLeft, getJson, MAX_CALLS } from "./kalshi.js";
@@ -97,22 +97,20 @@ async function loadStore(env) {
   return snapshots;
 }
 
-async function save(env, snapshots, key, value) {
+// Cache writes are collected and sent as one batch at the end of the feed
+// build, so a step spends one database round trip on them, not seven.
+function save(env, snapshots, key, value, pending) {
   const ts = nowSeconds();
   snapshots.set(key, { ts, value });
   if (!env || !env.DB) return;
-  try {
-    await env.DB.prepare(
+  pending.push(
+    env.DB.prepare(
       "INSERT INTO series_cache(key, ts, body) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET ts = excluded.ts, body = excluded.body"
-    )
-      .bind(key, ts, JSON.stringify(value))
-      .run();
-  } catch {
-    // A failed write only means the next call fetches this series again.
-  }
+    ).bind(key, ts, JSON.stringify(value))
+  );
 }
 
-async function getSeriesList(env, snapshots, errors) {
+async function getSeriesList(env, snapshots, errors, pending) {
   const stamp = nowSeconds();
   const hit = snapshots.get("series-list");
   if (hit && stamp - hit.ts < SERIES_LIST_TTL) return hit.value;
@@ -122,7 +120,7 @@ async function getSeriesList(env, snapshots, errors) {
     for (const ticker of CORE_SERIES) {
       if (!series.some((item) => item.ticker === ticker)) series.push({ ticker, title: ticker });
     }
-    await save(env, snapshots, "series-list", series);
+    save(env, snapshots, "series-list", series, pending);
     return series;
   } catch (err) {
     errors.push(`series list: ${err.message}`);
@@ -130,7 +128,7 @@ async function getSeriesList(env, snapshots, errors) {
   }
 }
 
-async function getFutures(env, snapshots, errors) {
+async function getFutures(env, snapshots, errors, pending) {
   const stamp = nowSeconds();
   const hit = snapshots.get("futures");
   if (hit && stamp - hit.ts < FUTURES_TTL) return { rows: hit.value, age: stamp - hit.ts };
@@ -152,7 +150,7 @@ async function getFutures(env, snapshots, errors) {
   }
   if (rows.length) {
     rows.sort((a, b) => (b.mid || 0) - (a.mid || 0));
-    await save(env, snapshots, "futures", rows);
+    save(env, snapshots, "futures", rows, pending);
     return { rows, age: 0 };
   }
   return { rows: hit ? hit.value : [], age: hit ? stamp - hit.ts : null };
@@ -170,16 +168,17 @@ export async function buildFeed(env) {
     futures: [],
   };
   const snapshots = await loadStore(env);
+  const pending = [];
 
   // Futures first: only four calls, and they must not be starved by the match scan.
-  const futures = await getFutures(env, snapshots, errors);
+  const futures = await getFutures(env, snapshots, errors, pending);
   data.futures = futures.rows;
   data.counts.futures_markets = futures.rows.length;
   data.counts.futures_age_seconds = futures.age;
   data.counts.KXATP = futures.rows.filter((row) => row.tour === "ATP").length;
   data.counts.KXWTA = futures.rows.filter((row) => row.tour === "WTA").length;
 
-  const series = await getSeriesList(env, snapshots, errors);
+  const series = await getSeriesList(env, snapshots, errors, pending);
   data.counts.series_total = series.length;
   data.counts.match_series = series.length;
   data.series = series.map((item) => ({ ticker: item.ticker, title: item.title || item.ticker }));
@@ -200,11 +199,18 @@ export async function buildFeed(env) {
     try {
       const page = await getJson("/markets", { series_ticker: ticker, status: "open", limit: 200 });
       const markets = (page.markets || []).filter((market) => market.status === "active");
-      await save(env, snapshots, `series/${ticker}`, markets);
+      save(env, snapshots, `series/${ticker}`, markets, pending);
       refreshed += 1;
     } catch (err) {
       errors.push(`${ticker}: ${err.message}`);
       if (err.message.includes("Too many subrequests")) break;
+    }
+  }
+  if (pending.length) {
+    try {
+      await env.DB.batch(pending);
+    } catch {
+      // A failed cache write only means the next call fetches those series again.
     }
   }
 

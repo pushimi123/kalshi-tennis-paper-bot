@@ -15,19 +15,31 @@ import {
   MIN_VOLUME_CONTRACTS,
 } from "./config.js";
 import { surfaceFor } from "./context.js";
-import { contextFor, h2hFor, loadContext, skillAdjustment } from "./signals.js";
-import { all, getBotState, getSetting, round } from "./db.js";
+import {
+  CONTEXT_QUERIES,
+  cachedContext,
+  contextFor,
+  contextStoreFromRows,
+  h2hFor,
+  loadContext,
+  rememberContext,
+  skillAdjustment,
+} from "./signals.js";
+import { all, getBotState, getSetting, many, round } from "./db.js";
 import { feeCents, playerKey, predict, sigmoid, skillFromFutures } from "./pricing.js";
 
 export { sigmoid, predict };
 
-export async function loadElo(env) {
-  const rows = await all(env, "SELECT player_key, tour, rating, matches FROM elo");
+function eloMap(rows) {
   const map = new Map();
   for (const row of rows) {
     map.set(`${row.player_key}|${row.tour}`, { rating: Number(row.rating), matches: Number(row.matches) });
   }
   return map;
+}
+
+export async function loadElo(env) {
+  return eloMap(await all(env, "SELECT player_key, tour, rating, matches FROM elo"));
 }
 
 export function skillFor(skills, elo, name, tour) {
@@ -50,12 +62,38 @@ export function skillFor(skills, elo, name, tour) {
 
 // Give every match row the model probability. The board reads the same field.
 export async function attachModel(env, data) {
-  const state = await getBotState(env);
-  const beta = Number(state.beta ?? (await getSetting(env, "beta", String(BETA_DEFAULT)))) || BETA_DEFAULT;
   const futures = skillFromFutures(data.futures);
-  const elo = env.DB ? await loadElo(env) : new Map();
-  // Extra data: surface records, form, fatigue, head-to-head, injury news.
-  const store = env.DB ? await loadContext(env) : null;
+  let beta = BETA_DEFAULT;
+  let elo = new Map();
+  let store = null;
+  if (env.DB && env.DB.kind === "postgres") {
+    // Settings, ratings and (when the cache is cold) the extra-data rows in one
+    // HTTP round trip.
+    const storeHit = cachedContext();
+    const queries = [
+      ["SELECT value FROM settings WHERE key = 'bot_state'", []],
+      ["SELECT value FROM settings WHERE key = 'beta'", []],
+      ["SELECT player_key, tour, rating, matches FROM elo", []],
+      ...(storeHit ? [] : CONTEXT_QUERIES),
+    ];
+    const [botRows, betaRows, eloRows, ...contextRows] = await many(env, queries);
+    let state = {};
+    try {
+      state = botRows.length ? JSON.parse(botRows[0].value) || {} : {};
+    } catch {
+      state = {};
+    }
+    beta = Number(state.beta ?? (betaRows.length ? betaRows[0].value : BETA_DEFAULT)) || BETA_DEFAULT;
+    elo = eloMap(eloRows);
+    store = storeHit || contextStoreFromRows(contextRows);
+    if (!storeHit) rememberContext(store);
+  } else {
+    const state = await getBotState(env);
+    beta = Number(state.beta ?? (await getSetting(env, "beta", String(BETA_DEFAULT)))) || BETA_DEFAULT;
+    elo = env.DB ? await loadElo(env) : new Map();
+    // Extra data: surface records, form, fatigue, head-to-head, injury news.
+    store = env.DB ? await loadContext(env) : null;
+  }
   const byEvent = new Map();
   for (const row of data.matches) {
     row.model_prob = null;

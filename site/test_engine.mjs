@@ -104,12 +104,14 @@ check(
 );
 const kept = exitDecision(position, { bid: 60, ask: 62 }, 0.78);
 check("a bet with 5c or more of edge is held, not sold", kept.sell === false && kept.edgeNow >= 0.05, JSON.stringify(kept));
-const stopped = exitDecision(position, { bid: 15, ask: 17 }, 0.3);
+const stopped = exitDecision(position, { bid: 10, ask: 12 }, 0.3);
 check(
-  "stop loss sells a losing bet",
-  stopped.sell === true && stopped.reason === "stop loss" && stopped.ret <= -0.4,
+  "stop loss sells a losing bet at -60%",
+  stopped.sell === true && stopped.reason === "stop loss" && stopped.ret <= -0.6,
   JSON.stringify(stopped)
 );
+const halfDown = exitDecision(position, { bid: 15, ask: 17 }, 0.3);
+check("a 50% loss is held, not stopped", halfDown.sell === false && halfDown.ret === -0.5, JSON.stringify(halfDown));
 const noSide = exitDecision({ side: "no", price: 0.4, contracts: 5, cost: 2, fee: 0 }, { bid: 55, ask: 60 }, 0.25);
 check("a NO position exits at the NO bid", noSide.cents === 40, String(noSide.cents));
 
@@ -259,7 +261,7 @@ check(
 );
 check("the dashboard watchlist shows priced markets", state.watchlist.length > 0, `${state.watchlist.length} rows`);
 check("every open bet respects the edge rule", state.open_bets.every((bet) => bet.edge >= 0.07 && bet.price >= 0.1 && bet.price <= 0.85), JSON.stringify(state.open_bets.map((bet) => bet.edge)));
-check("no more than 5 open bets", state.bankroll.open_bets <= 5, String(state.bankroll.open_bets));
+check("no more than 25 open bets", state.bankroll.open_bets <= 25, String(state.bankroll.open_bets));
 check(
   "at most one bet per match",
   new Set(state.open_bets.map((bet) => bet.event_ticker)).size === state.open_bets.length,
