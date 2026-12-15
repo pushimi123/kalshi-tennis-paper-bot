@@ -14,8 +14,8 @@ const PROP_WORDS = [
 ];
 const CORE_SERIES = ["KXATPMATCH", "KXWTAMATCH"];
 
-const SERIES_TTL = 120; // seconds a series snapshot stays fresh
-const FUTURES_TTL = 120;
+const SERIES_TTL = 180; // seconds a series snapshot stays fresh (each refresh is a D1 row write)
+const FUTURES_TTL = 300;
 const SERIES_LIST_TTL = 6 * 3600;
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);

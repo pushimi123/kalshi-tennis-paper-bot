@@ -109,7 +109,9 @@ Sources, shown on the dashboard too:
   links only.
 
 The engine reads one archive file per step (`/api/enrich`), so the Worker's outbound
-call budget holds. Four files cover both tours for this year and last year.
+call budget holds. Four files cover both tours for this year and last year. Each file
+is applied once; a later step skips it, because a second read would add the same
+matches to the counts again.
 
 ## Honest limits
 
@@ -219,11 +221,27 @@ their state in D1 and run one **step** per request, at most once a minute:
    bets, one per match, only 4 hours or more before close.
 6. Write a bankroll snapshot and the activity log.
 7. Read the extra data when it is due: the tennis news every 30 minutes, one archive
-   file per step. The files refresh once a day.
+   file per step. Each archive file is applied once.
 
 Same rules, same prices, same $20 paper bankroll as the local bot. What is
 different on the site, and why:
 
+- **D1 write budget.** The Workers Free plan allows 100,000 rows written per day
+  (about 00:00 UTC reset); above that, D1 queries fail until the reset. Every
+  inserted, updated or deleted row counts, and so does every index entry it
+  touches. The engine keeps its counters and timestamps in one JSON settings row
+  (`bot_state`), so a step writes two settings rows instead of about twenty. It
+  checks the prediction table every 60 minutes, and writes only rows whose price,
+  model probability or match details changed. Price snapshots for each series stay
+  cached for three minutes, and futures prices for five. Together this uses roughly
+  15,000 to 20,000 rows a day, well under the 100,000 daily and 1,000,000 monthly
+  limits of the Free plan.
+  The history seed and the first archive read are one-time bursts. If the site
+  needs more room, `app/` already keeps its state in Neon Postgres, which has no
+  row-write limit (Free plan: 1 GB storage, 100 CU-hours of compute and 5 GB of
+  transfer a month). A Worker can write to Neon over its HTTP SQL endpoint with
+  the `DATABASE_URL` secret, or the Cloudflare Workers Paid plan ($5/month) lifts
+  D1 to 50 million rows written a month.
 - **One step per request, driven from outside.** Sites has no cron and no daemon.
   `.github/workflows/tick.yml` calls `GET /api/tick` every 5 minutes and then
   `GET /api/enrich` for one extra-data file, and a page view or the dashboard poll also

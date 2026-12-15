@@ -63,6 +63,41 @@ export async function ensureSchema(env) {
   schemaReady = true;
 }
 
+// Bot status lives in one settings row (JSON), so one cycle writes one row
+// instead of twenty. Old single-key rows are still read as a fallback.
+export async function getBotState(env) {
+  const row = await one(env, "SELECT value FROM settings WHERE key = 'bot_state'");
+  if (!row) return {};
+  try {
+    return JSON.parse(row.value) || {};
+  } catch {
+    return {};
+  }
+}
+
+export async function setBotState(env, state) {
+  await run(
+    env,
+    "INSERT INTO settings(key, value) VALUES ('bot_state', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    [JSON.stringify(state)]
+  );
+}
+
+// Flatten settings rows with the JSON bot state on top of the old keys.
+export function botSettings(settings) {
+  const merged = { ...settings };
+  if (settings && settings.bot_state) {
+    try {
+      for (const [key, value] of Object.entries(JSON.parse(settings.bot_state))) {
+        merged[key] = value === null || value === undefined ? "" : String(value);
+      }
+    } catch {
+      // Keep the legacy keys when the JSON is bad.
+    }
+  }
+  return merged;
+}
+
 export async function getSetting(env, key, fallback = "") {
   const row = await one(env, "SELECT value FROM settings WHERE key = ?", [key]);
   return row ? row.value : fallback;

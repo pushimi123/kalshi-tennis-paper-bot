@@ -14,14 +14,15 @@ import {
   STOP_LOSS_RETURN,
   TAKE_PROFIT_RETURN,
 } from "./config.js";
-import { all, cashBalance, ensureSchema, log, nowIso, one, realizedPnl, round } from "./db.js";
+import { all, botSettings, cashBalance, ensureSchema, log, nowIso, one, realizedPnl, round } from "./db.js";
 import { enrichSummary } from "./external.js";
 
 export async function buildState(env, data) {
   if (!env || !env.DB) return { error: "D1 database is not bound" };
   await ensureSchema(env);
-  const settings = {};
-  for (const row of await all(env, "SELECT key, value FROM settings")) settings[row.key] = row.value;
+  const raw = {};
+  for (const row of await all(env, "SELECT key, value FROM settings")) raw[row.key] = row.value;
+  const settings = botSettings(raw);
 
   const bets = await all(env, "SELECT * FROM bets ORDER BY id DESC");
   const openBets = bets.filter((bet) => bet.status === "open");
@@ -266,8 +267,9 @@ export async function exportCsv(env, table) {
 export async function health(env) {
   if (!env || !env.DB) return { ok: false, error: "D1 database is not bound" };
   await ensureSchema(env);
-  const settings = {};
-  for (const row of await all(env, "SELECT key, value FROM settings")) settings[row.key] = row.value;
+  const raw = {};
+  for (const row of await all(env, "SELECT key, value FROM settings")) raw[row.key] = row.value;
+  const settings = botSettings(raw);
   const seconds = settings.last_cycle ? (Date.now() - Date.parse(settings.last_cycle)) / 1000 : null;
   return {
     ok: seconds !== null && seconds < 300,

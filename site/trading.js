@@ -107,13 +107,42 @@ export async function manageOpen(env, data, stamp) {
   return { sold, held };
 }
 
+const near = (a, b, tolerance) => {
+  if (a === null || a === undefined) return b === null || b === undefined;
+  if (b === null || b === undefined) return false;
+  return Math.abs(Number(a) - Number(b)) <= tolerance;
+};
+
+// D1 counts every upserted row against the daily write limit, even when the
+// values did not change. So write only new rows and rows whose price, model
+// probability or match details moved.
 export async function recordPredictions(env, data, stamp) {
   const rows = (data.matches || []).filter((row) => row.event_ticker && row.player);
   if (!rows.length) return 0;
-  let written = 0;
-  for (let start = 0; start < rows.length; start += 40) {
-    const chunk = rows.slice(start, start + 40);
-    const statements = chunk.map((row) =>
+  const existing = new Map(
+    (
+      await all(
+        env,
+        "SELECT market_ticker, event_title, player, side_skill_diff, model_prob, market_price, close_time FROM predictions"
+      )
+    ).map((row) => [row.market_ticker, row])
+  );
+  const statements = [];
+  for (const row of rows) {
+    const old = existing.get(row.ticker);
+    const title = row.event_title || `${row.player} match`;
+    if (
+      old &&
+      old.event_title === title &&
+      old.player === row.player &&
+      old.close_time === (row.close_time ?? null) &&
+      near(old.side_skill_diff, row.skill_diff, 0.005) &&
+      near(old.model_prob, row.model_prob, 0.002) &&
+      near(old.market_price, row.mid, 0.5)
+    ) {
+      continue;
+    }
+    statements.push(
       env.DB.prepare(
         `INSERT INTO predictions(market_ticker, event_ticker, tour, event_title, player, opponent,
             side_skill_diff, model_prob, market_price, close_time, updated_at)
@@ -126,7 +155,7 @@ export async function recordPredictions(env, data, stamp) {
         row.ticker,
         row.event_ticker,
         row.tour,
-        row.event_title || `${row.player} match`,
+        title,
         row.player,
         null,
         row.skill_diff,
@@ -136,10 +165,11 @@ export async function recordPredictions(env, data, stamp) {
         stamp
       )
     );
-    await env.DB.batch(statements);
-    written += chunk.length;
   }
-  return written;
+  for (let start = 0; start < statements.length; start += 40) {
+    await env.DB.batch(statements.slice(start, start + 40));
+  }
+  return statements.length;
 }
 
 export async function fitBeta(env) {

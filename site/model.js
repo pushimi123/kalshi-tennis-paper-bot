@@ -16,7 +16,7 @@ import {
 } from "./config.js";
 import { surfaceFor } from "./context.js";
 import { contextFor, h2hFor, loadContext, skillAdjustment } from "./signals.js";
-import { all, getSetting, round } from "./db.js";
+import { all, getBotState, getSetting, round } from "./db.js";
 import { feeCents, playerKey, predict, sigmoid, skillFromFutures } from "./pricing.js";
 
 export { sigmoid, predict };
@@ -50,7 +50,8 @@ export function skillFor(skills, elo, name, tour) {
 
 // Give every match row the model probability. The board reads the same field.
 export async function attachModel(env, data) {
-  const beta = Number(await getSetting(env, "beta", String(BETA_DEFAULT))) || BETA_DEFAULT;
+  const state = await getBotState(env);
+  const beta = Number(state.beta ?? (await getSetting(env, "beta", String(BETA_DEFAULT)))) || BETA_DEFAULT;
   const futures = skillFromFutures(data.futures);
   const elo = env.DB ? await loadElo(env) : new Map();
   // Extra data: surface records, form, fatigue, head-to-head, injury news.

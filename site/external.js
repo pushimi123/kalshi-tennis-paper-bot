@@ -6,7 +6,7 @@
 //  - Tennis match archive (see archive.js): surface, ranking, height, hand,
 //    age, head-to-head. CC BY-NC-SA 4.0, non-commercial use.
 //  - BBC Sport tennis feed: headlines that flag an injury or a withdrawal.
-import { ENRICH_CALLS_PER_STEP, ENRICH_MIN_BUDGET, ENRICH_NEWS_DAYS, ENRICH_NEWS_TTL, ENRICH_SEASON_TTL } from "./config.js";
+import { ENRICH_CALLS_PER_STEP, ENRICH_MIN_BUDGET, ENRICH_NEWS_DAYS, ENRICH_NEWS_TTL } from "./config.js";
 import { key } from "./context.js";
 import { getSetting, log, nowIso, one, run, setSetting } from "./db.js";
 import { applySeason, ARCHIVE, fetchText, seasonJobs } from "./archive.js";
@@ -133,14 +133,23 @@ export async function enrichStep(env, data, kalshi) {
     summary.calls += 1;
   }
 
+  // Each archive file is applied once. Re-reading a file adds its counts again,
+  // so a finished file is skipped for good. If an older run already applied a
+  // file (it has a timestamp), mark it done without reading it again.
   for (const job of seasonJobs()) {
     if (summary.calls >= ENRICH_CALLS_PER_STEP) break;
     const setting = `season_${job.name}_ts`;
-    if (now - Number(await getSetting(env, setting, "0")) < ENRICH_SEASON_TTL) continue;
+    const doneKey = `season_${job.name}_done`;
+    if (await getSetting(env, doneKey, "")) continue;
+    if (await getSetting(env, setting, "")) {
+      await setSetting(env, doneKey, "1");
+      continue;
+    }
     try {
       const text = await fetchText(`${ARCHIVE}/${job.file}`);
       summary.calls += 1;
       const result = await applySeason(env, job.tour, Number(job.name.split("_")[1]), text, stamp);
+      await setSetting(env, doneKey, "1");
       await setSetting(env, setting, String(now));
       await setSetting(env, `season_${job.name}_rows`, String(result.matches));
       summary.season = { ...result, file: job.name };

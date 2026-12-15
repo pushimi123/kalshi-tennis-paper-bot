@@ -45,12 +45,11 @@ export const CONTEXT_HISTORY_DAYS = 120; // recent results kept for form and fat
 export const ENRICH_CALLS_PER_STEP = 2;
 export const ENRICH_MIN_BUDGET = 6;
 export const ENRICH_NEWS_TTL = 1800; // seconds between tennis news reads
-export const ENRICH_SEASON_TTL = 24 * 3600;
 export const ENRICH_NEWS_DAYS = 21;
 
 export const BOT_POLL_SECONDS = 60;
 export const CYCLE_SECONDS = 55; // one trading step per minute
-export const PREDICT_SECONDS = 600; // rewrite the prediction table at most every 10 min
+export const PREDICT_SECONDS = 3600; // check the prediction table every 60 min (only changed rows are written)
 export const SNAPSHOT_SECONDS = 600;
 export const MAX_SETTLE_EVENTS = 3;
 export const LOG_KEEP = 200;

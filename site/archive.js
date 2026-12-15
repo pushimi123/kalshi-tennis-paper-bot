@@ -99,8 +99,8 @@ async function writeAll(env, statements) {
 }
 
 // One season file -> per-surface records, player profiles, head-to-head and
-// the tournament surface table. Writes are additive, so the caller reads a
-// file at most once a day.
+// the tournament surface table. Writes are additive, so the caller applies
+// each file only once.
 export async function applySeason(env, tour, year, text, stamp = nowIso()) {
   const rows = toObjects(parseCsv(text));
   if (!rows.length) return { matches: 0, players: 0, pairs: 0, tournaments: 0 };

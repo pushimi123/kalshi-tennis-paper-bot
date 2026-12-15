@@ -179,7 +179,9 @@ check("season jobs cover both tours and two years", seasonJobs(new Date("2026-12
 // it can price a match, a few series per step.
 const forceCycle = async () => {
   try {
-    env.DB.db.prepare("UPDATE settings SET value = '0' WHERE key = 'last_cycle_ts'").run();
+    // The cycle gate is stored in the bot_state JSON row (and the old key).
+    env.DB.db.prepare("DELETE FROM settings WHERE key = 'bot_state'").run();
+    env.DB.db.prepare("DELETE FROM settings WHERE key = 'last_cycle_ts'").run();
   } catch {}
   return (await get("/api/live")).json();
 };
