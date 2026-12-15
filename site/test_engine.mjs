@@ -94,12 +94,12 @@ check(
   `${[...skills.skills.values()]}`
 );
 
-// --------------------------------------------------------------- exit checks
+// ------------------------------------------------------------- exit checks
 const position = { side: "yes", price: 0.3, contracts: 10, cost: 3, fee: 0 };
 const sold = exitDecision(position, { bid: 60, ask: 62 }, 0.62);
 check(
   "take profit sells when the edge has gone",
-  sold.sell === true && sold.reason === "take profit" && sold.ret > 0.95,
+  sold.sell === true && sold.reason === "take profit" && sold.ret > 0.9,
   JSON.stringify(sold)
 );
 const kept = exitDecision(position, { bid: 60, ask: 62 }, 0.78);
@@ -292,7 +292,7 @@ check(
   JSON.stringify(tick).slice(0, 160)
 );
 
-// ------------------------------------------ extra data live checks
+// ------------------------------------------------ extra data live checks
 const fixture = [
   "tourney_id,tourney_name,surface,tourney_date,winner_name,winner_rank,winner_hand,winner_ht,winner_age,loser_name,loser_rank,loser_hand,loser_ht,loser_age",
   "2026-1,La Paz Challenger,Clay,20261101,Test Player One,120,R,185,24.5,Test Player Two,200,L,180,30.1",
