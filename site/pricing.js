@@ -12,7 +12,6 @@ import {
   MAX_PRICE,
   MAX_STAKE_FRACTION,
   MIN_EDGE,
-  MIN_MINUTES_TO_CLOSE,
   MIN_PRICE,
   MIN_STAKE,
   MIN_VOLUME_CONTRACTS,
@@ -77,7 +76,7 @@ export function quote(market) {
     open_interest: Math.round(Number(market.open_interest_fp) || 0),
     // Active markets carry the outer deadline in close_time (often a week out)
     // and the expected match end in expected_expiration_time. Use the expected
-    // end, so the pre-match window and the settlement sweep see the real time.
+    // end, so the live window and the settlement sweep see the real time.
     close_time: market.expected_expiration_time || market.close_time || null,
     // The tournament name sits in the rules text: it gives the court surface.
     tournament: tournamentFromRules(market.rules_primary || market.rules || ""),

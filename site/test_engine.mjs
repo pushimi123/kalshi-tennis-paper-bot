@@ -98,8 +98,10 @@ for (let i = 0; i < 80; i += 1) {
 }
 const fitted = fitSkillWeight(syntheticFit);
 check("fitSkillWeight shrinks the skill weight toward zero", fitted.n === 80 && fitted.weight > 0 && fitted.weight < fitted.raw, JSON.stringify(fitted));
-const closed = evaluate({ ...synthetic, close_time: new Date(Date.now() + 3600 * 1000).toISOString() }, 0.7, 20);
-check("evaluate rejects a market that closes in under 4h", closed === null);
+const soon = evaluate({ ...synthetic, close_time: new Date(Date.now() + 3600 * 1000).toISOString() }, 0.7, 20);
+check("evaluate allows a pre-match bet under 4h before the match", Boolean(soon) && soon.live === false, JSON.stringify(soon));
+const past = evaluate({ ...synthetic, close_time: new Date(Date.now() - 2 * 3600 * 1000).toISOString() }, 0.7, 20);
+check("evaluate rejects a market past its expected end when it is not live", past === null);
 const liveNear = new Date(Date.now() + 30 * 60 * 1000).toISOString();
 const liveBet = evaluate({ ...synthetic, close_time: liveNear }, 0.7, 20, { live: true });
 check(

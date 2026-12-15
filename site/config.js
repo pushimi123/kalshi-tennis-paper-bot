@@ -10,7 +10,8 @@ export const KELLY_FRACTION = 0.25;
 export const MAX_STAKE_FRACTION = 0.05;
 export const MIN_STAKE = 0.5;
 export const MAX_OPEN_BETS = 25;
-export const MIN_MINUTES_TO_CLOSE = 240;
+// Pre-match bets open at any time before the match starts. The live window
+// (LIVE_*) takes over near the expected end of the match.
 export const MIN_VOLUME_CONTRACTS = 1;
 
 // Exit rules: a paper position is sold before the result when it hits a stop,
