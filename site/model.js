@@ -13,7 +13,6 @@ import {
   MAX_PRICE,
   MAX_STAKE_FRACTION,
   MIN_EDGE,
-  MIN_MINUTES_TO_CLOSE,
   MIN_PRICE,
   MIN_STAKE,
   MIN_VOLUME_CONTRACTS,
@@ -112,11 +111,14 @@ export function evaluate(row, modelProb, equity, rules = {}) {
   const live = Boolean(rules.live);
   if (row.status !== "active") return null;
   const minutes = minutesToClose(row);
+  if (minutes === null) return null;
   if (live) {
     // The live window already opened the market. A score feed can keep a long
     // match live for a while past its expected end.
-    if (minutes === null || minutes < -LIVE_MAX_MINUTES_AFTER) return null;
-  } else if (minutes === null || minutes < MIN_MINUTES_TO_CLOSE) {
+    if (minutes < -LIVE_MAX_MINUTES_AFTER) return null;
+  } else if (minutes < 0) {
+    // Pre-match bets open at any time before the match. A market past its
+    // expected end is out of the pre-match window.
     return null;
   }
   if ((row.volume || 0) < (live ? LIVE_MIN_VOLUME_CONTRACTS : MIN_VOLUME_CONTRACTS)) return null;

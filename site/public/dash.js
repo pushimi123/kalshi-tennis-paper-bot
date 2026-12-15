@@ -72,7 +72,7 @@ function render(state) {
     `Rules: edge ≥ ${fmtPct(p.min_edge, 1)} pre-match, ${fmtPct(p.live_min_edge || 0.06, 1)} live · price ${fmtPct(p.min_price)}–${fmtPct(p.max_price)} · ` +
     `quarter Kelly capped at ${fmtPct(p.max_stake_fraction)} (live ${fmtPct(p.live_max_stake_fraction || 0.04)}) · ` +
     `max ${p.max_open_bets} open bets (${p.live_max_open || 12} live) · ` +
-    `pre-match from ${Math.round(p.min_minutes_to_close / 60)}h before the expected end · ` +
+    `pre-match bets open until the match starts · ` +
     `live window ${Math.round(((p.live_window_minutes || 210) / 60) * 10) / 10}h before the expected end to +${p.live_grace_minutes || 30}min · ` +
     `edge is net of the Kalshi fee · sell at +${fmtPct(p.take_profit_return, 0)} when the edge is gone, ` +
     `or at +${fmtPct(p.take_profit_min || 0, 0)} when momentum and the edge are gone · ` +
