@@ -3,6 +3,26 @@ import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load_env_file() -> None:
+    """Read .env.local (written by `neon env pull`) or .env without overriding real env vars."""
+    for name in (".env.local", ".env"):
+        path = ROOT / name
+        if not path.is_file():
+            continue
+        for line in path.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key = key.strip()
+            value = value.strip().strip('"').strip("'")
+            if key:
+                os.environ.setdefault(key, value)
+
+
+_load_env_file()
 DATA_DIR = Path(os.getenv("DATA_DIR", ROOT / "data"))
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -24,6 +44,8 @@ def _int(name: str, default: int) -> int:
 # --- account / storage -------------------------------------------------------
 STARTING_BANKROLL = _float("STARTING_BANKROLL", 20.0)
 DB_PATH = str(DATA_DIR / "bot.db")
+# Lakebase Postgres (Neon) connection string. When set, the app uses Postgres instead of SQLite.
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 
 # --- Kalshi ------------------------------------------------------------------
 KALSHI_ENV = os.getenv("KALSHI_ENV", "prod").lower()

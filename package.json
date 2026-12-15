@@ -1,0 +1,12 @@
+{
+  "name": "tennis-paper-bot",
+  "private": true,
+  "scripts": {
+    "build": ".venv/bin/python -m compileall -q app scripts && .venv/bin/python -c \"import app.api\"",
+    "start": "bash run.sh"
+  },
+  "dependencies": {
+    "@neon/config": "^1.14.22",
+    "@neon/env": "^2.1.25"
+  }
+}
