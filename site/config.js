@@ -88,6 +88,17 @@ export const LIVE_TAKE_PROFIT_RETURN = 0.15; // +15% of the money at risk
 export const LIVE_TRAILING_START = 0.12; // trail arms at +12%
 export const LIVE_TRAILING_GIVEBACK = 0.07; // sell after giving back 7 points
 
+// Kalshi live extras. Milestones and live data give the real match status and
+// score. Order books give the visible depth, candles give the price swing and
+// structured targets give the player identity.
+export const KALSHI_LIVE_TTL = 45; // seconds between Kalshi live score reads
+export const KALSHI_BOOK_TTL = 45; // seconds between order book reads
+export const KALSHI_DEPTH_CENTS = 5; // depth counted within this many cents of the best price
+export const KALSHI_CANDLE_MINUTES = 5; // price swing window in minutes
+export const KALSHI_CANDLE_TTL = 60; // seconds between candlestick reads
+export const KALSHI_TRADES_TTL = 60; // seconds between trade tape reads
+export const KALSHI_TARGETS_TTL = 6 * 3600; // seconds between player identity reads
+
 export const BOT_POLL_SECONDS = 60;
 export const CYCLE_SECONDS = 55; // one trading step per minute
 export const PREDICT_SECONDS = 3600; // check the prediction table every 60 min (only changed rows are written)

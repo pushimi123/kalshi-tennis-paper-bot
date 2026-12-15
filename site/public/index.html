@@ -109,7 +109,7 @@
       <div><span class="rule-num">2</span><p>The model starts from the market price and adds a small, fitted skill tilt (at most 12c away from the market).</p></div>
       <div><span class="rule-num">3</span><p>The bot buys YES or NO when the net edge after the Kalshi fee is at least 5c. Live bets need at least 6c of edge.</p></div>
       <div><span class="rule-num">4</span><p>Stake is quarter Kelly, capped at 5% of equity for pre-match bets and 4% for live bets. It settles each bet from the Kalshi result and records everything.</p></div>
-      <div><span class="rule-num">5</span><p>Bets can open at any time before a match starts, and while it is live. Live betting opens 3.5h before the expected match end and closes 30 min after it. A live score feed marks in-play matches when its key is set.</p></div>
+      <div><span class="rule-num">5</span><p>Bets can open at any time before a match starts, and while it is live. Live betting opens 3.5h before the expected match end and closes 30 min after it. Kalshi milestones and live data mark in-play matches, show the score, sets and server, and cap a live paper fill to the visible order book depth. The optional Live Tennis API key is only a fallback score source.</p></div>
       <div><span class="rule-num">6</span><p>It holds a bet while the model still sees value. It sells at +25% once that edge is gone (+15% for live bets), trails from +20% (+12% live), and stops a bet out at −60%. A live bet can open on a match that already has a position, to hedge or to trade a price swing.</p></div>
     </div>
     <p class="fineprint" id="paramsLine"></p>
@@ -126,6 +126,6 @@
 <footer>
   <span>Paper trading only. No guarantee of winning. Past results do not predict future results.</span>
 </footer>
-<script type="module" src="/dash.js?v=7"></script>
+<script type="module" src="/dash.js?v=8"></script>
 </body>
 </html>

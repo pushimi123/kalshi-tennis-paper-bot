@@ -197,7 +197,9 @@ function renderLive(data) {
   const futuresCount = (counts.KXATP || 0) + (counts.KXWTA || 0);
   $("liveMeta").textContent = `${data.source} · fetched ${timeAgo(data.fetched_at)}`;
   $("futuresCount").textContent = `${futuresCount} open markets`;
-  $("matchCount").textContent = `${matchCount} open markets · ${eventCount} matches · ${counts.series_checked || 0} tennis series checked`;
+  $("matchCount").textContent = `${matchCount} open markets · ${eventCount} matches · ${counts.series_checked || 0} tennis series checked` +
+    `${counts.live_feed && counts.live_feed !== "off" ? ` · live data ${counts.live_feed}` : ""}` +
+    `${counts.milestone_events ? ` · ${counts.milestone_events} with milestone` : ""}`;
 
   const futures = data.futures || [];
   const futuresTable = $("futures");
@@ -255,21 +257,23 @@ function renderLive(data) {
     const body = [...byEvent.values()]
       .map((rows) => {
         const head = rows[0];
-        return `<tr class="group"><td colspan="9">${escapeHtml(head.event_title)} · ${head.tour}${head.series ? " · " + escapeHtml(head.series) : ""} · closes ${fmtDate(head.close_time)}</td></tr>` +
+        return `<tr class="group"><td colspan="11">${escapeHtml(head.event_title)} · ${head.tour}${head.series ? " · " + escapeHtml(head.series) : ""}${rows.some((r) => r.live) ? " · LIVE" : ""}${head.start_time ? " · start " + fmtDate(head.start_time) : ""} · closes ${fmtDate(head.close_time)}</td></tr>` +
           rows.map((r) => `<tr>
-            <td>${escapeHtml(r.player)}</td>
+            <td>${escapeHtml(r.player)}${r.country ? ` <span class="muted">${escapeHtml(r.country)}</span>` : ""}${r.live ? ` <span class="pill live">live${r.live_score ? ` ${escapeHtml(r.live_score)}` : ""}</span>` : ""}</td>
             <td class="right num">${fmtPrice(r.bid)}</td>
             <td class="right num">${fmtPrice(r.ask)}</td>
             <td class="right num">${fmtMid(r.mid)}</td>
             <td class="right num">${fmtPrice(r.last)}</td>
             <td class="right num">${r.volume ? r.volume.toFixed(0) : "0"}</td>
             <td class="right num">${r.open_interest ? r.open_interest.toFixed(0) : "0"}</td>
+            <td class="right num">${r.ask_depth !== undefined ? `${Math.round(r.bid_depth)}/${Math.round(r.ask_depth)}` : "—"}</td>
+            <td class="right num">${r.swing_5m !== undefined ? `${r.swing_5m > 0 ? "+" : ""}${Number(r.swing_5m).toFixed(1)}¢` : "—"}</td>
             <td class="right num">${fmtPct(r.model_prob, 1)}</td>
             <td class="muted">${timeUntil(r.close_time)}</td>
           </tr>`).join("");
       })
       .join("");
-    matchTable.innerHTML = `<thead><tr><th>Player</th><th class="right">Bid</th><th class="right">Ask</th><th class="right">Mid</th><th class="right">Last</th><th class="right">Volume</th><th class="right">Open interest</th><th class="right">Model</th><th>Closes in</th></tr></thead><tbody>${body}</tbody>`;
+    matchTable.innerHTML = `<thead><tr><th>Player</th><th class="right">Bid</th><th class="right">Ask</th><th class="right">Mid</th><th class="right">Last</th><th class="right">Volume</th><th class="right">Open interest</th><th class="right">Depth 5c</th><th class="right">5m swing</th><th class="right">Model</th><th>Closes in</th></tr></thead><tbody>${body}</tbody>`;
   }
 }
 

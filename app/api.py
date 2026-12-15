@@ -148,14 +148,31 @@ def _live_feed() -> dict:
             for row in pricing.event_rows(event["markets"], event["tour"], event["title"], book, beta):
                 row["series"] = event.get("series")
                 matches.append(row)
+        # Kalshi live data, book depth, price swing, player identity and trades.
+        extras = discovery.market_extras(client, feed["markets"])
+        for row in matches:
+            extra = extras["by_ticker"].get(row["ticker"])
+            if extra:
+                row.update(extra)
+        live_counts = discovery.annotate_live(matches, extras["by_event"])
         matches.sort(key=lambda r: (r.get("close_time") or "", r.get("event_title") or ""))
         data["matches"] = matches
         data["errors"].extend(feed["errors"])
+        data["errors"].extend(extras.get("errors") or [])
+        filters = discovery.tennis_filters(client)
         data["counts"].update(
             match_markets=len(feed["markets"]),
             match_events=len(events),
             series_checked=feed["checked"],
             match_series=len(discovery.match_series(client)),
+            live_markets=live_counts["live_markets"],
+            live_events=live_counts["live_events"],
+            live_score_events=live_counts["score_events"],
+            live_feed="kalshi" if extras["by_event"] else "off",
+            book_markets=sum(1 for r in matches if r.get("ask_depth") is not None),
+            swing_markets=sum(1 for r in matches if r.get("swing_5m") is not None),
+            milestone_events=sum(1 for r in matches if r.get("milestone_id")),
+            tennis_competitions=len(filters.get("competitions") or []),
         )
 
         futures = []

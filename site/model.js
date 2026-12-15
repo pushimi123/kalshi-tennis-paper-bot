@@ -142,6 +142,10 @@ export function evaluate(row, modelProb, equity, rules = {}) {
     let stake = equity * Math.min(Math.max(kelly, 0) * KELLY_FRACTION, stakeCap);
     stake = Math.min(stake, equity);
     let contracts = price > 0 ? Math.floor(stake / price) : 1;
+    // A live paper fill cannot be larger than the visible depth near the best
+    // price, when the order book is known.
+    const depth = live && rules.depths ? Number(rules.depths[side]) : NaN;
+    if (live && Number.isFinite(depth)) contracts = Math.min(contracts, Math.max(0, Math.floor(depth)));
     while (contracts > 0) {
       const cost = round(contracts * price, 4);
       const fee = feeCents(ask, contracts) / 100;

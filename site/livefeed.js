@@ -1,13 +1,10 @@
 // Live match state for in-play betting.
 //
-// Kalshi prices move during a match, but the Kalshi API does not say whether a
-// match has started. Two sources mark a match live:
-//  1. The optional Live Tennis API (LIVETENNIS_API_KEY) gives live status and
-//     the score line. The free plan allows 100 calls a day, so the Worker caches
-//     the answer for LIVE_FEED_TTL seconds.
-//  2. Without a key, the expected end of the market gives a clock window: a
-//     match is in the live window from LIVE_WINDOW_MINUTES before its expected
-//     end until LIVE_GRACE_MINUTES after it.
+// Kalshi gives live tennis status and scores through milestones and live data:
+//   GET /events?with_milestones=true returns one milestone per match.
+//   GET /live_data/batch returns the score, serve, advantage and match status.
+// The clock window (expected end) remains the fallback when live data is not
+// there, and the optional Live Tennis API key is a last fallback.
 import {
   LIVE_GRACE_MINUTES,
   LIVE_MAX_MINUTES_AFTER,
@@ -18,17 +15,25 @@ import { playerKey } from "./pricing.js";
 
 export const LIVE_API_BASE = "https://api.livetennisapi.com/api/public/v1";
 
-// Is the match in its live window? A score feed can keep a long match live up
-// to LIVE_MAX_MINUTES_AFTER past its expected end.
-export function liveWindow(closeTime, nowSeconds, feedLive = false) {
+const LIVE_STATUSES = new Set(["live", "in_progress", "inprogress"]);
+const DONE_STATUSES = new Set(["finished", "closed", "ended", "completed", "final", "cancelled", "canceled"]);
+
+// Is the match in its live window? A live score source can keep a long match
+// live up to LIVE_MAX_MINUTES_AFTER past its expected end. A known start time
+// keeps a match that has not started out of the live window.
+export function liveWindow(closeTime, nowSeconds, feedLive = false, startTime = null) {
   const end = Date.parse(closeTime || "");
-  if (!Number.isFinite(end)) return { live: false, minutes: null, source: null };
+  if (!Number.isFinite(end)) return { live: false, minutes: null, source: null, starts_in: null };
   const minutes = (end - nowSeconds * 1000) / 60000;
-  const clock = minutes <= LIVE_WINDOW_MINUTES && minutes >= -LIVE_GRACE_MINUTES;
+  const start = Date.parse(startTime || "");
+  const startsIn = Number.isFinite(start) ? (start - nowSeconds * 1000) / 60000 : null;
+  const started = startsIn === null || startsIn <= 5;
+  const clock = minutes <= LIVE_WINDOW_MINUTES && minutes >= -LIVE_GRACE_MINUTES && started;
   const score = Boolean(feedLive) && minutes >= -LIVE_MAX_MINUTES_AFTER;
   return {
     live: clock || score,
     minutes: round(minutes, 1),
+    starts_in: startsIn === null ? null : round(startsIn, 1),
     source: score ? "score" : clock ? "window" : null,
   };
 }
@@ -79,6 +84,7 @@ export function compactLiveMatch(row) {
           sets: score.sets ?? null,
           games: score.games ?? null,
           points: score.points ?? null,
+          tiebreak: score.tiebreak ?? null,
           server: score.server ?? null,
         }
       : null,
@@ -120,6 +126,45 @@ export function indexLiveFeed(rows) {
   return map;
 }
 
+// One Kalshi live_data entry -> the compact row shape used by the board.
+// Competitor IDs come from the market custom strike and the milestone.
+export function kalshiLiveRow(entry, namesById = new Map(), milestone = null) {
+  if (!entry) return null;
+  const details = entry.details || {};
+  const msDetails = (milestone && milestone.details) || {};
+  const c1 = details.competitor1_id || msDetails.first_competitor_id || null;
+  const c2 = details.competitor2_id || msDetails.second_competitor_id || null;
+  const parts = String((milestone && milestone.title) || "").split(" vs ");
+  const p1 = (c1 && namesById.get(c1)) || (parts[0] && parts[0].trim()) || null;
+  const p2 = (c2 && namesById.get(c2)) || (parts[1] && parts[1].trim()) || null;
+  if (!p1 || !p2) return null;
+  const rounds1 = Array.isArray(details.competitor1_round_scores) ? details.competitor1_round_scores : [];
+  const rounds2 = Array.isArray(details.competitor2_round_scores) ? details.competitor2_round_scores : [];
+  const games1 = rounds1.map((item) => Number(item.score ?? 0));
+  const games2 = rounds2.map((item) => Number(item.score ?? 0));
+  const last1 = rounds1[rounds1.length - 1] || {};
+  const last2 = rounds2[rounds2.length - 1] || {};
+  const hasTiebreak = last1.tiebreak_score !== undefined || last2.tiebreak_score !== undefined;
+  const tiebreak = hasTiebreak
+    ? [Number(last1.tiebreak_score ?? 0), Number(last2.tiebreak_score ?? 0)]
+    : null;
+  const server = details.server && details.server === c1 ? 1 : details.server && details.server === c2 ? 2 : null;
+  const advantage = details.advantage && details.advantage === c1 ? 1 : details.advantage && details.advantage === c2 ? 2 : null;
+  const score = games1.length || games2.length ? { games: [games1, games2], tiebreak, server } : null;
+  return {
+    id: entry.milestone_id || (milestone && milestone.id) || null,
+    status: details.status || msDetails.status || null,
+    match_status: details.match_status || null,
+    p1,
+    p2,
+    score,
+    advantage,
+    round: msDetails.round || null,
+    tournament: msDetails.tournament_name || null,
+    best_of: msDetails.best_of ?? null,
+  };
+}
+
 function setLine(own, other) {
   if (!Array.isArray(own) || !Array.isArray(other)) return "";
   const length = Math.max(own.length, other.length);
@@ -147,6 +192,11 @@ export function liveScoreText(feed, player) {
     const other = p1IsMe ? score.sets[1] : score.sets[0];
     line = `sets ${own}-${other}`;
   }
+  if (Array.isArray(score.tiebreak) && score.tiebreak.length >= 2) {
+    const own = p1IsMe ? score.tiebreak[0] : score.tiebreak[1];
+    const other = p1IsMe ? score.tiebreak[1] : score.tiebreak[0];
+    line += ` (tb ${own}-${other})`;
+  }
   if (Array.isArray(score.points) && score.points.length >= 2) {
     const own = p1IsMe ? score.points[0] : score.points[1];
     const other = p1IsMe ? score.points[1] : score.points[0];
@@ -156,35 +206,73 @@ export function liveScoreText(feed, player) {
     const serving = p1IsMe ? score.server === 1 : score.server === 2;
     if (serving) line += " · serve";
   }
-  return line.trim().slice(0, 40);
+  if (feed.advantage === 1 || feed.advantage === 2) {
+    const hasAdvantage = p1IsMe ? feed.advantage === 1 : feed.advantage === 2;
+    if (hasAdvantage) line += " · adv";
+  }
+  return line.trim().slice(0, 48);
 }
 
 // Mark every match row live or not, and attach the score line when available.
-export function annotateLive(rows, feedRows, nowSeconds) {
+// Kalshi live data by event ticker is the primary source; the external score
+// feed and the clock window are the fallbacks.
+export function annotateLive(rows, feedRows, nowSeconds, kalshiByEvent = null) {
   const index = indexLiveFeed(feedRows || []);
   const byEvent = new Map();
   for (const row of rows || []) {
     row.live = false;
     row.live_source = null;
     row.live_score = null;
+    row.match_status = null;
     const key = row.event_ticker || `${row.player}|${row.close_time}`;
     if (!byEvent.has(key)) byEvent.set(key, []);
     byEvent.get(key).push(row);
   }
   let liveEvents = 0;
   let scoreEvents = 0;
-  for (const [, group] of byEvent) {
+  let kalshiEvents = 0;
+  for (const [eventKey, group] of byEvent) {
     const names = [...new Set(group.map((row) => row.player).filter(Boolean))];
-    const feed = names.length >= 2 ? index.get(pairKey(names[0], names[1])) || null : null;
-    const feedLive = Boolean(feed && (!feed.status || feed.status === "live"));
-    if (feedLive) scoreEvents += 1;
+    const external = names.length >= 2 ? index.get(pairKey(names[0], names[1])) || null : null;
+    const kalshi = kalshiByEvent ? kalshiByEvent.get(eventKey) || null : null;
+    const externalStatus = String((external && external.status) || "").toLowerCase();
+    const externalLive = Boolean(external && (!external.status || LIVE_STATUSES.has(externalStatus)));
+    const milestoneStatus = String(
+      (group.find((row) => row.milestone_status) || {}).milestone_status || ""
+    ).toLowerCase();
+    const milestoneLive = LIVE_STATUSES.has(milestoneStatus);
+    const milestoneDone = DONE_STATUSES.has(milestoneStatus);
+    const kalshiStatus = String((kalshi && kalshi.status) || "").toLowerCase();
+    const kalshiLive = Boolean(kalshi && LIVE_STATUSES.has(kalshiStatus));
+    const kalshiDone = Boolean(kalshi && DONE_STATUSES.has(kalshiStatus));
+    const feedLive = kalshiLive || milestoneLive || externalLive;
+    const scoreRow = kalshiLive ? kalshi : externalLive ? external : null;
+    if (kalshiLive) kalshiEvents += 1;
+    if (scoreRow) scoreEvents += 1;
     let anyLive = false;
     for (const row of group) {
-      const state = liveWindow(row.close_time, nowSeconds, feedLive);
-      row.live = state.live;
-      row.live_source = state.live ? state.source : null;
-      row.live_score = state.live && state.source === "score" && feed ? liveScoreText(feed, row.player) || null : null;
-      row.minutes_to_end = state.minutes;
+      let live = false;
+      let source = null;
+      if (kalshiDone || (milestoneDone && !kalshiLive && !externalLive)) {
+        live = false;
+      } else if (kalshiLive || milestoneLive) {
+        live = true;
+        source = kalshiLive ? "kalshi" : "milestone";
+      } else {
+        const state = liveWindow(row.close_time, nowSeconds, feedLive, row.start_time || null);
+        live = state.live;
+        source = state.live ? (externalLive ? "score" : state.source) : null;
+        row.minutes_to_end = state.minutes;
+        row.starts_in = state.starts_in;
+      }
+      if (row.minutes_to_end === undefined) {
+        const end = Date.parse(row.close_time || "");
+        row.minutes_to_end = Number.isFinite(end) ? round((end - nowSeconds * 1000) / 60000, 1) : null;
+      }
+      row.live = live;
+      row.live_source = source;
+      row.live_score = live && scoreRow ? liveScoreText(scoreRow, row.player) || null : null;
+      row.match_status = live && kalshi ? kalshi.match_status || null : null;
       if (row.live) anyLive = true;
     }
     if (anyLive) liveEvents += 1;
@@ -194,6 +282,7 @@ export function annotateLive(rows, feedRows, nowSeconds) {
     live_markets: liveRows.length,
     live_events: liveEvents,
     score_events: scoreEvents,
+    kalshi_events: kalshiEvents,
     live_series: new Set(liveRows.map((row) => row.series).filter(Boolean)).size,
   };
 }
@@ -202,10 +291,14 @@ export function annotateLive(rows, feedRows, nowSeconds) {
 // refreshed every minute instead of every three minutes.
 export function seriesHasLiveWindow(markets, nowSeconds) {
   for (const market of markets || []) {
+    const status = String(market._milestone_status || "").toLowerCase();
+    if (LIVE_STATUSES.has(status)) return true;
     const end = Date.parse(market.expected_expiration_time || market.close_time || "");
     if (!Number.isFinite(end)) continue;
     const minutes = (end - nowSeconds * 1000) / 60000;
-    if (minutes <= LIVE_WINDOW_MINUTES && minutes >= -LIVE_GRACE_MINUTES) return true;
+    const start = Date.parse(market._start_time || "");
+    const started = !Number.isFinite(start) || nowSeconds * 1000 >= start - 5 * 60000;
+    if (minutes <= LIVE_WINDOW_MINUTES && minutes >= -LIVE_GRACE_MINUTES && started) return true;
   }
   return false;
 }

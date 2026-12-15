@@ -74,6 +74,10 @@ MAX_STAKE_FRACTION = _float("MAX_STAKE_FRACTION", 0.05)  # of equity, per bet
 MIN_STAKE = _float("MIN_STAKE", 0.50)
 MAX_OPEN_BETS = _int("MAX_OPEN_BETS", 25)
 MIN_VOLUME_CONTRACTS = _float("MIN_VOLUME_CONTRACTS", 1.0)
+# Live window for the dashboard status (same defaults as the site).
+LIVE_WINDOW_MINUTES = _int("LIVE_WINDOW_MINUTES", 210)
+LIVE_GRACE_MINUTES = _int("LIVE_GRACE_MINUTES", 30)
+LIVE_MAX_MINUTES_AFTER = _int("LIVE_MAX_MINUTES_AFTER", 360)
 BETA_DEFAULT = _float("BETA_DEFAULT", 1.0)
 FEE_RATE = 0.07
 

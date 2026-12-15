@@ -10,10 +10,19 @@ import {
   ELO_K,
   ELO_MIN_MATCHES,
   ELO_START,
+  KALSHI_BOOK_TTL,
+  KALSHI_CANDLE_MINUTES,
+  KALSHI_CANDLE_TTL,
+  KALSHI_DEPTH_CENTS,
+  KALSHI_LIVE_TTL,
+  KALSHI_TARGETS_TTL,
+  KALSHI_TRADES_TTL,
   LIVE_FEED_TTL,
+  LIVE_MAX_MINUTES_AFTER,
   LIVE_MAX_OPEN,
   LIVE_PREDICT_SECONDS,
   LIVE_SERIES_TTL,
+  LIVE_WINDOW_MINUTES,
   LOG_KEEP,
   MAX_OPEN_BETS,
   MODEL_VERSION,
@@ -28,7 +37,7 @@ import { botSettings, ensureSchema, logStatement, many, nowIso, round, settingSt
 import { surfaceFor } from "./context.js";
 import { groupEvents } from "./feed.js";
 import { budgetLeft, getJson, MAX_CALLS, resetCalls } from "./kalshi.js";
-import { annotateLive, fetchLiveMatches, seriesHasLiveWindow } from "./livefeed.js";
+import { annotateLive, fetchLiveMatches, kalshiLiveRow, seriesHasLiveWindow } from "./livefeed.js";
 import { calibratedProb, evaluate, fitSkillWeight, skillFor } from "./model.js";
 import { feeCents, playerKey, playerName, quote, skillFromFutures } from "./pricing.js";
 import { CONTEXT_QUERIES, contextFor, contextStoreFromRows, h2hFor, skillAdjustment } from "./signals.js";
@@ -51,6 +60,7 @@ const PROP_WORDS = [
   "any set", "stage",
 ];
 const CORE_SERIES = ["KXATPMATCH", "KXWTAMATCH"];
+const SERIES_TAG = "Tennis";
 
 const near = (a, b, tolerance) => {
   if (a === null || a === undefined) return b === null || b === undefined;
@@ -99,6 +109,65 @@ function tourForSeries(series) {
   return text.includes("women") || text.includes("wta") ? "WTA" : "ATP";
 }
 
+// Tennis filters from GET /search/filters_by_sport: competitions and scopes.
+function tennisFilters(page) {
+  const all = page && page.filters_by_sports;
+  const tennis = all && (all.Tennis || all.tennis);
+  if (!tennis) return null;
+  return {
+    competitions: Object.keys(tennis.competitions || {}),
+    scopes: tennis.scopes || [],
+  };
+}
+
+// GET /events?with_milestones=true returns one milestone per match. Link it to
+// the event both ways (primary events and the main game event ticker).
+function eventMilestoneMap(milestones, events) {
+  const map = new Map();
+  for (const milestone of milestones || []) {
+    const id = milestone.id;
+    if (!id) continue;
+    const main = milestone.details && milestone.details.main_game_event_ticker;
+    if (main) map.set(main, milestone);
+    for (const ticker of milestone.primary_event_tickers || []) if (!map.has(ticker)) map.set(ticker, milestone);
+    for (const ticker of milestone.related_event_tickers || []) if (!map.has(ticker)) map.set(ticker, milestone);
+  }
+  for (let i = 0; i < (milestones || []).length && i < (events || []).length; i += 1) {
+    const event = events[i];
+    if (event && !map.has(event.event_ticker)) map.set(event.event_ticker, milestones[i]);
+  }
+  return map;
+}
+
+// Flatten nested event markets and attach milestone and event metadata.
+function eventMarkets(page) {
+  const events = page.events || [];
+  const milestones = page.milestones || [];
+  const msByEvent = eventMilestoneMap(milestones, events);
+  const markets = [];
+  for (const event of events) {
+    const ms = msByEvent.get(event.event_ticker) || null;
+    const msDetails = (ms && ms.details) || {};
+    const competition = (event.product_metadata && event.product_metadata.competition) || null;
+    for (const market of event.markets || []) {
+      if (market.status !== "active") continue;
+      markets.push({
+        ...market,
+        _competition: competition,
+        _milestone_id: ms ? ms.id : null,
+        _milestone_title: ms ? ms.title || "" : "",
+        _start_time: ms ? ms.start_date : null,
+        _milestone_status: msDetails.status || null,
+        _round: msDetails.round || null,
+        _tournament: msDetails.tournament_name || null,
+        _best_of: msDetails.best_of ?? null,
+        _competitor_id: (market.custom_strike && market.custom_strike.tennis_competitor) || null,
+      });
+    }
+  }
+  return markets;
+}
+
 function healthFrom(bot, settings) {
   const last = bot.last_cycle || settings.last_cycle || null;
   const seconds = last ? (Date.now() - Date.parse(last)) / 1000 : null;
@@ -132,7 +201,7 @@ function priceMatches(data, futures, elo, store, skillWeight) {
     const names = [...new Set(rows.map((row) => row.player).filter(Boolean))];
     if (names.length < 2) continue;
     const rowOf = new Map(rows.filter((row) => row.player).map((row) => [row.player, row]));
-    const tournament = rows.map((row) => row.tournament).find(Boolean) || null;
+    const tournament = rows.map((row) => row.milestone_tournament || row.tournament).find(Boolean) || null;
     const surface = surfaceFor(tournament, store ? store.names : null);
     for (const row of rows) {
       const opponent = names.find((name) => name !== row.player);
@@ -398,7 +467,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   let resolvedPredictions = 0;
   let learned = 0;
   for (const seriesTicker of settlePicks) {
-    if (budgetLeft() < 1) break;
+    if (budgetLeft() <= 1) break;
     let markets;
     try {
       const page = await getJson("/markets", { series_ticker: seriesTicker, status: "settled", limit: 1000 });
@@ -569,6 +638,18 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
         row.cursor = null;
       }
     }
+    // Series that finished the live settled pages move on to the archived
+    // history (GET /historical/markets), which holds matches before the cutoff.
+    if (!settings.historical_backfill) {
+      writes.push(env.DB.prepare("UPDATE seed_series SET ts = 0, cursor = 'h:' WHERE cursor = ''").bind());
+      writes.push(settingStatement(env, "historical_backfill", "1"));
+      for (const row of seedMap.values()) {
+        if (row.cursor === "") {
+          row.cursor = "h:";
+          row.ts = 0;
+        }
+      }
+    }
     const unrated = new Map();
     for (const row of data.matches || []) {
       if (!row.series || /doubles/i.test(row.series)) continue;
@@ -598,25 +679,45 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
       const known = seedMap.get(ticker);
       const since = known && known.since ? known.since : "";
       const markets = [];
-      let nextCursor = known && known.cursor ? known.cursor : null;
-      let end = nextCursor === null && Boolean(known);
+      const knownCursor = known && known.cursor !== null && known.cursor !== undefined ? known.cursor : null;
+      let phase = knownCursor === "" ? "done" : knownCursor && knownCursor.startsWith("h:") ? "historical" : "live";
+      let nextCursor = phase === "historical" ? knownCursor.slice(2) || null : knownCursor;
+      let end = phase === "done";
+      const seenTickers = new Set();
       const pages = Math.min(SEED_PAGES, Math.max(1, budgetLeft()));
-      for (let page = 0; page < pages; page += 1) {
+      for (let page = 0; page < pages && phase !== "done"; page += 1) {
         if (budgetLeft() < 1) break;
-        const answer = await getJson("/markets", {
-          series_ticker: ticker,
-          status: "settled",
-          limit: 1000,
-          cursor: nextCursor,
-        });
-        markets.push(...(answer.markets || []));
+        const answer = phase === "live"
+          ? await getJson("/markets", {
+              series_ticker: ticker,
+              status: "settled",
+              limit: 1000,
+              cursor: nextCursor,
+            })
+          : await getJson("/historical/markets", {
+              series_ticker: ticker,
+              limit: 1000,
+              cursor: nextCursor,
+            });
+        for (const market of answer.markets || []) {
+          const keyTicker = market.ticker || `${market.event_ticker}|${market.yes_sub_title}`;
+          if (seenTickers.has(keyTicker)) continue;
+          seenTickers.add(keyTicker);
+          markets.push(market);
+        }
         nextCursor = answer.cursor || null;
         if (!nextCursor) {
-          end = true;
-          break;
+          if (phase === "live") {
+            phase = "historical";
+            nextCursor = null;
+          } else {
+            phase = "done";
+            end = true;
+            break;
+          }
         }
       }
-      const mark = end ? "" : nextCursor;
+      const mark = end || phase === "done" ? "" : phase === "historical" ? `h:${nextCursor || ""}` : nextCursor;
       seedMap.set(ticker, { ticker, ts: now, since, cursor: mark });
       if (!markets.length) {
         writes.push(
@@ -931,7 +1032,10 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
         // swing. The bet market ticker stays unique, so the other player's
         // market is the new side.
         if (eventHasBet && !row.live) continue;
-        const candidate = evaluate(row, row.model_prob, equity, { live: Boolean(row.live) });
+        const candidate = evaluate(row, row.model_prob, equity, {
+          live: Boolean(row.live),
+          depths: row.live ? { yes: row.ask_depth, no: row.bid_depth } : null,
+        });
         if (candidate && (!best || candidate.edge > best.edge)) best = { ...candidate, row };
       }
       if (!best || betMarkets.has(best.row.ticker)) continue;
@@ -1058,7 +1162,14 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   next.live_markets = data.counts.live_markets || 0;
   next.live_events = data.counts.live_events || 0;
   next.live_score_events = data.counts.live_score_events || 0;
+  next.live_kalshi_events = data.counts.live_kalshi_events || 0;
   next.live_feed = data.counts.live_feed || "off";
+  next.kalshi_live_status = data.counts.kalshi_live_status || "off";
+  next.book_markets = data.counts.book_markets || 0;
+  next.swing_markets = data.counts.swing_markets || 0;
+  next.trade_markets = data.counts.trade_markets || 0;
+  next.milestone_events = data.counts.milestone_events || 0;
+  next.tennis_competitions = data.counts.tennis_competitions || 0;
   next.priced_markets = data.counts.priced_markets || 0;
   next.unrated_markets = data.counts.unrated_markets || 0;
   next.doubles_markets = data.counts.doubles_markets || 0;
@@ -1165,14 +1276,26 @@ export async function buildLive(env, options = {}) {
     }
   }
 
-  // Series list (6 h cache, one call).
+  // Tennis filters and the Tennis series list (6 h cache).
   let series = [];
+  let tennisMeta = tennisFilters(snapshots.get("tennis-filters")?.value || null) || { competitions: [], scopes: [] };
   const listHit = snapshots.get("series-list");
   if (listHit && now - listHit.ts < SERIES_LIST_TTL) {
     series = listHit.value;
+    tennisMeta = tennisFilters(snapshots.get("tennis-filters")?.value || null) || tennisMeta;
   } else {
+    const filtersHit = snapshots.get("tennis-filters");
+    if (!filtersHit || now - filtersHit.ts >= SERIES_LIST_TTL) {
+      try {
+        const page = await getJson("/search/filters_by_sport");
+        tennisMeta = tennisFilters(page) || tennisMeta;
+        saveCache("tennis-filters", tennisMeta);
+      } catch (err) {
+        errors.push(`tennis filters: ${err.message}`);
+      }
+    } else if (filtersHit.value) tennisMeta = filtersHit.value;
     try {
-      const list = (await getJson("/series", { category: "Sports", limit: 1000 })).series || [];
+      const list = (await getJson("/series", { category: "Sports", tags: SERIES_TAG, limit: 1000 })).series || [];
       series = list.filter(isMatchSeries);
       for (const ticker of CORE_SERIES) {
         if (!series.some((item) => item.ticker === ticker)) series.push({ ticker, title: ticker });
@@ -1184,24 +1307,29 @@ export async function buildLive(env, options = {}) {
     }
   }
 
-  // Futures (5 min cache, four calls when due).
+  // Futures (5 min cache, two calls when due). Nested markets come with events.
   let futuresRows = [];
   let futuresAge = null;
   const futuresHit = snapshots.get("futures");
   if (futuresHit && now - futuresHit.ts < FUTURES_TTL) {
     futuresRows = futuresHit.value;
     futuresAge = now - futuresHit.ts;
-  } else if (wantFutures && budgetLeft() >= 4 && (budgetLeft() >= 8 || !futuresHit)) {
+  } else if (wantFutures && budgetLeft() >= 2 && (budgetLeft() >= 6 || !futuresHit)) {
     const rows = [];
     for (const [seriesTicker, tour] of [["KXATP", "ATP"], ["KXWTA", "WTA"]]) {
       try {
-        const eventsPage = await getJson("/events", { series_ticker: seriesTicker, status: "open", limit: 200 });
-        const titles = new Map(
-          (eventsPage.events || []).map((event) => [event.event_ticker, event.title || event.event_ticker])
-        );
-        const page = await getJson("/markets", { series_ticker: seriesTicker, status: "open", limit: 200 });
-        for (const market of page.markets || []) {
-          rows.push({ ...quote(market), tour, event_title: titles.get(market.event_ticker) || market.event_ticker });
+        const page = await getJson("/events", {
+          series_ticker: seriesTicker,
+          status: "open",
+          limit: 200,
+          with_nested_markets: true,
+        });
+        for (const event of page.events || []) {
+          const title = event.title || event.event_ticker;
+          for (const market of event.markets || []) {
+            if (market.status && market.status !== "active") continue;
+            rows.push({ ...quote(market), tour, event_title: title });
+          }
         }
       } catch (err) {
         errors.push(`${seriesTicker}: ${err.message}`);
@@ -1237,17 +1365,37 @@ export async function buildLive(env, options = {}) {
   const refreshPicks = stale.slice(0, refreshLimit + (liveStale ? 1 : 0));
   let refreshed = 0;
   for (const entry of refreshPicks) {
-    // Leave calls for settlement and the seed.
-    if (budgetLeft() <= 3) break;
+    // Leave calls for live extras, settlement and the seed.
+    if (budgetLeft() <= 5) break;
     const ticker = entry.item.ticker;
     try {
-      const page = await getJson("/markets", { series_ticker: ticker, status: "open", limit: 200 });
-      const markets = (page.markets || []).filter((market) => market.status === "active");
+      const page = await getJson("/events", {
+        series_ticker: ticker,
+        status: "open",
+        limit: 200,
+        with_nested_markets: true,
+        with_milestones: true,
+      });
+      const markets = eventMarkets(page);
       saveCache(`series/${ticker}`, markets);
       refreshed += 1;
     } catch (err) {
-      errors.push(`${ticker}: ${err.message}`);
-      if (err.message.includes("Too many subrequests")) break;
+      if (err.message.includes("Too many subrequests")) {
+        errors.push(`${ticker}: ${err.message}`);
+        break;
+      }
+      try {
+        const page = await getJson("/markets", { series_ticker: ticker, status: "open", limit: 200 });
+        const markets = (page.markets || []).filter((market) => market.status === "active").map((market) => ({
+          ...market,
+          _competitor_id: (market.custom_strike && market.custom_strike.tennis_competitor) || null,
+        }));
+        saveCache(`series/${ticker}`, markets);
+        refreshed += 1;
+      } catch (fallbackErr) {
+        errors.push(`${ticker}: ${err.message} / ${fallbackErr.message}`);
+        if (fallbackErr.message.includes("Too many subrequests")) break;
+      }
     }
   }
 
@@ -1275,13 +1423,274 @@ export async function buildLive(env, options = {}) {
     matches: events.flatMap((event) => event.rows),
     futures: futuresRows,
   };
+
+  // --- Kalshi live extras: live data, order books, candles, targets, trades ---
+  // Every call is optional and cached, so the step stays inside its budget.
+  const liveEventTickers = new Set();
+  for (const row of data.matches) {
+    const status = String(row.milestone_status || "").toLowerCase();
+    const end = Date.parse(row.close_time || "");
+    const minutes = Number.isFinite(end) ? (end - now * 1000) / 60000 : null;
+    const inWindow = minutes !== null && minutes <= LIVE_WINDOW_MINUTES && minutes >= -LIVE_MAX_MINUTES_AFTER;
+    const start = Date.parse(row.start_time || "");
+    const started = !Number.isFinite(start) || now * 1000 >= start - 5 * 60000;
+    if (status === "live" || status === "in_progress" || (inWindow && started)) liveEventTickers.add(row.event_ticker);
+  }
+  const milestoneInfo = new Map();
+  const milestoneToEvent = new Map();
+  const namesById = new Map();
+  for (const market of markets) {
+    if (market._milestone_id && !milestoneInfo.has(market._milestone_id)) {
+      milestoneInfo.set(market._milestone_id, {
+        id: market._milestone_id,
+        title: market._milestone_title || "",
+        details: {
+          status: market._milestone_status,
+          round: market._round,
+          tournament_name: market._tournament,
+          best_of: market._best_of,
+        },
+      });
+    }
+    if (market._milestone_id && market.event_ticker) milestoneToEvent.set(market._milestone_id, market.event_ticker);
+    const name = playerName(market);
+    if (market._competitor_id && name) namesById.set(market._competitor_id, name);
+  }
+  for (const row of data.matches) {
+    if (row.competitor_id && row.player) namesById.set(row.competitor_id, row.player);
+    if (row.milestone_id && row.event_ticker) milestoneToEvent.set(row.milestone_id, row.event_ticker);
+  }
+  const liveTickers = [...new Set(data.matches.filter((row) => liveEventTickers.has(row.event_ticker)).map((row) => row.ticker))].slice(0, 100);
+
+  // Kalshi live data: real match status, sets, games, serve and advantage.
+  const milestoneCandidates = [];
+  for (const row of data.matches) {
+    if (!liveEventTickers.has(row.event_ticker) || !row.milestone_id) continue;
+    const status = String(row.milestone_status || "").toLowerCase();
+    const end = Date.parse(row.close_time || "") || now * 1000;
+    milestoneCandidates.push({ id: row.milestone_id, priority: status === "live" ? 0 : 1, gap: Math.abs(end - now * 1000) });
+  }
+  milestoneCandidates.sort((a, b) => a.priority - b.priority || a.gap - b.gap);
+  const milestoneIds = [];
+  for (const item of milestoneCandidates) {
+    if (milestoneIds.includes(item.id)) continue;
+    milestoneIds.push(item.id);
+    if (milestoneIds.length >= 100) break;
+  }
+  const kalshiLiveHit = snapshots.get("kalshi-live");
+  const liveTtl = Number(env.KALSHI_LIVE_TTL ?? KALSHI_LIVE_TTL);
+  let kalshiLiveRows = [];
+  let kalshiLiveStatus = "off";
+  if (kalshiLiveHit && now - kalshiLiveHit.ts < liveTtl && kalshiLiveHit.value && Array.isArray(kalshiLiveHit.value.rows)) {
+    kalshiLiveRows = kalshiLiveHit.value.rows;
+    kalshiLiveStatus = "cached";
+  } else if (milestoneIds.length && budgetLeft() >= 5) {
+    try {
+      const page = await getJson("/live_data/batch", { milestone_ids: milestoneIds });
+      kalshiLiveRows = [];
+      for (const entry of page.live_datas || []) {
+        const row = kalshiLiveRow(entry, namesById, milestoneInfo.get(entry.milestone_id) || null);
+        if (!row) continue;
+        row.event_ticker = milestoneToEvent.get(entry.milestone_id) || null;
+        kalshiLiveRows.push(row);
+      }
+      saveCache("kalshi-live", { rows: kalshiLiveRows });
+      kalshiLiveStatus = "ok";
+    } catch (err) {
+      errors.push(`kalshi live data: ${err.message}`);
+      kalshiLiveRows = kalshiLiveHit && kalshiLiveHit.value && Array.isArray(kalshiLiveHit.value.rows) ? kalshiLiveHit.value.rows : [];
+      kalshiLiveStatus = kalshiLiveRows.length ? "stale" : "error";
+    }
+  } else if (kalshiLiveHit && kalshiLiveHit.value && Array.isArray(kalshiLiveHit.value.rows)) {
+    kalshiLiveRows = kalshiLiveHit.value.rows;
+    kalshiLiveStatus = "stale";
+  }
+  const kalshiByEvent = new Map();
+  for (const row of kalshiLiveRows) {
+    if (row && row.event_ticker) kalshiByEvent.set(row.event_ticker, row);
+  }
+
+  // Order books: visible depth within KALSHI_DEPTH_CENTS of the best price.
+  const bookHit = snapshots.get("kalshi-books");
+  let bookMap = bookHit && bookHit.value ? bookHit.value : {};
+  if (liveTickers.length && (!bookHit || now - bookHit.ts >= KALSHI_BOOK_TTL) && budgetLeft() >= 5) {
+    try {
+      const page = await getJson("/markets/orderbooks", { tickers: liveTickers });
+      const depthOf = (levels) => {
+        if (!Array.isArray(levels) || !levels.length) return 0;
+        const parsed = levels
+          .map(([price, size]) => [Number(price), Number(size)])
+          .filter(([price, size]) => Number.isFinite(price) && Number.isFinite(size));
+        if (!parsed.length) return 0;
+        const best = Math.max(...parsed.map(([price]) => price));
+        let total = 0;
+        for (const [price, size] of parsed) {
+          if (price >= best - KALSHI_DEPTH_CENTS / 100 - 1e-9) total += size;
+        }
+        return round(total, 2);
+      };
+      const nextMap = {};
+      for (const entry of page.orderbooks || []) {
+        const book = entry.orderbook_fp || {};
+        nextMap[entry.ticker] = {
+          bid_depth: depthOf(book.yes_dollars),
+          ask_depth: depthOf(book.no_dollars),
+        };
+      }
+      bookMap = nextMap;
+      saveCache("kalshi-books", bookMap);
+    } catch (err) {
+      errors.push(`kalshi orderbooks: ${err.message}`);
+    }
+  }
+  for (const row of data.matches) {
+    const book = bookMap[row.ticker];
+    if (book) {
+      row.bid_depth = book.bid_depth;
+      row.ask_depth = book.ask_depth;
+    }
+  }
+
+  // Candlesticks: the price swing over the last KALSHI_CANDLE_MINUTES minutes.
+  const candleHit = snapshots.get("kalshi-candles");
+  let candleMap = candleHit && candleHit.value ? candleHit.value : {};
+  if (liveTickers.length && (!candleHit || now - candleHit.ts >= KALSHI_CANDLE_TTL) && budgetLeft() >= 5) {
+    try {
+      const page = await getJson("/markets/candlesticks", {
+        market_tickers: liveTickers.join(","),
+        start_ts: now - KALSHI_CANDLE_MINUTES * 60,
+        end_ts: now,
+        period_interval: 1,
+      });
+      const nextMap = {};
+      for (const entry of page.markets || []) {
+        let first = null;
+        let last = null;
+        let high = null;
+        let low = null;
+        for (const candle of entry.candlesticks || []) {
+          const bid = Number(candle.yes_bid && candle.yes_bid.close_dollars);
+          const ask = Number(candle.yes_ask && candle.yes_ask.close_dollars);
+          let mid = bid > 0 && ask > 0 ? ((bid + ask) / 2) * 100 : null;
+          if (mid === null) {
+            const price = Number(candle.price && (candle.price.close_dollars ?? candle.price.previous_dollars));
+            if (price > 0) mid = price * 100;
+          }
+          if (mid === null) continue;
+          if (first === null) first = mid;
+          last = mid;
+          high = high === null ? mid : Math.max(high, mid);
+          low = low === null ? mid : Math.min(low, mid);
+        }
+        if (first !== null && last !== null) {
+          nextMap[entry.market_ticker] = {
+            swing_5m: round(last - first, 1),
+            swing_high: round(high, 1),
+            swing_low: round(low, 1),
+          };
+        }
+      }
+      candleMap = nextMap;
+      saveCache("kalshi-candles", candleMap);
+    } catch (err) {
+      errors.push(`kalshi candlesticks: ${err.message}`);
+    }
+  }
+  for (const row of data.matches) {
+    const candle = candleMap[row.ticker];
+    if (candle) {
+      row.swing_5m = candle.swing_5m;
+      row.swing_high = candle.swing_high;
+      row.swing_low = candle.swing_low;
+    }
+  }
+
+  // Structured targets: player country and short name from the competitor ID.
+  const targetHit = snapshots.get("kalshi-targets");
+  let targetMap = targetHit && targetHit.value ? targetHit.value : {};
+  const targetIds = [...new Set(data.matches.filter((row) => liveEventTickers.has(row.event_ticker)).map((row) => row.competitor_id).filter(Boolean))].slice(0, 100);
+  if (targetIds.length && (!targetHit || now - targetHit.ts >= KALSHI_TARGETS_TTL) && budgetLeft() >= 4) {
+    try {
+      const page = await getJson("/structured_targets", { ids: targetIds });
+      const nextMap = { ...targetMap };
+      for (const target of page.structured_targets || []) {
+        const details = target.details || {};
+        nextMap[target.id] = {
+          country: details.country_code || details.country || null,
+          abbr: details.abbreviation || null,
+        };
+      }
+      targetMap = nextMap;
+      saveCache("kalshi-targets", targetMap);
+    } catch (err) {
+      errors.push(`kalshi structured targets: ${err.message}`);
+    }
+  }
+  for (const row of data.matches) {
+    const target = targetMap[row.competitor_id];
+    if (target) {
+      row.country = target.country;
+      row.player_abbr = target.abbr;
+    }
+  }
+
+  // Public trades: the recent tape of one live market, rotated every minute.
+  const tradeHit = snapshots.get("kalshi-trades");
+  let tradeMap = tradeHit && tradeHit.value ? tradeHit.value : {};
+  if (liveTickers.length && (!tradeHit || now - tradeHit.ts >= KALSHI_TRADES_TTL) && budgetLeft() >= 4) {
+    const ticker = liveTickers[Math.floor(now / KALSHI_TRADES_TTL) % liveTickers.length];
+    try {
+      const page = await getJson("/markets/trades", { ticker, min_ts: now - 300, limit: 200 });
+      let buy = 0;
+      let total = 0;
+      let lastPrice = null;
+      let lastTime = null;
+      for (const trade of page.trades || []) {
+        const size = Number(trade.count_fp) || 0;
+        total += size;
+        const side = String(trade.taker_outcome_side || trade.taker_side || "").toLowerCase();
+        if (side === "yes") buy += size;
+        const yesPrice = Number(trade.yes_price_dollars);
+        if (!lastTime || String(trade.created_time) > lastTime) {
+          lastTime = trade.created_time || null;
+          lastPrice = Number.isFinite(yesPrice) ? round(yesPrice * 100, 1) : null;
+        }
+      }
+      const trimmed = {};
+      for (const key of liveTickers) if (tradeMap[key]) trimmed[key] = tradeMap[key];
+      trimmed[ticker] = {
+        trades_5m: (page.trades || []).length,
+        trade_volume_5m: round(total, 2),
+        trade_buy_share: total > 0 ? round(buy / total, 2) : null,
+        last_trade_price: lastPrice,
+        last_trade_time: lastTime,
+      };
+      tradeMap = trimmed;
+      saveCache("kalshi-trades", tradeMap);
+    } catch (err) {
+      errors.push(`kalshi trades: ${err.message}`);
+    }
+  }
+  for (const row of data.matches) {
+    const trade = tradeMap[row.ticker];
+    if (trade) Object.assign(row, trade);
+  }
+  if (kalshiByEvent.size) liveFeedStatus = "kalshi";
+
   // Mark live matches before pricing, so the model and the bet rule see them.
-  const liveCounts = annotateLive(data.matches, liveRows, now);
+  const liveCounts = annotateLive(data.matches, liveRows, now, kalshiByEvent);
   data.counts.live_markets = liveCounts.live_markets;
   data.counts.live_events = liveCounts.live_events;
   data.counts.live_score_events = liveCounts.score_events;
+  data.counts.live_kalshi_events = liveCounts.kalshi_events;
   data.counts.live_series = liveCounts.live_series;
   data.counts.live_feed = liveFeedStatus;
+  data.counts.kalshi_live_status = kalshiLiveStatus;
+  data.counts.book_markets = data.matches.filter((row) => row.ask_depth !== undefined).length;
+  data.counts.swing_markets = data.matches.filter((row) => row.swing_5m !== undefined).length;
+  data.counts.trade_markets = data.matches.filter((row) => row.trades_5m !== undefined).length;
+  data.counts.milestone_events = data.matches.filter((row) => row.milestone_id).length;
+  data.counts.tennis_competitions = (tennisMeta.competitions || []).length;
   data.counts.futures_markets = futuresRows.length;
   data.counts.futures_age_seconds = futuresAge;
   data.counts.KXATP = futuresRows.filter((row) => row.tour === "ATP").length;

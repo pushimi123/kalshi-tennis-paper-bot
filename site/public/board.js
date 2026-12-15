@@ -39,6 +39,7 @@ function renderMatches(data) {
   $("matchMeta").textContent =
     `${counts.match_markets || 0} open markets · ${counts.match_events || 0} matches · ${counts.live_events || 0} live · ` +
     `${counts.series_fresh || 0} of ${counts.series_total || 0} series fresh` +
+    (counts.live_feed && counts.live_feed !== "off" ? ` · live data ${counts.live_feed}` : "") +
     (pending ? ` · ${pending} series not read yet` : "");
 
   if (!rows.length) {
@@ -64,18 +65,20 @@ function renderMatches(data) {
       const head = group[0];
       const names = group.map((row) => row.player).filter(Boolean).slice(0, 2).join(" vs ");
       return (
-        `<tr class="group"><td colspan="8">${escapeHtml(names || "match")} · ${escapeHtml(head.tour)}` +
-        `${head.series ? " · " + escapeHtml(head.series) : ""}${group.some((row) => row.live) ? " · LIVE" : ""} · closes ${fmtDate(head.close_time)}</td></tr>` +
+        `<tr class="group"><td colspan="10">${escapeHtml(names || "match")} · ${escapeHtml(head.tour)}` +
+        `${head.series ? " · " + escapeHtml(head.series) : ""}${group.some((row) => row.live) ? " · LIVE" : ""}${head.start_time ? " · start " + fmtDate(head.start_time) : ""} · closes ${fmtDate(head.close_time)}</td></tr>` +
         group
           .map(
             (row) => `<tr>
-            <td>${escapeHtml(row.player)}${row.live ? ` <span class="pill live">live${row.live_score ? ` ${escapeHtml(row.live_score)}` : ""}</span>` : ""}</td>
+            <td>${escapeHtml(row.player)}${row.country ? ` <span class="muted">${escapeHtml(row.country)}</span>` : ""}${row.live ? ` <span class="pill live">live${row.live_score ? ` ${escapeHtml(row.live_score)}` : ""}</span>` : ""}</td>
             <td class="right num">${cents(row.bid)}</td>
             <td class="right num">${cents(row.ask)}</td>
             <td class="right num">${midCents(row.mid)}</td>
             <td class="right num">${cents(row.last)}</td>
             <td class="right num">${count(row.volume)}</td>
             <td class="right num">${count(row.open_interest)}</td>
+            <td class="right num">${row.bid_depth !== undefined ? `${Math.round(row.bid_depth)}/${Math.round(row.ask_depth)}` : "—"}</td>
+            <td class="right num">${row.swing_5m !== undefined ? `${row.swing_5m > 0 ? "+" : ""}${Number(row.swing_5m).toFixed(1)}¢` : "—"}</td>
             <td class="muted">${timeUntil(row.close_time)}</td>
           </tr>`
           )
@@ -84,7 +87,7 @@ function renderMatches(data) {
     })
     .join("");
 
-  table.innerHTML = `<thead><tr><th>Player</th><th class="right">Bid</th><th class="right">Ask</th><th class="right">Mid</th><th class="right">Last</th><th class="right">Volume</th><th class="right">Open interest</th><th>Closes in</th></tr></thead><tbody>${body}</tbody>`;
+  table.innerHTML = `<thead><tr><th>Player</th><th class="right">Bid</th><th class="right">Ask</th><th class="right">Mid</th><th class="right">Last</th><th class="right">Volume</th><th class="right">Open interest</th><th class="right">Depth 5c</th><th class="right">5m swing</th><th>Closes in</th></tr></thead><tbody>${body}</tbody>`;
 }
 
 function renderFutures(data) {

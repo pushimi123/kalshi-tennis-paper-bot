@@ -238,6 +238,13 @@ export async function buildState(env, data) {
       live_markets: pickCount("live_markets"),
       live_events: pickCount("live_events"),
       live_feed: settings.live_feed || "off",
+      live_kalshi_events: pickCount("live_kalshi_events"),
+      kalshi_live_status: settings.kalshi_live_status || "off",
+      book_markets: pickCount("book_markets"),
+      swing_markets: pickCount("swing_markets"),
+      trade_markets: pickCount("trade_markets"),
+      milestone_events: pickCount("milestone_events"),
+      tennis_competitions: pickCount("tennis_competitions"),
       priced_markets: pickCount("priced_markets"),
       unrated_markets: pickCount("unrated_markets"),
       coverage: round(

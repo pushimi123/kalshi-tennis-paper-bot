@@ -148,6 +148,15 @@ def seed_elo_from_history(client, series: list[dict], stale_seconds: int = 24 * 
             markets = client.markets(series_ticker=ticker, limit=1000, max_pages=10)
         except KalshiError:
             continue
+        try:
+            # Continue into the archived history before the historical cutoff.
+            seen = {m.get("ticker") for m in markets}
+            for market in client.historical_markets(series_ticker=ticker, limit=1000, max_pages=3):
+                if market.get("ticker") not in seen:
+                    markets.append(market)
+                    seen.add(market.get("ticker"))
+        except KalshiError:
+            pass
         tour = item.get("tour") or ("WTA" if "wta" in ticker.lower() else "ATP")
         for market in markets:
             result = (market.get("result") or "").lower()

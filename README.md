@@ -141,17 +141,43 @@ moves with the score. The bot bets in that window too.
   has a position (a hedge or a new side after a swing). Pre-match bets still open
   one per match. The Kalshi bet market ticker stays unique, so the new live side is
   the other player's market.
-- **Live score feed (optional).** Kalshi gives prices, not the score. If the site has
-  a `LIVETENNIS_API_KEY` secret (Live Tennis API, free plan: 100 calls a day, 30 a
-  minute, no card), the Worker reads `GET /matches?status=live` once every
-  `LIVE_FEED_TTL` (900 s) seconds, matches the players to the Kalshi event and shows
-  the score line on the dashboard and board. It marks those matches live and can keep
-  a long match live up to 6 h after its expected end. Without the key, the clock
-  window marks live matches and the Worker makes no extra request.
+- **Live scores from Kalshi.** Kalshi milestones and live data give the real match
+  status and score, with no extra key. `GET /events?with_milestones=true` gives one
+  milestone per match (start time, round, tournament, status).
+  `GET /live_data/batch` then gives the live state: sets, games, tiebreak, server,
+  advantage and match status. The Worker marks those matches live and shows the score
+  line on the dashboard and board. A match whose start time is still in the future is
+  not live. Without live data, the clock window marks live matches. The optional
+  `LIVETENNIS_API_KEY` secret (Live Tennis API, free plan: 100 calls a day) stays as
+  a fallback score source; the Worker reads it once every `LIVE_FEED_TTL` (900 s)
+  seconds only when it is set.
 - **Live predictions.** The prediction table has an `is_live` flag and refreshes live
   match rows every 5 minutes (`LIVE_PREDICT_SECONDS`). The dashboard reports the live
   Brier score and the live sample count. Each live bet has `is_live = 1` and shows a
   LIVE badge.
+
+## Kalshi API endpoints for tennis
+
+The bot reads every public Kalshi Trade API v2 endpoint that carries tennis data:
+
+| Endpoint | What it gives | Where it is used |
+| --- | --- | --- |
+| `GET /search/filters_by_sport` | Tennis competitions and scopes | Series discovery |
+| `GET /series?category=Sports&tags=Tennis` | Every tennis series (about 150) | Series discovery (cached 6 h) |
+| `GET /events?with_nested_markets=true&with_milestones=true` | Matches, markets, milestones, start time, round, tournament, competition, competitor ID | Match and futures refresh, settlement, live status |
+| `GET /markets` | Markets, prices, volume, open interest, result | Prices, settlement, elo seed |
+| `GET /markets/{ticker}` and `GET /markets/{ticker}/orderbook` | Single market and order book | Local Python client |
+| `GET /markets/orderbooks` | Visible depth for up to 100 live markets in one call | Board depth column; live bet size cap |
+| `GET /markets/candlesticks` | 1-minute candles for up to 100 live markets | 5-minute price swing on the board |
+| `GET /markets/trades` | Recent public trades | Trade tape on the live market, rotates every minute |
+| `GET /milestones` | Tennis milestones by event or type (`tennis_tournament_singles`) | Attached through events; also available in the Python client |
+| `GET /live_data/batch` | Real match status, sets, games, tiebreak, server, advantage | Live status and score line |
+| `GET /structured_targets` | Player country and short name from the competitor ID | Player label on the board |
+| `GET /historical/markets` | Archived settled matches before the historical cutoff | Elo history seed after the live pages end |
+
+The site Worker runs one request per engine step, so it does not open a WebSocket or
+FIX session. Signed portfolio endpoints (`/portfolio/balance`, `/portfolio/positions`,
+`/portfolio/fills`) stay optional in the local Python bot.
 
 ## Extra data beyond Kalshi
 
@@ -189,11 +215,11 @@ matches to the counts again.
 
 - **No result is guaranteed.** The model can be wrong; the bot is built to record and
   measure that, not to promise wins.
-- **Live status without the score key is a clock window.** Kalshi does not say when a
-  match starts. Without `LIVETENNIS_API_KEY`, the bot marks a match live from its
-  expected end time. A delayed or very long match can be outside that window, and a
-  match that has not started yet can sit inside it. With the key, the score feed gives
-  the real status and score line.
+- **Live status comes from Kalshi live data, with a clock fallback.** Kalshi
+  milestones give the start time, and `GET /live_data/batch` gives the real match
+  status and score. If live data is missing for a match, the bot falls back to the
+  clock window, so a delayed or very long match can be outside that window. The
+  optional `LIVETENNIS_API_KEY` is a last fallback score source.
 - **Kalshi lists no tennis match markets in some weeks.** When that happens the live
   card says zero and the bot places no bets. It polls every 60 s until markets appear.
 - **Surface is unknown for many lower-tier events.** The archive and the known list do

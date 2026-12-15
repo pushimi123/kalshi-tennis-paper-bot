@@ -5,7 +5,7 @@ import { rmSync } from "node:fs";
 import worker from "./worker.js";
 import { quote, skillFromFutures } from "./pricing.js";
 import { calibratedProb, evaluate, fitSkillWeight } from "./model.js";
-import { annotateLive, liveWindow } from "./livefeed.js";
+import { annotateLive, kalshiLiveRow, liveScoreText, liveWindow } from "./livefeed.js";
 import { exitDecision } from "./trading.js";
 import { normalizeTournament, surfaceFor, tournamentFromRules } from "./context.js";
 import { skillAdjustment } from "./signals.js";
@@ -134,6 +134,58 @@ check(
   "the score feed marks the match live and reads the score",
   liveCountsTest.live_events === 1 && liveRowsTest[0].live === true && liveRowsTest[0].live_source === "score" && liveRowsTest[0].live_score.startsWith("6-4 3-2"),
   JSON.stringify({ counts: liveCountsTest, row: liveRowsTest[0] })
+);
+const notStarted = liveWindow(
+  new Date(Date.now() + 120 * 60 * 1000).toISOString(),
+  nowSec,
+  false,
+  new Date(Date.now() + 90 * 60 * 1000).toISOString()
+);
+check("a match before its start time is not live", notStarted.live === false, JSON.stringify(notStarted));
+const kalshiEntry = {
+  milestone_id: "ms1",
+  type: "tennis_tournament_singles",
+  details: {
+    status: "live",
+    match_status: "2nd_set",
+    competitor1_id: "c1",
+    competitor2_id: "c2",
+    competitor1_round_scores: [{ outcome: "loser", score: 3 }, { outcome: "ongoing", score: 6, tiebreak_score: 4 }],
+    competitor2_round_scores: [{ outcome: "winner", score: 6 }, { outcome: "ongoing", score: 6, tiebreak_score: 2 }],
+    server: "c1",
+    advantage: "",
+  },
+};
+const kalshiRow = kalshiLiveRow(
+  kalshiEntry,
+  new Map([["c1", "John Smith"], ["c2", "Alex Jones"]]),
+  { id: "ms1", title: "John Smith vs Alex Jones", details: { round: "Round Of 32", tournament_name: "ATP Challenger Test", best_of: "3", status: "live" } }
+);
+check(
+  "Kalshi live data builds a compact row",
+  Boolean(kalshiRow) && kalshiRow.p1 === "John Smith" && kalshiRow.p2 === "Alex Jones" && kalshiRow.match_status === "2nd_set",
+  JSON.stringify(kalshiRow)
+);
+check(
+  "Kalshi live score reads sets, tiebreak and server",
+  liveScoreText(kalshiRow, "John Smith") === "3-6 6-6 (tb 4-2) · serve",
+  liveScoreText(kalshiRow, "John Smith")
+);
+const kalshiRowsTest = [
+  { event_ticker: "K-TEST", player: "John Smith", close_time: new Date(Date.now() + 30 * 60 * 1000).toISOString(), series: "KXTEST" },
+  { event_ticker: "K-TEST", player: "Alex Jones", close_time: new Date(Date.now() + 30 * 60 * 1000).toISOString(), series: "KXTEST" },
+];
+const kalshiCountsTest = annotateLive(kalshiRowsTest, [], nowSec, new Map([["K-TEST", { ...kalshiRow, event_ticker: "K-TEST" }]]));
+check(
+  "Kalshi live data marks the match live with the score",
+  kalshiCountsTest.live_events === 1 && kalshiRowsTest[0].live === true && kalshiRowsTest[0].live_source === "kalshi" && kalshiRowsTest[0].live_score.startsWith("3-6 6-6"),
+  JSON.stringify({ counts: kalshiCountsTest, row: kalshiRowsTest[0] })
+);
+const bookBet = evaluate({ ...synthetic, close_time: liveNear }, 0.7, 100, { live: true, depths: { yes: 2, no: 100 } });
+check(
+  "a live bet is capped to visible order book depth",
+  Boolean(bookBet) && bookBet.contracts === 2,
+  JSON.stringify(bookBet)
 );
 
 const skills = skillFromFutures([

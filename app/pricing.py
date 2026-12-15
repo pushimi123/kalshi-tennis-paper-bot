@@ -38,6 +38,16 @@ def quote(market: dict) -> dict:
         # and the expected match end in expected_expiration_time. Use the expected
         # end, so the pre-match window and the settlement sweep see the real time.
         "close_time": market.get("expected_expiration_time") or market.get("close_time"),
+        # Kalshi event milestones, competitor ID and top-of-book size.
+        "start_time": market.get("_start_time") or market.get("occurrence_datetime"),
+        "milestone_id": market.get("_milestone_id"),
+        "milestone_status": market.get("_milestone_status"),
+        "round": market.get("_round"),
+        "competition": market.get("_competition"),
+        "milestone_tournament": market.get("_tournament"),
+        "competitor_id": market.get("_competitor_id") or (market.get("custom_strike") or {}).get("tennis_competitor"),
+        "bid_size": round(float(market.get("yes_bid_size_fp") or 0), 2),
+        "ask_size": round(float(market.get("yes_ask_size_fp") or 0), 2),
     }
 
 
