@@ -24,6 +24,30 @@ export const ELO_START = 1500;
 export const ELO_MIN_MATCHES = 5;
 export const ELO_BLEND = 0.65;
 
+// Extra data beyond the Kalshi price. Each signal moves the player strength by
+// a small number of logit units, and every weight is capped.
+export const CONTEXT_SURFACE_MIN_MATCHES = 8; // surface record needed before it counts
+export const CONTEXT_SURFACE_WEIGHT = 0.5;
+export const CONTEXT_SURFACE_CAP = 0.35;
+export const CONTEXT_FATIGUE_FREE = 4; // matches in 14 days with no penalty
+export const CONTEXT_FATIGUE_PER_MATCH = 0.12;
+export const CONTEXT_FATIGUE_CAP = 0.36;
+export const CONTEXT_INJURY_PENALTY = 0.35;
+export const CONTEXT_INJURY_DAYS = 21;
+export const CONTEXT_H2H_MIN = 3;
+export const CONTEXT_H2H_WEIGHT = 0.25;
+export const CONTEXT_H2H_CAP = 0.2;
+export const CONTEXT_FATIGUE_DAYS = 14;
+export const CONTEXT_FORM_LIMIT = 10;
+export const CONTEXT_HISTORY_DAYS = 120; // recent results kept for form and fatigue
+
+// Extra-data refresh. One season file per step, so the Worker call budget holds.
+export const ENRICH_CALLS_PER_STEP = 2;
+export const ENRICH_MIN_BUDGET = 6;
+export const ENRICH_NEWS_TTL = 1800; // seconds between tennis news reads
+export const ENRICH_SEASON_TTL = 24 * 3600;
+export const ENRICH_NEWS_DAYS = 21;
+
 export const BOT_POLL_SECONDS = 60;
 export const CYCLE_SECONDS = 55; // one trading step per minute
 export const PREDICT_SECONDS = 600; // rewrite the prediction table at most every 10 min

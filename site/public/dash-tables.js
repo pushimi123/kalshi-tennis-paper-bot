@@ -18,7 +18,7 @@ export function renderOpenBets(bets) {
   table.innerHTML = `
     <thead><tr>
       <th>Match</th><th>Side</th><th>Player</th><th class="right">Entry</th><th class="right">Model</th>
-      <th class="right">Edge</th><th class="right">Size</th><th class="right">Now</th><th class="right">P&amp;L</th><th>Age</th>
+      <th class="right">Edge</th><th class="right">Size</th><th class="right">Now</th><th class="right">P&amp;L</th><th>Signals</th><th>Age</th>
     </tr></thead>
     <tbody>${bets
       .map(
@@ -32,7 +32,67 @@ export function renderOpenBets(bets) {
         <td class="right num">${b.contracts} · ${fmtMoney(b.cost + b.fee)}</td>
         <td class="right num">${b.mark}¢</td>
         <td class="right num ${trendClass(b.unrealized)}">${fmtSigned(b.unrealized)}</td>
+        <td class="muted">${signalText(b)}</td>
         <td class="muted">${timeAgo(b.created_at)}</td>
+      </tr>`
+      )
+      .join("")}</tbody>`;
+}
+
+const signalText = (row) => {
+  const parts = [];
+  if (row.surface) parts.push(row.surface);
+  if (row.form) parts.push(`form ${row.form}`);
+  if (row.signals) parts.push(row.signals);
+  return parts.length ? escapeHtml(parts.join(" · ")) : "Elo only";
+};
+
+// The extra-data card: what was read, and which matches it moved.
+export function renderContext(rows, enrich, bot) {
+  const table = $("contextMarkets");
+  const empty = $("contextEmpty");
+  const data = enrich || {};
+  const singles = (bot.priced_markets || 0) + (bot.unrated_markets || 0);
+  $("extraMeta").textContent = data.last_update
+    ? `updated ${timeAgo(data.last_update)}`
+    : "no extra data yet";
+  $("extraLine").textContent =
+    `Read from free public sources: ${data.tournaments || 0} tournaments with a known surface, ` +
+    `${data.profiled_players || 0} player profiles, ${data.surface_players || 0} players with a surface record, ` +
+    `${data.h2h_pairs || 0} head-to-head pairs, ${data.news_flags || 0} injury or withdrawal flags, ` +
+    `${data.players_with_results || 0} players with dated results. ` +
+    `Surface is known for ${bot.surface_known || 0} of ${singles} live singles markets, dated results cover ` +
+    `${bot.form_known || 0} priced markets, and extra data moved ${bot.signal_markets || 0} of them. ` +
+    `A market with no extra data is priced by Elo alone.`;
+  const sources = (data.sources || [])
+    .map((source) => `${source.name} — ${source.use} (${source.licence})`)
+    .join(". ");
+  $("extraSources").textContent = sources ? `Sources: ${sources}.` : "";
+  if (!rows.length) {
+    table.innerHTML = "";
+    empty.hidden = false;
+    return;
+  }
+  empty.hidden = true;
+  table.innerHTML = `
+    <thead><tr>
+      <th>Match</th><th>Player</th><th>Surface</th><th>Signals</th><th class="right">Form</th>
+      <th class="right">14-day matches</th><th class="right">Model</th><th class="right">Price</th><th class="right">Shift</th>
+    </tr></thead>
+    <tbody>${rows
+      .map(
+        (r) => `<tr>
+        <td class="title-cell">${escapeHtml(r.event_title)} <span class="pill tour">${escapeHtml(r.tour)}</span></td>
+        <td>${escapeHtml(r.player)}${r.rank ? ` <span class="muted">#${r.rank}</span>` : ""}${
+          r.injury ? ' <span class="pill no">news</span>' : ""
+        }</td>
+        <td>${r.surface ? escapeHtml(r.surface) : '<span class="muted">unknown</span>'}</td>
+        <td class="muted">${escapeHtml(r.signals)}</td>
+        <td class="right num">${r.form ? escapeHtml(r.form) : "—"}</td>
+        <td class="right num">${r.fatigue}</td>
+        <td class="right num">${fmtPct(r.model_prob, 1)}</td>
+        <td class="right num">${r.mid === null ? "—" : `${Math.round(r.mid)}¢`}</td>
+        <td class="right num ${r.adj >= 0 ? "up" : "down"}">${r.adj >= 0 ? "+" : ""}${r.adj.toFixed(2)}</td>
       </tr>`
       )
       .join("")}</tbody>`;

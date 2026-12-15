@@ -68,7 +68,9 @@ def refresh_futures(client) -> int:
         for tour in tours_with_data:
             con.execute("DELETE FROM ratings WHERE tour = ?", (tour,))
         con.executemany(
-            "INSERT OR REPLACE INTO ratings(player_key, player, tour, strength, updated_at) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO ratings(player_key, player, tour, strength, updated_at) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(player_key, tour) DO UPDATE SET player = excluded.player, "
+            "strength = excluded.strength, updated_at = excluded.updated_at",
             rows_to_write,
         )
     db.log(
@@ -100,11 +102,15 @@ def update_elo(winner: str, loser: str, tour: str) -> tuple[float, float]:
         new_winner = winner_rating + config.ELO_K * (1 - expected)
         new_loser = loser_rating - config.ELO_K * (1 - expected)
         con.execute(
-            "INSERT OR REPLACE INTO elo(player_key, player, tour, rating, matches, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO elo(player_key, player, tour, rating, matches, updated_at) VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(player_key, tour) DO UPDATE SET player = excluded.player, rating = excluded.rating, "
+            "matches = excluded.matches, updated_at = excluded.updated_at",
             (key(winner), winner, tour, new_winner, winner_matches + 1, stamp),
         )
         con.execute(
-            "INSERT OR REPLACE INTO elo(player_key, player, tour, rating, matches, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO elo(player_key, player, tour, rating, matches, updated_at) VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(player_key, tour) DO UPDATE SET player = excluded.player, rating = excluded.rating, "
+            "matches = excluded.matches, updated_at = excluded.updated_at",
             (key(loser), loser, tour, new_loser, loser_matches + 1, stamp),
         )
     return new_winner, new_loser
@@ -183,7 +189,9 @@ def seed_elo_from_history(client, series: list[dict], stale_seconds: int = 24 * 
     with db.db() as con:
         con.execute("DELETE FROM elo")
         con.executemany(
-            "INSERT OR REPLACE INTO elo(player_key, player, tour, rating, matches, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO elo(player_key, player, tour, rating, matches, updated_at) VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(player_key, tour) DO UPDATE SET player = excluded.player, rating = excluded.rating, "
+            "matches = excluded.matches, updated_at = excluded.updated_at",
             [(player_key, row[0], tour, row[1], row[2], stamp) for (player_key, tour), row in ratings.items()],
         )
     db.set_setting("elo_seed_ts", str(int(clock.time())))

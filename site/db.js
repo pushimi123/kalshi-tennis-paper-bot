@@ -17,6 +17,13 @@ export const SCHEMA = [
   "CREATE INDEX IF NOT EXISTS idx_bets_status ON bets(status)",
   "CREATE INDEX IF NOT EXISTS idx_log_id ON log(id DESC)",
   "CREATE TABLE IF NOT EXISTS series_cache (key TEXT PRIMARY KEY, ts INTEGER NOT NULL, body TEXT NOT NULL)",
+  // Extra data beyond the Kalshi price.
+  "CREATE TABLE IF NOT EXISTS player_surface (player_key TEXT NOT NULL, tour TEXT NOT NULL, surface TEXT NOT NULL, matches INTEGER NOT NULL DEFAULT 0, wins INTEGER NOT NULL DEFAULT 0, updated_at TEXT, PRIMARY KEY (player_key, tour, surface))",
+  "CREATE TABLE IF NOT EXISTS player_meta (player_key TEXT NOT NULL, tour TEXT NOT NULL, player TEXT, rank INTEGER, hand TEXT, height INTEGER, age REAL, last_match TEXT, updated_at TEXT, PRIMARY KEY (player_key, tour))",
+  "CREATE TABLE IF NOT EXISTS surface_names (name TEXT NOT NULL, tour TEXT NOT NULL, surface TEXT NOT NULL, updated_at TEXT, PRIMARY KEY (name, tour))",
+  "CREATE TABLE IF NOT EXISTS player_recent (player_key TEXT NOT NULL, tour TEXT NOT NULL, day TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY (player_key, tour, day))",
+  "CREATE TABLE IF NOT EXISTS h2h (a_key TEXT NOT NULL, b_key TEXT NOT NULL, tour TEXT NOT NULL, a_wins INTEGER NOT NULL DEFAULT 0, b_wins INTEGER NOT NULL DEFAULT 0, updated_at TEXT, PRIMARY KEY (a_key, b_key, tour))",
+  "CREATE TABLE IF NOT EXISTS player_news (player_key TEXT NOT NULL, tour TEXT NOT NULL, kind TEXT NOT NULL, headline TEXT NOT NULL, link TEXT, ts TEXT NOT NULL, PRIMARY KEY (player_key, tour, headline))",
 ];
 
 let schemaReady = false;

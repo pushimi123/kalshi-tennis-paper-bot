@@ -4,4 +4,7 @@ __pycache__/
 data/
 shots/
 .env
+.env.local
 *.pem
+.neon
+node_modules/
