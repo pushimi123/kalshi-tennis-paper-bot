@@ -33,6 +33,32 @@ Self-check of the whole pipeline (fake market, throwaway database):
 .venv/bin/python scripts/selftest.py
 ```
 
+## Database: Lakebase Postgres (Neon)
+
+The app keeps its state in Lakebase Postgres when `DATABASE_URL` is set. Without
+it, it uses the local SQLite file `data/bot.db`.
+
+- `neon.ts` holds the branch policy. `neon deploy` applies it and writes the
+  branch variables (`DATABASE_URL`, `DATABASE_URL_UNPOOLED`, ...) into
+  `.env.local`. The app reads `.env.local` at start-up; real environment
+  variables win.
+- `app/db.py` uses `psycopg` when `DATABASE_URL` is set and SQLite otherwise.
+  The same SQL runs on both; tables are created at start-up.
+- `scripts/selftest.py` does not set `DATABASE_URL`, so the self-test stays on
+  SQLite and needs no database.
+
+Set it up on a new machine:
+
+```bash
+npx neon@latest deploy              # needs NEON_API_KEY or neon login
+.venv/bin/python -c "from app import db; db.init()"
+npm run build                       # syntax check and import check
+npm start                           # http://localhost:3000
+```
+
+The published site under `site/` still runs its own Worker and D1 database,
+not this Postgres database.
+
 ## How it decides
 
 0. **Market discovery**: the bot reads the Kalshi series list and watches every tennis
@@ -44,6 +70,8 @@ Self-check of the whole pipeline (fake market, throwaway database):
      matches. A player with 1 to 4 matches keeps a **provisional** rating: the same skill
      gap, shrunk toward zero in proportion to the matches seen, so a lucky result cannot
      dominate and more of the field can be priced.
+   - **Extra data** (surface, form, fatigue, head-to-head, injury news) shifts each
+     player by a small capped amount in logit units. See the next section.
 2. **Win probability** = `sigmoid(beta * (skill_a - skill_b))`. `beta` starts at 1.0 and is
    refit by Newton's method once 40 predictions have resolved.
 3. **Edge** = model probability − ask price. The bot buys YES or NO only when the edge is
@@ -55,6 +83,34 @@ Self-check of the whole pipeline (fake market, throwaway database):
    −40% of the money at risk, or a **take profit** at +25% once the model edge has
    gone (under 5c). While the model still sees 5c or more of edge the bot holds.
 
+## Extra data beyond Kalshi
+
+The Kalshi price is the market. The bot also reads free public data and turns it into
+four small, capped adjustments to player strength:
+
+| Signal | Where it comes from | How the model uses it |
+| --- | --- | --- |
+| Court surface | Tournament name in the Kalshi rules text, then a known-tournament list and the imported tournament table | A player's win rate on this surface against his overall win rate, shrunk by sample size, at most ±0.35 logit |
+| Form and fatigue | Dated results in D1, from the Kalshi history seed and every settlement | Last 10 results (shown only) and matches in the last 14 days: each match above 4 costs 0.12 logit, up to 0.36 |
+| Injury or withdrawal | BBC Sport tennis headlines | A named player in an injury or withdrawal story loses 0.35 logit for 21 days |
+| Head-to-head | Match archive plus settled Kalshi events | Three meetings or more move strength toward the better record, at most ±0.2 logit |
+
+A player with no extra data is priced by Elo alone, exactly as before. The dashboard
+shows the real coverage: how many live singles markets have a known surface, and how
+many priced markets an extra signal moved.
+
+Sources, shown on the dashboard too:
+
+- [Tennis match archive](https://github.com/Aneeshers/tennis-sackmann-archive), an
+  archival mirror of Jeff Sackmann's ATP/WTA data, CC BY-NC-SA 4.0. Paper trading is
+  non-commercial use. The mirror's 2026 results stop in May 2026, so the surface record
+  is a long-run record, not a count of this season's matches.
+- [BBC Sport tennis feed](https://feeds.bbci.co.uk/sport/tennis/rss.xml), headlines and
+  links only.
+
+The engine reads one archive file per step (`/api/enrich`), so the Worker's outbound
+call budget holds. Four files cover both tours for this year and last year.
+
 ## Honest limits
 
 - **No result is guaranteed.** The model can be wrong; the bot is built to record and
@@ -64,6 +120,11 @@ Self-check of the whole pipeline (fake market, throwaway database):
   the market closes (`MIN_MINUTES_TO_CLOSE`), which is before most matches end.
 - **Kalshi lists no tennis match markets in some weeks.** When that happens the live
   card says zero and the bot places no bets. It polls every 60 s until markets appear.
+- **Surface is unknown for many lower-tier events.** The archive and the known list do
+  not name every ITF and Challenger venue, so those matches get no surface adjustment.
+  The dashboard shows the count instead of guessing.
+- **No live in-match data.** The bot cannot see a score, a retirement or a mid-match
+  price move, so an injury flag comes from news, not from the match itself.
 - **Some markets stay unpriced.** A player with no settled Kalshi match, or a doubles
   pair, cannot be priced: the model leaves it `—` and never bets on it. The dashboard
   shows how many live singles markets are priced, how many wait for a rating, and how
@@ -81,6 +142,10 @@ the live price board is `site/public/board.html`.
 - Rating coverage: how many live singles match markets are priced, how many still wait
   for a rating, how many doubles are left out, and how many series the Elo seed finished.
 - "Model vs market" table for every tennis market the bot prices.
+- **Extra data** card: tournaments with a known surface, player profiles, surface
+  records, head-to-head pairs, injury flags, and the priced markets an extra signal
+  moved, with the size and direction of each shift. Sources and licences are printed
+  under the table.
 - Calibration bars (predicted vs observed) and Brier score.
 - Pause / resume, activity log, CSV export of bets and predictions.
 - **Live Kalshi data** card: current bid, ask, mid, last price, volume, open interest and
@@ -153,13 +218,16 @@ their state in D1 and run one **step** per request, at most once a minute:
    place paper bets: edge of 7c or more, 10c to 85c, quarter Kelly, at most 5 open
    bets, one per match, only 4 hours or more before close.
 6. Write a bankroll snapshot and the activity log.
+7. Read the extra data when it is due: the tennis news every 30 minutes, one archive
+   file per step. The files refresh once a day.
 
 Same rules, same prices, same $20 paper bankroll as the local bot. What is
 different on the site, and why:
 
 - **One step per request, driven from outside.** Sites has no cron and no daemon.
-  `.github/workflows/tick.yml` calls `GET /api/tick` every 5 minutes, and a page view
-  or the dashboard poll also runs a step. GitHub can delay a scheduled job and turns
+  `.github/workflows/tick.yml` calls `GET /api/tick` every 5 minutes and then
+  `GET /api/enrich` for one extra-data file, and a page view or the dashboard poll also
+  runs a step. GitHub can delay a scheduled job and turns
   the schedule off after 60 days without repo activity; open the Actions tab and
   re-enable it if that happens.
 - **One Worker call can make about 20 Kalshi requests.** Prices are cached in D1 per
