@@ -288,7 +288,6 @@ def build_state() -> dict:
             "kelly_fraction": config.KELLY_FRACTION,
             "max_stake_fraction": config.MAX_STAKE_FRACTION,
             "max_open_bets": config.MAX_OPEN_BETS,
-            "min_minutes_to_close": config.MIN_MINUTES_TO_CLOSE,
         },
         "account": _real_account(),
         "kalshi_env": config.KALSHI_ENV,

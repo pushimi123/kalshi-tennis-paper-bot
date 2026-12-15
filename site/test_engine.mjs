@@ -193,6 +193,27 @@ const stillMoving = exitDecision(
   0.37
 );
 check("a rising price holds even when the edge is small", stillMoving.sell === false && stillMoving.momentum > 0, JSON.stringify(stillMoving));
+const liveProfit = { side: "yes", price: 0.3, contracts: 10, cost: 3, fee: 0, is_live: 1 };
+const liveSell = exitDecision(liveProfit, { bid: 36, ask: 38 }, 0.37);
+check(
+  "a live bet takes profit at +15% once the edge is gone",
+  liveSell.sell === true && liveSell.reason === "take profit" && liveSell.ret >= 0.15 && liveSell.live === true,
+  JSON.stringify(liveSell)
+);
+check(
+  "a pre-match bet at the same profit holds until +25%",
+  exitDecision({ ...liveProfit, is_live: 0 }, { bid: 36, ask: 38 }, 0.37).sell === false
+);
+const liveTrail = exitDecision({ ...liveProfit, last_cents: 36, peak_cents: 36 }, { bid: 33.5, ask: 35.5 }, 0.6);
+check(
+  "a live bet trails from +12% and sells after giving back 7 points",
+  liveTrail.sell === true && liveTrail.reason === "trailing stop" && liveTrail.peakRet >= 0.12,
+  JSON.stringify(liveTrail)
+);
+check(
+  "a pre-match bet holds through the same giveback",
+  exitDecision({ ...liveProfit, is_live: 0, last_cents: 36, peak_cents: 36 }, { bid: 33.5, ask: 35.5 }, 0.6).sell === false
+);
 
 // -------------------------------------------------- extra data unit checks
 const csvText = 'a,b\n1,"x, y"\n2,"he said ""hi"""\n';
@@ -357,9 +378,10 @@ check(
   ""
 );
 check(
-  "at most one bet per match",
-  new Set(state.open_bets.map((bet) => bet.event_ticker)).size === state.open_bets.length,
-  JSON.stringify(state.open_bets.map((bet) => bet.event_ticker))
+  "at most one pre-match bet per match (live bets can add a new side)",
+  new Set(state.open_bets.filter((bet) => !bet.live).map((bet) => bet.event_ticker)).size ===
+    state.open_bets.filter((bet) => !bet.live).length,
+  JSON.stringify(state.open_bets.map((bet) => `${bet.event_ticker}:${bet.live ? "live" : "pre"}`))
 );
 // Extra data can move a price between cycles, so compare against the feed the
 // dashboard was built from, not the first snapshot of the run.

@@ -2,6 +2,9 @@
 // whether a stop loss or a take profit sells the bet before the result.
 import {
   HOLD_EDGE,
+  LIVE_TAKE_PROFIT_RETURN,
+  LIVE_TRAILING_GIVEBACK,
+  LIVE_TRAILING_START,
   STOP_LOSS_RETURN,
   TAKE_PROFIT_MIN,
   TAKE_PROFIT_RETURN,
@@ -39,21 +42,27 @@ export function exitDecision(bet, row, modelProb) {
   const ret = stake ? round(pnl / stake, 4) : 0;
   const peakValue = round((contracts * peakCents) / 100, 4);
   const peakRet = stake ? round((peakValue - stake) / stake, 4) : 0;
+  // A live bet is sold sooner: live prices swing fast on breaks and sets, so
+  // the take profit and the trail sit closer to the entry.
+  const live = Boolean(Number(bet.is_live || 0));
+  const takeProfit = live ? LIVE_TAKE_PROFIT_RETURN : TAKE_PROFIT_RETURN;
+  const trailStart = live ? LIVE_TRAILING_START : TRAILING_START;
+  const trailGiveback = live ? LIVE_TRAILING_GIVEBACK : TRAILING_GIVEBACK;
   const edgeNow =
     modelProb === null || modelProb === undefined
       ? null
       : bet.side === "yes"
         ? round(modelProb - cents / 100, 4)
         : round(1 - modelProb - cents / 100, 4);
-  const base = { cents, value, pnl, ret, edgeNow, momentum, peakCents, peakRet, lastCents: cents };
+  const base = { cents, value, pnl, ret, edgeNow, momentum, peakCents, peakRet, lastCents: cents, live };
   if (ret <= -STOP_LOSS_RETURN) return { ...base, sell: true, reason: "stop loss" };
-  // Hard trailing stop: armed once the position was up TRAILING_START, then
-  // sells when the return falls TRAILING_GIVEBACK from its peak.
-  if (peakRet >= TRAILING_START && ret <= peakRet - TRAILING_GIVEBACK) {
+  // Hard trailing stop: armed once the position was up trailStart, then sells
+  // when the return falls trailGiveback from its peak.
+  if (peakRet >= trailStart && ret <= peakRet - trailGiveback) {
     return { ...base, sell: true, reason: "trailing stop" };
   }
   const edgeGone = edgeNow !== null && edgeNow < HOLD_EDGE;
-  if (ret >= TAKE_PROFIT_RETURN && edgeGone) {
+  if (ret >= takeProfit && edgeGone) {
     return { ...base, sell: true, reason: "take profit" };
   }
   // Momentum take profit: in profit, price is falling (momentum < 0) and the
