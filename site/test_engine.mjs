@@ -6,6 +6,10 @@ import worker from "./worker.js";
 import { quote, skillFromFutures } from "./pricing.js";
 import { evaluate } from "./model.js";
 import { exitDecision } from "./trading.js";
+import { normalizeTournament, surfaceFor, tournamentFromRules } from "./context.js";
+import { resetContextCache, skillAdjustment } from "./signals.js";
+import { applySeason, parseCsv, seasonJobs } from "./archive.js";
+import { newsFlags } from "./external.js";
 
 const DB_FILE = "/tmp/site-engine-test.db";
 try {
@@ -90,12 +94,12 @@ check(
   `${[...skills.skills.values()]}`
 );
 
-// ------------------------------------------------------------- exit checks
+// --------------------------------------------------------------- exit checks
 const position = { side: "yes", price: 0.3, contracts: 10, cost: 3, fee: 0 };
 const sold = exitDecision(position, { bid: 60, ask: 62 }, 0.62);
 check(
   "take profit sells when the edge has gone",
-  sold.sell === true && sold.reason === "take profit" && sold.ret > 0.9,
+  sold.sell === true && sold.reason === "take profit" && sold.ret > 0.95,
   JSON.stringify(sold)
 );
 const kept = exitDecision(position, { bid: 60, ask: 62 }, 0.78);
@@ -108,6 +112,67 @@ check(
 );
 const noSide = exitDecision({ side: "no", price: 0.4, contracts: 5, cost: 2, fee: 0 }, { bid: 55, ask: 60 }, 0.25);
 check("a NO position exits at the NO bid", noSide.cents === 40, String(noSide.cents));
+
+// -------------------------------------------------- extra data unit checks
+const csvText = 'a,b\n1,"x, y"\n2,"he said ""hi"""\n';
+const parsed = parseCsv(csvText);
+check(
+  "the CSV reader keeps quoted commas and quotes",
+  parsed[1][1] === "x, y" && parsed[2][1] === 'he said "hi"',
+  JSON.stringify(parsed)
+);
+check(
+  "the tournament comes out of the Kalshi rules text",
+  tournamentFromRules(
+    "If A wins the A vs B professional men's tennis match in the 2026 ATP Challenger La Paz Round Of 32, then the market resolves to Yes."
+  ) === "2026 ATP Challenger La Paz",
+  String(
+    tournamentFromRules(
+      "If A wins the A vs B professional men's tennis match in the 2026 ATP Challenger La Paz Round Of 32, then the market resolves to Yes."
+    )
+  )
+);
+check("tournament names lose the generic words", normalizeTournament("2026 ATP Challenger La Paz") === "la paz", normalizeTournament("2026 ATP Challenger La Paz"));
+check("a Grand Slam gets its surface from the known list", surfaceFor("2026 Roland Garros", null) === "Clay" && surfaceFor("2026 Wimbledon", null) === "Grass");
+check(
+  "an imported tournament name gives the surface",
+  surfaceFor("2026 La Paz Challenger", new Map([["la paz challenger", "Clay"]])) === "Clay"
+);
+check("an unknown tournament has no surface", surfaceFor("2026 M25 Tauranga", new Map()) === null);
+
+const baseCtx = { surface: "Clay", surface_matches: 20, surface_wins: 16, matches: 40, wins: 24, fatigue: 0, injury: false };
+const surfaceOnly = skillAdjustment(baseCtx, null);
+check("a clay specialist gains strength on clay", surfaceOnly.adjust > 0 && surfaceOnly.signals.includes("surface"), JSON.stringify(surfaceOnly));
+const tired = skillAdjustment({ ...baseCtx, fatigue: 7 }, null);
+check(
+  "seven matches in 14 days costs strength",
+  tired.adjust < surfaceOnly.adjust && tired.signals.includes("fatigue"),
+  JSON.stringify(tired)
+);
+const hurt = skillAdjustment({ ...baseCtx, injury: true }, null);
+check("an injury flag costs strength", hurt.adjust <= surfaceOnly.adjust - 0.3, JSON.stringify(hurt));
+check(
+  "the adjustment stays inside its cap",
+  Math.abs(skillAdjustment({ ...baseCtx, surface_matches: 20, surface_wins: 20, matches: 20, wins: 4 }, null).adjust) <= 0.36
+);
+check("a thin surface record is ignored", skillAdjustment({ ...baseCtx, surface_matches: 4 }, null).signals.includes("surface") === false);
+
+const rss = `<?xml version="1.0"?><rss><channel>
+<item><title>Carlos Alcaraz withdraws from Paris with a wrist injury</title><description>bad news for the Spaniard</description><link>https://example.test/1</link></item>
+<item><title>Jannik Sinner wins a thriller</title><link>https://example.test/2</link></item>
+</channel></rss>`;
+const flags = newsFlags(rss, [{ name: "Carlos Alcaraz", tour: "ATP" }, { name: "Jannik Sinner", tour: "ATP" }]);
+check(
+  "a news headline flags the injured player only",
+  flags.length === 1 && flags[0].player.name === "Carlos Alcaraz",
+  JSON.stringify(flags)
+);
+const shared = newsFlags(rss, [
+  { name: "Carlos Alcaraz", tour: "ATP" },
+  { name: "Mateo Alcaraz", tour: "ATP" },
+]);
+check("a shared surname does not flag the wrong player", shared.every((flag) => flag.player.name === "Carlos Alcaraz"), JSON.stringify(shared));
+check("season jobs cover both tours and two years", seasonJobs(new Date("2026-12-14T00:00:00Z")).length === 4);
 
 // --------------------------------------------------------------- live checks
 // Warm a few real cycles first: the engine seeds Elo from settled results before
@@ -198,9 +263,12 @@ check(
   new Set(state.open_bets.map((bet) => bet.event_ticker)).size === state.open_bets.length,
   JSON.stringify(state.open_bets.map((bet) => bet.event_ticker))
 );
+// Extra data can move a price between cycles, so compare against the feed the
+// dashboard was built from, not the first snapshot of the run.
+const freshLive = await (await get("/api/live")).json();
 const pricedWatch = state.watchlist[0];
 if (pricedWatch) {
-  const row = (live.matches || []).find((match) => match.ticker === pricedWatch.market_ticker);
+  const row = (freshLive.matches || []).find((match) => match.ticker === pricedWatch.market_ticker);
   check(
     "the model price in the dashboard equals the live feed price",
     row && Math.abs(row.model_prob - pricedWatch.model_prob) < 0.02,
@@ -222,6 +290,66 @@ check(
   "/api/tick runs a step for an external pinger",
   tickRes.status === 200 && typeof tick.match_markets === "number" && typeof tick.priced_markets === "number",
   JSON.stringify(tick).slice(0, 160)
+);
+
+// ------------------------------------------ extra data live checks
+const fixture = [
+  "tourney_id,tourney_name,surface,tourney_date,winner_name,winner_rank,winner_hand,winner_ht,winner_age,loser_name,loser_rank,loser_hand,loser_ht,loser_age",
+  "2026-1,La Paz Challenger,Clay,20261101,Test Player One,120,R,185,24.5,Test Player Two,200,L,180,30.1",
+  "2026-2,La Paz Challenger,Clay,20261102,Test Player One,120,R,185,24.5,Test Player Two,200,L,180,30.1",
+  "2026-3,La Paz Challenger,Clay,20261103,Test Player Two,200,L,180,30.1,Test Player One,120,R,185,24.5",
+].join("\n");
+const applied = await applySeason(env, "ATP", 2026, fixture, new Date().toISOString());
+check(
+  "the archive file is read into per-surface records",
+  applied.players === 2 && applied.tournaments === 1,
+  JSON.stringify(applied)
+);
+const surfaced = await env.DB.prepare(
+  "SELECT matches, wins FROM player_surface WHERE player_key = 'test player one' AND surface = 'Clay'"
+).first();
+check("per-surface records are stored", surfaced && Number(surfaced.matches) === 3, JSON.stringify(surfaced));
+const named = await env.DB.prepare("SELECT surface FROM surface_names WHERE name = 'la paz challenger'").first();
+check("the tournament surface is stored", named && named.surface === "Clay", JSON.stringify(named));
+const h2hRow = await env.DB.prepare("SELECT a_wins, b_wins FROM h2h").first();
+check("head-to-head is stored for repeat meetings", Boolean(h2hRow), JSON.stringify(h2hRow));
+
+resetContextCache();
+const enrichRes = await get("/api/enrich");
+const enriched = await enrichRes.json();
+check(
+  "/api/enrich runs an extra-data step",
+  enrichRes.status === 200 && enriched.enrich && typeof enriched.enrich.calls === "number",
+  JSON.stringify(enriched.enrich || {}).slice(0, 160)
+);
+await forceCycle();
+const after = await (await get("/api/state")).json();
+check(
+  "the dashboard reports the extra data and its sources",
+  after.enrich && after.enrich.available === true && (after.enrich.sources || []).length >= 2 && after.enrich.tournaments > 0,
+  JSON.stringify({ tournaments: after.enrich && after.enrich.tournaments, sources: after.enrich && (after.enrich.sources || []).length })
+);
+check(
+  "surface coverage is reported against the live singles feed",
+  typeof after.bot.surface_known === "number" && after.bot.surface_known <= after.bot.priced_markets + after.bot.unrated_markets,
+  `${after.bot.surface_known} of ${after.bot.priced_markets + after.bot.unrated_markets}`
+);
+check(
+  "dated results reach the priced markets",
+  after.bot.form_known > 0,
+  `${after.bot.form_known} of ${after.bot.priced_markets} priced markets`
+);
+check(
+  "an extra signal only reprices markets that already have a price",
+  (live.matches || []).every(
+    (row) => !row.signals || (row.model_prob !== null && row.model_prob !== undefined)
+  ),
+  ""
+);
+console.log(
+  `extra data: ${after.enrich.tournaments} tournaments, ${after.enrich.profiled_players} players, ` +
+    `${after.enrich.surface_players} with surface records, ${after.enrich.news_flags} news flags, ` +
+    `${after.bot.signal_markets} markets moved`
 );
 
 const csv = await get("/api/export/predictions.csv");
