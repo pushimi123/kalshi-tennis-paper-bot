@@ -75,16 +75,31 @@ the secret it falls back to its D1 binding.
      dominate and more of the field can be priced.
    - **Extra data** (surface, form, fatigue, head-to-head, injury news) shifts each
      player by a small capped amount in logit units. See the next section.
-2. **Win probability** = `sigmoid(beta * (skill_a - skill_b))`. `beta` starts at 1.0 and is
-   refit by Newton's method once 40 predictions have resolved.
-3. **Edge** = model probability − ask price. The bot buys YES or NO only when the edge is
-   at least `MIN_EDGE` (7c), the price is between 10c and 85c, and the market has volume.
-4. **Stake** is quarter Kelly, capped at 5% of equity per bet. At most 5 open bets.
-5. **Settlement** uses the market result from Kalshi. Every prediction is stored, so
-   calibration and Brier score can be checked later.
-6. **Exits.** An open bet is sold before the result in two cases: a **stop loss** at
-   −60% of the money at risk, or a **take profit** at +25% once the model edge has
-   gone (under 5c). While the model still sees 5c or more of edge the bot holds.
+2. **Win probability** starts from the market price (the two midpoints of a match are
+   normalized to add up to 100%, so the bid-ask spread is removed) and adds a small
+   skill tilt: `sigmoid(logit(market_prob) + weight * (skill_a - skill_b))`.
+   `weight` is fitted on resolved predictions with Newton's method and shrunk toward
+   zero with a normal prior, so a small or noisy sample cannot create a large made-up
+   edge. The model probability stays within 12c of the market price. Until 60 outcomes
+   have resolved, the weight is 0 (the model equals the market).
+3. **Edge** = model probability − ask price − Kalshi fee (0.07 × p × (1−p) per
+   contract). The bot buys YES or NO only when the **net** edge is at least
+   `MIN_EDGE` (5c), the price is between 10c and 85c, and the market has volume. The
+   calibration is close to the market, so the bot can bet on favorites and underdogs
+   and it only bets when the price differs enough from the calibrated model.
+4. **Stake** is quarter Kelly, capped at 5% of equity per bet. At most 25 open bets.
+5. **Settlement** uses the market result from Kalshi. Every prediction is stored with
+   the market price, so the model Brier score, the market Brier score and the
+   calibration can be compared later.
+6. **Exits.** An open bet is sold before the result in four cases:
+   - **Stop loss** at −60% of the money at risk.
+   - **Hard trailing stop**: once the position has been up +20%, sell when the return
+     falls 10 points from its peak (the peak is tracked on every step).
+   - **Take profit** at +25% once the model edge has gone (under 5c).
+   - **Momentum take profit**: at +5% or more, when the exit price fell since the last
+     step (negative momentum) and the model edge has gone (under 5c).
+   While the model still sees 5c or more of edge the bot holds, unless the hard
+   trailing stop fires.
 
 ## Extra data beyond Kalshi
 
@@ -151,7 +166,9 @@ the live price board is `site/public/board.html`.
   records, head-to-head pairs, injury flags, and the priced markets an extra signal
   moved, with the size and direction of each shift. Sources and licences are printed
   under the table.
-- Calibration bars (predicted vs observed) and Brier score.
+- Calibration bars (model probability vs observed rate, with the market price in the
+  tooltip), model Brier score, market Brier score and the fitted skill weight (raw,
+  t-stat and sample size).
 - Pause / resume, activity log, CSV export of bets and predictions.
 - **Live Kalshi data** card: current bid, ask, mid, last price, volume, open interest and
   model probability for every active tennis match market, plus the tournament markets.
@@ -176,11 +193,11 @@ site/feed.js             series discovery and per-series snapshots in the databa
 site/config.js           rules and constants, the same values as app/config.py
 site/db.js               tables and storage: Neon Postgres over HTTP, D1 fallback
 site/pricing.js          the one price reader plus futures strength
-site/model.js            Elo, provisional skill, win probability and the bet rule
+site/model.js            Elo, provisional skill, market-prior win probability, skill fit and the bet rule
 site/live.js             the one-request engine step: load, price, settle, seed, trade, write
 site/feed.js             group cached markets into match events
 site/model.js            Elo skill, win probability and the bet rule
-site/trading.js          exit rules: stop loss and take profit
+site/trading.js          exit rules: stop loss, hard trailing stop and take profit
 site/state.js            dashboard state, CSV export, health
 site/test_engine.mjs     runs the engine against real Kalshi data on node:sqlite
 site/public/             index.html (dashboard), board.html, dash-*.js, board.js, CSS
@@ -229,9 +246,11 @@ request, at most once a minute:
    settled markets each, taken from the calls the price refresh leaves free. Series
    with unrated open matches go first, and each series keeps its page cursor so the
    next step reads deeper history.
-4. Sell an open bet on a stop loss or on a take profit whose edge has gone.
-5. Price every open match with the same `quote()` and model as the board, then
-   place paper bets: edge of 7c or more, 10c to 85c, quarter Kelly, at most 25 open
+4. Sell an open bet on a stop loss, a hard trailing stop, a take profit whose edge has
+   gone, or a momentum take profit. Track each bet's last and peak exit price.
+5. Fit the skill weight on resolved predictions and price every open match with the
+   same `quote()` and model as the board, then place paper bets: net edge of 5c or
+   more after the Kalshi fee, 10c to 85c, quarter Kelly, at most 25 open
    bets, one per match, only 4 hours or more before close.
 6. Write a bankroll snapshot and the activity log.
 7. Read the extra data when it is due: the tennis news every 30 minutes, one archive
@@ -329,13 +348,17 @@ All are environment variables; defaults in `app/config.py` and `site/config.js`.
 | `PORT` | 3000 | Web port |
 | `KALSHI_ENV` | prod | `prod` or `demo` |
 | `POLL_SECONDS` | 60 | Cycle interval |
-| `MIN_EDGE` | 0.07 | Minimum model edge to bet |
+| `MIN_EDGE` | 0.05 | Minimum net edge (after fee) to bet |
 | `MIN_PRICE` / `MAX_PRICE` | 0.10 / 0.85 | Allowed price range |
 | `KELLY_FRACTION` | 0.25 | Fraction of full Kelly |
 | `MAX_STAKE_FRACTION` | 0.05 | Max equity share per bet |
 | `MAX_OPEN_BETS` | 25 | Concurrent open bets |
 | `MIN_MINUTES_TO_CLOSE` | 240 | Pre-match safety window |
 | `TAKE_PROFIT_RETURN` | 0.25 | Sell a paper bet at +25% once the edge is gone |
+| `TAKE_PROFIT_MIN` | 0.05 | Momentum take profit needs at least +5% |
+| `TRAILING_START` / `TRAILING_GIVEBACK` | 0.20 / 0.10 | Hard trailing stop: arm at +20%, sell 10 points below the peak |
 | `STOP_LOSS_RETURN` | 0.60 | Sell a paper bet at −60% |
 | `HOLD_EDGE` | 0.05 | Edge that keeps a winner in the book |
-| `BETA_DEFAULT` | 1.0 | Starting model scale |
+| `SKILL_PRIOR_VAR` | 1.0 | Prior variance that shrinks the skill weight toward zero |
+| `SKILL_MIN_SAMPLES` | 60 | Resolved outcomes needed before a skill fit is used |
+| `MAX_MODEL_SHIFT` | 0.12 | Maximum distance between model and market price |

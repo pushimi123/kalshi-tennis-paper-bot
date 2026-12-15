@@ -2,7 +2,8 @@
 
 export const STARTING_BANKROLL = 20.0;
 
-export const MIN_EDGE = 0.07;
+// Edge is net of the trading fee: model probability minus price minus fee.
+export const MIN_EDGE = 0.05;
 export const MIN_PRICE = 0.1;
 export const MAX_PRICE = 0.85;
 export const KELLY_FRACTION = 0.25;
@@ -13,10 +14,24 @@ export const MIN_MINUTES_TO_CLOSE = 240;
 export const MIN_VOLUME_CONTRACTS = 1;
 
 // Exit rules: a paper position is sold before the result when it hits a stop,
-// or when it is well in profit and the model no longer sees an edge.
+// when it is well in profit and the model no longer sees an edge, or when the
+// price momentum and the edge have both gone.
 export const TAKE_PROFIT_RETURN = 0.25; // +25% of the money at risk
+export const TAKE_PROFIT_MIN = 0.05; // momentum take profit needs at least +5%
 export const STOP_LOSS_RETURN = 0.6; // -60% of the money at risk
 export const HOLD_EDGE = 0.05; // still 5c of edge: hold, do not sell
+// Hard trailing stop: once the position was up TRAILING_START, sell when it
+// gives back TRAILING_GIVEBACK of return from its peak.
+export const TRAILING_START = 0.2;
+export const TRAILING_GIVEBACK = 0.1;
+
+// The model probability starts from the market price and adds a small skill
+// tilt. The tilt is fitted on resolved predictions and shrunk toward zero, so
+// a small or noisy sample cannot create a large made-up edge.
+export const SKILL_PRIOR_VAR = 1.0; // prior variance of the skill weight
+export const SKILL_MIN_SAMPLES = 60; // resolved outcomes before a fit is used
+export const SKILL_WEIGHT_MAX = 2.0;
+export const MAX_MODEL_SHIFT = 0.12; // model stays within 12c of the market
 
 export const BETA_DEFAULT = 1.0;
 export const ELO_K = 24;

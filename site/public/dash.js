@@ -43,11 +43,16 @@ function render(state) {
   renderChart(state.equity_curve, bank.starting);
   renderCalibration(state.calibration);
   const brier = state.learning.brier;
+  const mktBrier = state.learning.market_brier;
   $("brierText").textContent =
-    brier === null ? "no results yet" : `Brier ${brier.toFixed(3)} · ${state.learning.samples} calls`;
+    brier === null
+      ? "no results yet"
+      : `Model Brier ${brier.toFixed(3)} · Market Brier ${mktBrier === null || mktBrier === undefined ? "n/a" : mktBrier.toFixed(3)} · ${state.learning.samples} calls`;
   $("learningFoot").textContent =
-    `Model scale β ${state.learning.beta.toFixed(2)} · ${state.learning.samples} resolved predictions · ` +
-    `${state.learning.rated_players} rated players. White line = observed win rate, bar = predicted.`;
+    `Skill weight ${Number(state.learning.skill_weight || 0).toFixed(2)} ` +
+    `(raw ${Number(state.learning.skill_raw || 0).toFixed(2)}, t ${Number(state.learning.skill_t || 0).toFixed(2)}, n=${state.learning.fit_n || 0}) · ` +
+    `${state.learning.samples} resolved predictions · ${state.learning.rated_players} rated players. ` +
+    `White line = observed win rate, bar = model, and the market price is in the tooltip.`;
 
   renderOpenBets(state.open_bets);
   renderWatchlist(state.watchlist, state.bot);
@@ -60,7 +65,10 @@ function render(state) {
     `Rules: edge ≥ ${fmtPct(p.min_edge, 1)} · price ${fmtPct(p.min_price)}–${fmtPct(p.max_price)} · ` +
     `quarter Kelly capped at ${fmtPct(p.max_stake_fraction)} of equity · max ${p.max_open_bets} open bets · ` +
     `pre-match only (${Math.round(p.min_minutes_to_close / 60)}h before market close) · ` +
-    `sell at +${fmtPct(p.take_profit_return, 0)} when the edge is gone · stop at −${fmtPct(p.stop_loss_return, 0)}.`;
+    `edge is net of the Kalshi fee · sell at +${fmtPct(p.take_profit_return, 0)} when the edge is gone, ` +
+    `or at +${fmtPct(p.take_profit_min || 0, 0)} when momentum and the edge are gone · ` +
+    `hard trail from +${fmtPct(p.trailing_start || 0, 0)} gives back ${fmtPct(p.trailing_giveback || 0, 0)} · ` +
+    `stop at −${fmtPct(p.stop_loss_return, 0)}.`;
 
   const notice = $("notice");
   notice.textContent = `Simulated ${fmtMoney(bank.starting)} bankroll. The bot reads live Kalshi prices and records paper bets — no real orders are sent.`;

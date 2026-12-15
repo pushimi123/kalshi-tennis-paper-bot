@@ -1,6 +1,13 @@
 // Exit rules for open paper bets: the cents a holder gets for selling now, and
 // whether a stop loss or a take profit sells the bet before the result.
-import { HOLD_EDGE, STOP_LOSS_RETURN, TAKE_PROFIT_RETURN } from "./config.js";
+import {
+  HOLD_EDGE,
+  STOP_LOSS_RETURN,
+  TAKE_PROFIT_MIN,
+  TAKE_PROFIT_RETURN,
+  TRAILING_GIVEBACK,
+  TRAILING_START,
+} from "./config.js";
 import { round } from "./db.js";
 
 // The cents a holder gets for selling now: the YES bid, or the NO bid
@@ -12,25 +19,48 @@ export function exitCents(bet, row) {
   return round(100 - row.ask, 2);
 }
 
-// Hold while the model still sees an edge; sell on a stop, or on a take profit
-// once the edge has gone.
+// Hold while the model still sees an edge. Sell on a stop loss, a hard
+// trailing stop after a good profit, a take profit when the edge has gone, or
+// a momentum take profit when price momentum and the edge have both gone.
+//
+// The bet remembers its previous exit price (last_cents) and its best exit
+// price since entry (peak_cents), so momentum and the trail need no history.
 export function exitDecision(bet, row, modelProb) {
   const cents = exitCents(bet, row);
   const stake = Number(bet.cost) + Number(bet.fee);
-  if (cents === null || cents <= 0) return { sell: false, reason: "no price", cents: null, pnl: 0, ret: 0 };
-  const value = round((Number(bet.contracts) * cents) / 100, 4);
+  const contracts = Number(bet.contracts);
+  if (cents === null || cents <= 0) return { sell: false, reason: "no price", cents: null, pnl: 0, ret: 0, lastCents: bet.last_cents ?? null, peakCents: bet.peak_cents ?? null };
+  const entryCents = Number(bet.price) * 100;
+  const previous = bet.last_cents === null || bet.last_cents === undefined ? cents : Number(bet.last_cents);
+  const peakCents = Math.max(Number(bet.peak_cents) || 0, entryCents, cents);
+  const momentum = round(cents - previous, 2);
+  const value = round((contracts * cents) / 100, 4);
   const pnl = round(value - stake, 4);
   const ret = stake ? round(pnl / stake, 4) : 0;
+  const peakValue = round((contracts * peakCents) / 100, 4);
+  const peakRet = stake ? round((peakValue - stake) / stake, 4) : 0;
   const edgeNow =
     modelProb === null || modelProb === undefined
       ? null
       : bet.side === "yes"
         ? round(modelProb - cents / 100, 4)
         : round(1 - modelProb - cents / 100, 4);
-  if (ret <= -STOP_LOSS_RETURN) return { sell: true, reason: "stop loss", cents, value, pnl, ret, edgeNow };
-  if (ret >= TAKE_PROFIT_RETURN && edgeNow !== null && edgeNow < HOLD_EDGE) {
-    return { sell: true, reason: "take profit", cents, value, pnl, ret, edgeNow };
+  const base = { cents, value, pnl, ret, edgeNow, momentum, peakCents, peakRet, lastCents: cents };
+  if (ret <= -STOP_LOSS_RETURN) return { ...base, sell: true, reason: "stop loss" };
+  // Hard trailing stop: armed once the position was up TRAILING_START, then
+  // sells when the return falls TRAILING_GIVEBACK from its peak.
+  if (peakRet >= TRAILING_START && ret <= peakRet - TRAILING_GIVEBACK) {
+    return { ...base, sell: true, reason: "trailing stop" };
+  }
+  const edgeGone = edgeNow !== null && edgeNow < HOLD_EDGE;
+  if (ret >= TAKE_PROFIT_RETURN && edgeGone) {
+    return { ...base, sell: true, reason: "take profit" };
+  }
+  // Momentum take profit: in profit, price is falling (momentum < 0) and the
+  // model no longer sees an edge.
+  if (ret >= TAKE_PROFIT_MIN && edgeGone && momentum < 0) {
+    return { ...base, sell: true, reason: "take profit (momentum)" };
   }
   const holding = edgeNow !== null && edgeNow >= HOLD_EDGE ? "holding, model still sees value" : "holding";
-  return { sell: false, reason: holding, cents, value, pnl, ret, edgeNow };
+  return { ...base, sell: false, reason: holding };
 }
