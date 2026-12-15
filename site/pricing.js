@@ -1,8 +1,8 @@
 // Prices, player strength and bet selection. This is the port of
 // app/pricing.py, app/ratings.py and app/strategy.py.
 //
-// quote() and attachModel() are the only price path: the live board reads the
-// same rows the engine trades on.
+// quote() is the only price reader: the live board and the engine step read the
+// same rows.
 import {
   BETA_DEFAULT,
   ELO_BLEND,
@@ -18,7 +18,7 @@ import {
   MIN_VOLUME_CONTRACTS,
 } from "./config.js";
 import { tournamentFromRules } from "./context.js";
-import { all, getSetting, round } from "./db.js";
+import { round } from "./db.js";
 
 export function dollars(value) {
   if (value === undefined || value === null || value === "") return null;
@@ -75,7 +75,10 @@ export function quote(market) {
     mid,
     volume: Math.round(volumeOf(market)),
     open_interest: Math.round(Number(market.open_interest_fp) || 0),
-    close_time: market.close_time || null,
+    // Active markets carry the outer deadline in close_time (often a week out)
+    // and the expected match end in expected_expiration_time. Use the expected
+    // end, so the pre-match window and the settlement sweep see the real time.
+    close_time: market.expected_expiration_time || market.close_time || null,
     // The tournament name sits in the rules text: it gives the court surface.
     tournament: tournamentFromRules(market.rules_primary || market.rules || ""),
   };

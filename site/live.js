@@ -8,14 +8,11 @@ import {
   BETA_DEFAULT,
   CONTEXT_HISTORY_DAYS,
   CYCLE_SECONDS,
-  ELO_BLEND,
   ELO_K,
   ELO_MIN_MATCHES,
   ELO_START,
-  HOLD_EDGE,
   LOG_KEEP,
   MAX_OPEN_BETS,
-  MAX_SETTLE_EVENTS,
   PREDICT_SECONDS,
   SEED_PAGES,
   SEED_SERIES_PER_STEP,
@@ -24,12 +21,11 @@ import {
   STARTING_BANKROLL,
 } from "./config.js";
 import { botSettings, ensureSchema, logStatement, many, nowIso, round, settingStatement } from "./db.js";
-import { key as contextKey, surfaceFor } from "./context.js";
-import { SOURCES } from "./external.js";
+import { surfaceFor } from "./context.js";
 import { groupEvents } from "./feed.js";
 import { budgetLeft, getJson, MAX_CALLS, resetCalls } from "./kalshi.js";
 import { evaluate, skillFor } from "./model.js";
-import { feeCents, playerKey, playerName, predict, quote, sigmoid, skillFromFutures } from "./pricing.js";
+import { feeCents, playerKey, playerName, predict, quote, skillFromFutures } from "./pricing.js";
 import { CONTEXT_QUERIES, contextFor, contextStoreFromRows, h2hFor, skillAdjustment } from "./signals.js";
 import { exitDecision } from "./trading.js";
 
@@ -39,6 +35,7 @@ const SERIES_LIST_TTL = 6 * 3600;
 const MODEL_CACHE_MS = 30000;
 const MAX_FEED_REFRESH = 4;
 const SEED_RETRY = 120;
+const SETTLE_SERIES_PER_STEP = 3;
 
 const TENNIS_WORDS = ["tennis", "atp", "wta", "itf", "challenger", "davis cup", "united cup", "laver cup", "six kings"];
 const PROP_WORDS = [
@@ -209,6 +206,26 @@ function eloStatements(env, changes, stamp) {
   return statements;
 }
 
+function settledEventStatements(env, rows) {
+  if (!rows.length) return [];
+  const single =
+    "INSERT INTO settled_events(event_ticker, winner, loser, settled_at) VALUES (?, ?, ?, ?) " +
+    "ON CONFLICT(event_ticker) DO UPDATE SET winner = excluded.winner, loser = excluded.loser, settled_at = excluded.settled_at";
+  if (env.DB.kind !== "postgres") return rows.map((args) => env.DB.prepare(single).bind(...args));
+  const statements = [];
+  for (let start = 0; start < rows.length; start += 500) {
+    const part = rows.slice(start, start + 500);
+    const values = part.map(() => "(?, ?, ?, ?)").join(", ");
+    statements.push(
+      env.DB.prepare(
+        `INSERT INTO settled_events(event_ticker, winner, loser, settled_at) VALUES ${values} ` +
+          "ON CONFLICT(event_ticker) DO UPDATE SET winner = excluded.winner, loser = excluded.loser, settled_at = excluded.settled_at"
+      ).bind(...part.flat())
+    );
+  }
+  return statements;
+}
+
 function recentStatements(env, rows) {
   if (!rows.length) return [];
   if (env.DB.kind !== "postgres") {
@@ -294,89 +311,141 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   let balance = balanceRows.length ? Number(balanceRows[0].balance) : STARTING_BANKROLL;
 
   // --- settle finished matches ---
+  // Kalshi marks a finished market with a result and moves it out of the open
+  // list, while the market close_time of an active market is only the outer
+  // deadline. So read the newest settled markets of a few series each step
+  // (rotating through the series) and settle every stored prediction and open
+  // bet that has a result. A match that ends early or late is caught on the
+  // next sweep.
   const openBets = betRows.filter((bet) => bet.status === "open");
-  const due = [];
+  const prefixOf = (eventTicker) => String(eventTicker || "").split("-")[0];
+  const seriesTitles = new Map((data.series || []).map((item) => [item.ticker, item.title || item.ticker]));
+  const activeEvents = new Set((data.matches || []).map((row) => row.event_ticker).filter(Boolean));
+  const eventDay = (eventTicker) => {
+    const match = String(eventTicker || "").match(/-(\d{2})([A-Z]{3})(\d{2})/);
+    if (!match) return "";
+    const month = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"].indexOf(match[2]);
+    return month < 0 ? "" : `20${match[3]}-${String(month + 1).padStart(2, "0")}-${match[1]}`;
+  };
+  const openBetSeries = new Set(openBets.map((bet) => prefixOf(bet.event_ticker)));
+  const stats = new Map();
   for (const row of predRows) {
-    if ((row.outcome === null || row.outcome === undefined) && row.close_time && row.close_time < stamp && row.event_ticker) {
-      if (!due.includes(row.event_ticker)) due.push(row.event_ticker);
-      if (due.length >= 12) break;
-    }
+    if (row.outcome !== null && row.outcome !== undefined) continue;
+    const ticker = prefixOf(row.event_ticker);
+    if (!ticker) continue;
+    if (!stats.has(ticker)) stats.set(ticker, { ticker, unresolved: 0, missing: 0, oldest: "" });
+    const entry = stats.get(ticker);
+    entry.unresolved += 1;
+    const day = eventDay(row.event_ticker);
+    if (day && (!entry.oldest || day < entry.oldest)) entry.oldest = day;
+    if (row.event_ticker && !activeEvents.has(row.event_ticker)) entry.missing += 1;
   }
-  const events = [...new Set([...openBets.map((bet) => bet.event_ticker), ...due])]
-    .filter(Boolean)
-    .slice(0, Math.min(MAX_SETTLE_EVENTS, 2));
+  const knownSeries = new Set((data.series || []).map((item) => item.ticker));
+  // Series with open bets first, then series with events missing from the live
+  // feed (likely finished), oldest event first, then the rest.
+  const settleOrder = [...knownSeries, ...[...stats.keys()].filter((ticker) => !knownSeries.has(ticker))].sort((a, b) => {
+    const betDiff = Number(openBetSeries.has(b)) - Number(openBetSeries.has(a));
+    if (betDiff) return betDiff;
+    const sa = stats.get(a) || { missing: 0, oldest: "", unresolved: 0 };
+    const sb = stats.get(b) || { missing: 0, oldest: "", unresolved: 0 };
+    const missingDiff = Number(sb.missing > 0) - Number(sa.missing > 0);
+    if (missingDiff) return missingDiff;
+    if (sa.oldest && sb.oldest && sa.oldest !== sb.oldest) return sa.oldest < sb.oldest ? -1 : 1;
+    if (sb.unresolved !== sa.unresolved) return sb.unresolved - sa.unresolved;
+    return a.localeCompare(b);
+  });
+  const settleStart = settleOrder.length ? (Number(next.settle_cursor) || 0) % settleOrder.length : 0;
+  const settlePicks = [];
+  for (let i = 0; i < Math.min(SETTLE_SERIES_PER_STEP, settleOrder.length); i += 1) {
+    settlePicks.push(settleOrder[(settleStart + i) % settleOrder.length]);
+  }
+  next.settle_cursor = settleOrder.length ? (settleStart + settlePicks.length) % settleOrder.length : 0;
+
   let settled = 0;
-  for (const eventTicker of events) {
+  let resolvedPredictions = 0;
+  let learned = 0;
+  for (const seriesTicker of settlePicks) {
     if (budgetLeft() < 1) break;
     let markets;
     try {
-      const page = await getJson("/markets", { event_ticker: eventTicker, limit: 200 });
+      const page = await getJson("/markets", { series_ticker: seriesTicker, status: "settled", limit: 1000 });
       markets = page.markets || [];
     } catch (err) {
-      errors.push(`settle ${eventTicker}: ${err.message}`);
+      errors.push(`settle ${seriesTicker}: ${err.message}`);
       continue;
     }
-    const results = new Map(markets.map((market) => [market.ticker, (market.result || "").toLowerCase()]));
-    for (const bet of betRows) {
-      if (bet.status !== "open" || bet.event_ticker !== eventTicker) continue;
-      const result = results.get(bet.market_ticker);
-      if (result !== "yes" && result !== "no") continue;
-      const payout = result === bet.side ? Number(bet.contracts) : 0;
-      const pnl = round(payout - bet.cost - bet.fee, 4);
-      balance = round(balance + payout, 4);
-      bet.status = "settled";
-      bet.payout = payout;
-      bet.pnl = pnl;
-      bet.settled_at = stamp;
-      writes.push(
-        env.DB.prepare("UPDATE bets SET status = 'settled', payout = ?, pnl = ?, settled_at = ? WHERE id = ?").bind(
-          payout,
-          pnl,
-          stamp,
-          bet.id
-        )
-      );
-      writes.push(
-        env.DB.prepare("INSERT INTO ledger(ts, kind, amount, balance, note) VALUES (?, 'settle', ?, ?, ?)").bind(
-          stamp,
-          payout,
-          balance,
-          `Bet #${bet.id} ${result.toUpperCase()} ${payout ? "won" : "lost"} ${bet.player}`
-        )
-      );
-      addLog(
-        "settle",
-        `SETTLED ${bet.event_title} | ${bet.side.toUpperCase()} ${bet.player} -> ${result.toUpperCase()} | P&L ${
-          pnl >= 0 ? "+" : ""
-        }${pnl.toFixed(2)} | balance $${balance.toFixed(2)}`
-      );
-      settled += 1;
-    }
+    const tour = /wta|women/i.test(`${seriesTicker} ${seriesTitles.get(seriesTicker) || ""}`) ? "WTA" : "ATP";
+    const byEvent = new Map();
     for (const market of markets) {
-      const result = results.get(market.ticker);
+      const result = (market.result || "").toLowerCase();
       if (result !== "yes" && result !== "no") continue;
       const pred = predByTicker.get(market.ticker);
       if (pred && (pred.outcome === null || pred.outcome === undefined)) {
         pred.outcome = result === "yes" ? 1 : 0;
+        resolvedPredictions += 1;
         writes.push(
           env.DB.prepare(
             "UPDATE predictions SET outcome = ?, resolved_at = ? WHERE market_ticker = ? AND outcome IS NULL"
           ).bind(pred.outcome, stamp, market.ticker)
         );
       }
+      for (const bet of openBets) {
+        if (bet.status !== "open" || bet.market_ticker !== market.ticker) continue;
+        const payout = result === bet.side ? Number(bet.contracts) : 0;
+        const pnl = round(payout - bet.cost - bet.fee, 4);
+        balance = round(balance + payout, 4);
+        bet.status = "settled";
+        bet.payout = payout;
+        bet.pnl = pnl;
+        bet.settled_at = stamp;
+        writes.push(
+          env.DB.prepare("UPDATE bets SET status = 'settled', payout = ?, pnl = ?, settled_at = ? WHERE id = ?").bind(
+            payout,
+            pnl,
+            stamp,
+            bet.id
+          )
+        );
+        writes.push(
+          env.DB.prepare("INSERT INTO ledger(ts, kind, amount, balance, note) VALUES (?, 'settle', ?, ?, ?)").bind(
+            stamp,
+            payout,
+            balance,
+            `Bet #${bet.id} ${result.toUpperCase()} ${payout ? "won" : "lost"} ${bet.player}`
+          )
+        );
+        addLog(
+          "settle",
+          `SETTLED ${bet.event_title} | ${bet.side.toUpperCase()} ${bet.player} -> ${result.toUpperCase()} | P&L ${
+            pnl >= 0 ? "+" : ""
+          }${pnl.toFixed(2)} | balance $${balance.toFixed(2)}`
+        );
+        settled += 1;
+      }
+      const eventTicker = market.event_ticker || market.ticker;
+      if (!byEvent.has(eventTicker)) byEvent.set(eventTicker, []);
+      byEvent.get(eventTicker).push(market);
     }
-    // Elo update for one finished event.
-    const winners = markets
-      .filter((market) => (market.result || "").toLowerCase() === "yes")
-      .map(playerName)
-      .filter(Boolean);
-    const losers = markets
-      .filter((market) => (market.result || "").toLowerCase() === "no")
-      .map(playerName)
-      .filter(Boolean);
-    if (winners.length === 1 && losers.length === 1 && !settledSet.has(eventTicker)) {
+    // Learn one result per finished event (singles only: doubles pairs are not players).
+    for (const [eventTicker, eventMarkets] of byEvent) {
+      if (settledSet.has(eventTicker)) continue;
+      if (/doubles/i.test(`${seriesTicker} ${seriesTitles.get(seriesTicker) || ""} ${eventTicker}`)) continue;
+      const winners = eventMarkets
+        .filter((market) => (market.result || "").toLowerCase() === "yes")
+        .map(playerName)
+        .filter(Boolean);
+      const losers = eventMarkets
+        .filter((market) => (market.result || "").toLowerCase() === "no")
+        .map(playerName)
+        .filter(Boolean);
+      if (winners.length !== 1 || losers.length !== 1) continue;
+      // Elo is learned from recent results only (history comes from the seed),
+      // and only a few events per step, so one sweep stays small.
+      const closedAt = Date.parse(String(eventMarkets[0].close_time || "")) / 1000;
+      if (!Number.isFinite(closedAt) || now - closedAt > 2 * 86400) continue;
+      if (learned >= 12) break;
+      learned += 1;
       settledSet.add(eventTicker);
-      const tour = eventTicker.startsWith("KXWTA") ? "WTA" : "ATP";
       const wk = playerKey(winners[0]);
       const lk = playerKey(losers[0]);
       const winnerRow = elo.get(`${wk}|${tour}`) || { rating: ELO_START, matches: 0 };
@@ -390,11 +459,12 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
             "ON CONFLICT(event_ticker) DO UPDATE SET winner = excluded.winner, loser = excluded.loser, settled_at = excluded.settled_at"
         ).bind(eventTicker, winners[0], losers[0], stamp)
       );
-      const day = stamp.slice(0, 10);
+      const day = String(eventMarkets[0].close_time || stamp).slice(0, 10);
       recentRows.push([wk, tour, day, "W"], [lk, tour, day, "L"]);
       addLog("info", `Elo updated: ${winners[0]} beat ${losers[0]} (${tour})`);
     }
   }
+  next.settled_total = (Number(next.settled_total) || 0) + settled;
 
   // --- grow the Elo history seed ---
   let seededPlayers = 0;
@@ -500,6 +570,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
           if (entry.name) names.set(playerKey(entry.name), entry.name);
         }
       }
+      const learnedRows = [];
       for (const event of fresh) {
         const [a, b] = event.rows;
         if (!a.name || !b.name) continue;
@@ -518,7 +589,10 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
         elo.set(`${lk}|${tour}`, loserRow);
         eloChanges.set(`${wk}|${tour}`, { player_key: wk, player: names.get(wk) || winner.name, tour, rating: winnerRow.rating, matches: winnerRow.matches });
         eloChanges.set(`${lk}|${tour}`, { player_key: lk, player: names.get(lk) || loser.name, tour, rating: loserRow.rating, matches: loserRow.matches });
+        learnedRows.push([event.key, winner.name, loser.name, stamp]);
+        settledSet.add(event.key);
       }
+      writes.push(...settledEventStatements(env, learnedRows));
       recentRows.push(...recent);
       writes.push(
         env.DB.prepare(
@@ -1010,5 +1084,5 @@ export async function buildLive(env, options = {}) {
     }
   }
   const health = healthFrom(finalBot, settings);
-  return { data, health, bot: finalBot, settings, sources: SOURCES, contextKey };
+  return { data, health, bot: finalBot, settings };
 }

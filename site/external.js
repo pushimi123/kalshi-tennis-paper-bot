@@ -8,7 +8,7 @@
 //  - BBC Sport tennis feed: headlines that flag an injury or a withdrawal.
 import { ENRICH_CALLS_PER_STEP, ENRICH_MIN_BUDGET, ENRICH_NEWS_DAYS, ENRICH_NEWS_TTL } from "./config.js";
 import { key } from "./context.js";
-import { all, logStatement, many, nowIso, setSetting, settingStatement } from "./db.js";
+import { all, logStatement, nowIso, setSetting, settingStatement } from "./db.js";
 import { applySeason, ARCHIVE, fetchText, seasonJobs } from "./archive.js";
 
 const NEWS_URL = "https://feeds.bbci.co.uk/sport/tennis/rss.xml";
@@ -189,47 +189,4 @@ export async function enrichStep(env, data, kalshi) {
     ]);
   }
   return summary;
-}
-
-let countCache = { ts: 0, value: null };
-
-// Counts for the dashboard. Cached for a minute.
-export async function enrichSummary(env) {
-  if (!env || !env.DB) return { available: false, sources: SOURCES };
-  if (countCache.value && Date.now() - countCache.ts < 60000) return countCache.value;
-  // One round trip on Postgres: six counts and the two settings rows.
-  const [names, profiled, rated, pairs, news, recent, settingRows] = await many(env, [
-    ["SELECT COUNT(*) AS n FROM surface_names", []],
-    ["SELECT COUNT(*) AS n FROM player_meta", []],
-    [
-      "SELECT COUNT(*) AS n FROM (SELECT player_key FROM player_surface GROUP BY player_key, tour HAVING SUM(matches) >= 8) AS surface_players",
-      [],
-    ],
-    ["SELECT COUNT(*) AS n FROM h2h", []],
-    ["SELECT COUNT(*) AS n FROM player_news", []],
-    ["SELECT COUNT(DISTINCT player_key) AS n FROM player_recent", []],
-    ["SELECT key, value FROM settings WHERE key IN ('enrich_summary', 'enrich_last')", []],
-  ]);
-  const settings = {};
-  for (const row of settingRows) settings[row.key] = row.value;
-  let summary = null;
-  try {
-    summary = settings.enrich_summary ? JSON.parse(settings.enrich_summary) : null;
-  } catch {
-    summary = null;
-  }
-  const value = {
-    available: true,
-    tournaments: names.length ? Number(names[0].n) : 0,
-    profiled_players: profiled.length ? Number(profiled[0].n) : 0,
-    surface_players: rated.length ? Number(rated[0].n) : 0,
-    h2h_pairs: pairs.length ? Number(pairs[0].n) : 0,
-    news_flags: news.length ? Number(news[0].n) : 0,
-    players_with_results: recent.length ? Number(recent[0].n) : 0,
-    last_update: settings.enrich_last || null,
-    summary,
-    sources: SOURCES,
-  };
-  countCache = { ts: Date.now(), value };
-  return value;
 }

@@ -7,7 +7,7 @@ import { quote, skillFromFutures } from "./pricing.js";
 import { evaluate } from "./model.js";
 import { exitDecision } from "./trading.js";
 import { normalizeTournament, surfaceFor, tournamentFromRules } from "./context.js";
-import { resetContextCache, skillAdjustment } from "./signals.js";
+import { skillAdjustment } from "./signals.js";
 import { applySeason, parseCsv, seasonJobs } from "./archive.js";
 import { newsFlags } from "./external.js";
 
@@ -318,7 +318,6 @@ check("the tournament surface is stored", named && named.surface === "Clay", JSO
 const h2hRow = await env.DB.prepare("SELECT a_wins, b_wins FROM h2h").first();
 check("head-to-head is stored for repeat meetings", Boolean(h2hRow), JSON.stringify(h2hRow));
 
-resetContextCache();
 const enrichRes = await get("/api/enrich");
 const enriched = await enrichRes.json();
 check(

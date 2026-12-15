@@ -15,7 +15,7 @@ import {
   CONTEXT_SURFACE_MIN_MATCHES,
   CONTEXT_SURFACE_WEIGHT,
 } from "./config.js";
-import { many, round } from "./db.js";
+import { round } from "./db.js";
 import { key } from "./context.js";
 
 const clamp = (value, limit) => Math.max(-limit, Math.min(limit, value));
@@ -134,14 +134,8 @@ export function h2hFor(store, name, opponent, tour) {
   return null;
 }
 
-let cache = { ts: 0, store: null };
-
-export function resetContextCache() {
-  cache = { ts: 0, store: null };
-}
-
-// The six reads behind the context store. Exported so attachModel can run them
-// in the same round trip as the rating and settings reads on Postgres.
+// The six reads behind the context store. The engine step runs them in the
+// same round trip as the rating and settings reads.
 export const CONTEXT_QUERIES = [
   ["SELECT player_key, tour, surface, matches, wins FROM player_surface", []],
   ["SELECT player_key, tour, rank, hand, height, age FROM player_meta", []],
@@ -151,7 +145,7 @@ export const CONTEXT_QUERIES = [
   ["SELECT name, surface FROM surface_names", []],
 ];
 
-export function emptyContextStore() {
+function emptyContextStore() {
   return {
     surface: new Map(),
     meta: new Map(),
@@ -187,20 +181,3 @@ export function contextStoreFromRows([surface = [], meta = [], recent = [], news
   return store;
 }
 
-export function cachedContext(ttl = 30000) {
-  return cache.store && Date.now() - cache.ts < ttl ? cache.store : null;
-}
-
-export function rememberContext(store, ts = Date.now()) {
-  cache = { ts, store };
-}
-
-// Every extra-data row, read at most every 30 seconds.
-export async function loadContext(env, ttl = 30000) {
-  if (!env || !env.DB) return emptyContextStore();
-  const hit = cachedContext(ttl);
-  if (hit) return hit;
-  const store = contextStoreFromRows(await many(env, CONTEXT_QUERIES));
-  rememberContext(store);
-  return store;
-}

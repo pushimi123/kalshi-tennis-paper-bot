@@ -34,7 +34,10 @@ def quote(market: dict) -> dict:
         "mid": mid,
         "volume": round(volume(market), 2),
         "open_interest": open_interest,
-        "close_time": market.get("close_time"),
+        # Active markets carry the outer deadline in close_time (often a week out)
+        # and the expected match end in expected_expiration_time. Use the expected
+        # end, so the pre-match window and the settlement sweep see the real time.
+        "close_time": market.get("expected_expiration_time") or market.get("close_time"),
     }
 
 

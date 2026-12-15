@@ -51,13 +51,10 @@ export const BOT_POLL_SECONDS = 60;
 export const CYCLE_SECONDS = 55; // one trading step per minute
 export const PREDICT_SECONDS = 3600; // check the prediction table every 60 min (only changed rows are written)
 export const SNAPSHOT_SECONDS = 600;
-export const MAX_SETTLE_EVENTS = 3;
 export const LOG_KEEP = 200;
 // History seed: a few series per step, each with a few pages of settled markets,
 // so full pricing coverage arrives in minutes instead of hours.
 export const SEED_PAGES = 3; // pages of 1000 settled markets per series
 export const SEED_SERIES_PER_STEP = 2;
-export const SEED_MIN_BUDGET = 3; // calls that must be left before the seed starts
 export const SEED_TTL = 7 * 24 * 3600; // reseed a series once a week
-export const MAX_REFRESH_PER_CALL = 6; // series price refreshes per step
 export const TICK_SECONDS = 300; // external pinger period

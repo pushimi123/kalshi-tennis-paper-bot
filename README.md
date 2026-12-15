@@ -178,10 +178,9 @@ site/db.js               tables and storage: Neon Postgres over HTTP, D1 fallbac
 site/pricing.js          the one price reader plus futures strength
 site/model.js            Elo, provisional skill, win probability and the bet rule
 site/live.js             the one-request engine step: load, price, settle, seed, trade, write
-site/settle.js           settling paper bets from the Kalshi result (helpers)
-site/seeding.js          Elo seed helpers
-site/trading.js          prediction, bet and exit rules (helpers)
-site/engine.js           the step helper module for the earlier multi-query path
+site/feed.js             group cached markets into match events
+site/model.js            Elo skill, win probability and the bet rule
+site/trading.js          exit rules: stop loss and take profit
 site/state.js            dashboard state, CSV export, health
 site/test_engine.mjs     runs the engine against real Kalshi data on node:sqlite
 site/public/             index.html (dashboard), board.html, dash-*.js, board.js, CSS
@@ -220,7 +219,12 @@ their state in Neon Postgres (or D1 without the secret) and run one **step** per
 request, at most once a minute:
 
 1. Read futures markets (KXATP, KXWTA) and turn the prices into player strength.
-2. Settle open paper bets from the Kalshi result.
+2. Settle open paper bets and stored predictions. An active market carries the outer
+   deadline in `close_time` (often a week out) and the expected match end in
+   `expected_expiration_time`; the price reader uses the expected end for the 4-hour
+   bet window. Settlement does not wait for that time: each step reads the newest
+   settled markets of three series (rotating through the list, series with open bets
+   first) and settles every result it finds, including matches that ended early.
 3. Seed Elo from settled tennis results: two series per step, three pages of 1,000
    settled markets each, taken from the calls the price refresh leaves free. Series
    with unrated open matches go first, and each series keeps its page cursor so the
