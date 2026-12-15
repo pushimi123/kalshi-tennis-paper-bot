@@ -9,3 +9,5 @@ shots/
 .neon
 node_modules/
 site/site-id.txt
+.agents/
+skills-lock.json
