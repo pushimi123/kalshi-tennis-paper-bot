@@ -23,7 +23,7 @@ export function renderOpenBets(bets) {
     <tbody>${bets
       .map(
         (b) => `<tr>
-        <td class="title-cell">${escapeHtml(b.event_title)} <span class="pill tour">${escapeHtml(b.tour)}</span></td>
+        <td class="title-cell">${escapeHtml(b.event_title)} <span class="pill tour">${escapeHtml(b.tour)}</span>${b.live ? ' <span class="pill live">LIVE</span>' : ""}</td>
         <td><span class="pill ${b.side}">${b.side.toUpperCase()}</span></td>
         <td>${escapeHtml(b.player)}</td>
         <td class="right num">${(b.price * 100).toFixed(0)}¢</td>
@@ -154,7 +154,7 @@ export function renderHistory(rows) {
     <tbody>${rows
       .map(
         (r) => `<tr>
-        <td class="muted">${fmtDate(r.settled_at)}${r.kind === "sold" ? ' <span class="pill tour">sold</span>' : ""}</td>
+        <td class="muted">${fmtDate(r.settled_at)}${r.kind === "sold" ? ' <span class="pill tour">sold</span>' : ""}${r.live ? ' <span class="pill live">live</span>' : ""}</td>
         <td class="title-cell">${escapeHtml(r.event_title)}</td>
         <td><span class="pill ${r.side}">${r.side.toUpperCase()}</span></td>
         <td>${escapeHtml(r.player)}</td>

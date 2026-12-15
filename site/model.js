@@ -5,6 +5,10 @@ import {
   ELO_MIN_MATCHES,
   ELO_START,
   KELLY_FRACTION,
+  LIVE_MAX_MINUTES_AFTER,
+  LIVE_MAX_STAKE_FRACTION,
+  LIVE_MIN_EDGE,
+  LIVE_MIN_VOLUME_CONTRACTS,
   MAX_MODEL_SHIFT,
   MAX_PRICE,
   MAX_STAKE_FRACTION,
@@ -104,11 +108,20 @@ export function minutesToClose(row) {
   return (close - Date.now()) / 60000;
 }
 
-export function evaluate(row, modelProb, equity) {
+export function evaluate(row, modelProb, equity, rules = {}) {
+  const live = Boolean(rules.live);
   if (row.status !== "active") return null;
   const minutes = minutesToClose(row);
-  if (minutes === null || minutes < MIN_MINUTES_TO_CLOSE) return null;
-  if ((row.volume || 0) < MIN_VOLUME_CONTRACTS) return null;
+  if (live) {
+    // The live window already opened the market. A score feed can keep a long
+    // match live for a while past its expected end.
+    if (minutes === null || minutes < -LIVE_MAX_MINUTES_AFTER) return null;
+  } else if (minutes === null || minutes < MIN_MINUTES_TO_CLOSE) {
+    return null;
+  }
+  if ((row.volume || 0) < (live ? LIVE_MIN_VOLUME_CONTRACTS : MIN_VOLUME_CONTRACTS)) return null;
+  const minEdge = live ? LIVE_MIN_EDGE : MIN_EDGE;
+  const stakeCap = live ? LIVE_MAX_STAKE_FRACTION : MAX_STAKE_FRACTION;
 
   const options = [];
   if (row.ask) options.push(["yes", modelProb, row.ask]);
@@ -121,16 +134,17 @@ export function evaluate(row, modelProb, equity) {
     // Only the edge left after that fee counts.
     const feeRate = 0.07 * price * (1 - price);
     const edge = prob - price - feeRate;
-    if (edge < MIN_EDGE) continue;
+    if (edge < minEdge) continue;
     if (best && edge <= best.edge) continue;
     const kelly = Math.max(edge, 0) / (1 - price);
-    let stake = equity * Math.min(Math.max(kelly, 0) * KELLY_FRACTION, MAX_STAKE_FRACTION);
+    let stake = equity * Math.min(Math.max(kelly, 0) * KELLY_FRACTION, stakeCap);
     stake = Math.min(stake, equity);
     let contracts = price > 0 ? Math.floor(stake / price) : 1;
     while (contracts > 0) {
       const cost = round(contracts * price, 4);
       const fee = feeCents(ask, contracts) / 100;
-      if (cost + fee <= equity && cost >= MIN_STAKE) break;
+      // A live bet is already small (4% cap), so one contract is enough.
+      if (cost + fee <= equity && (live || cost >= MIN_STAKE)) break;
       contracts -= 1;
     }
     if (contracts <= 0) continue;
@@ -144,6 +158,7 @@ export function evaluate(row, modelProb, equity) {
       model_prob: prob,
       edge: round(edge, 4),
       kelly: round(kelly, 4),
+      live,
     };
   }
   return best;

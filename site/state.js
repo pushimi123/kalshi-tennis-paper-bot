@@ -4,6 +4,11 @@ import {
   BOT_POLL_SECONDS,
   HOLD_EDGE,
   KELLY_FRACTION,
+  LIVE_GRACE_MINUTES,
+  LIVE_MAX_OPEN,
+  LIVE_MAX_STAKE_FRACTION,
+  LIVE_MIN_EDGE,
+  LIVE_WINDOW_MINUTES,
   MAX_OPEN_BETS,
   MAX_PRICE,
   MAX_STAKE_FRACTION,
@@ -35,6 +40,7 @@ export async function buildState(env, data) {
     trackedRows,
     logRows,
     brierRows,
+    liveBrierRows,
     nameCount,
     metaCount,
     surfaceCount,
@@ -58,6 +64,10 @@ export async function buildState(env, data) {
     ["SELECT ts, level, message FROM log ORDER BY id DESC LIMIT 80", []],
     [
       "SELECT AVG((model_prob - outcome) * (model_prob - outcome)) AS brier, AVG((COALESCE(market_prob, market_price / 100.0) - outcome) * (COALESCE(market_prob, market_price / 100.0) - outcome)) AS market_brier, COUNT(*) AS n FROM predictions WHERE outcome IS NOT NULL AND model_prob IS NOT NULL AND market_price IS NOT NULL",
+      [],
+    ],
+    [
+      "SELECT AVG((model_prob - outcome) * (model_prob - outcome)) AS brier, AVG((COALESCE(market_prob, market_price / 100.0) - outcome) * (COALESCE(market_prob, market_price / 100.0) - outcome)) AS market_brier, COUNT(*) AS n FROM predictions WHERE outcome IS NOT NULL AND model_prob IS NOT NULL AND market_price IS NOT NULL AND is_live = 1",
       [],
     ],
     ["SELECT COUNT(*) AS n FROM surface_names", []],
@@ -110,6 +120,7 @@ export async function buildState(env, data) {
       signals: context ? context.signals || "" : "",
       form: context ? context.form : null,
       fatigue: context ? context.fatigue : null,
+      live: Boolean(bet.is_live),
     };
   });
 
@@ -176,6 +187,7 @@ export async function buildState(env, data) {
     }));
 
   const brierRow = brierRows.length ? brierRows[0] : null;
+  const liveBrierRow = liveBrierRows.length ? liveBrierRows[0] : null;
 
   const curve = curveRows.slice().reverse();
 
@@ -221,6 +233,9 @@ export async function buildState(env, data) {
       cycles: Number(settings.cycles || 0),
       open_markets: Number(feedCounts.match_markets ?? settings.open_markets ?? 0),
       open_events: Number(feedCounts.match_events ?? settings.open_events ?? 0),
+      live_markets: pickCount("live_markets"),
+      live_events: pickCount("live_events"),
+      live_feed: settings.live_feed || "off",
       priced_markets: pickCount("priced_markets"),
       unrated_markets: pickCount("unrated_markets"),
       coverage: round(
@@ -249,6 +264,7 @@ export async function buildState(env, data) {
       unrealized: round(openValue - exposure, 4),
       exposure,
       open_bets: openRows.length,
+      live_open_bets: openRows.filter((bet) => bet.live).length,
       total_bets: totalBets,
       settled_bets: settledCount,
       sold_bets: soldCount,
@@ -273,6 +289,7 @@ export async function buildState(env, data) {
       payout: bet.payout,
       pnl: bet.pnl,
       kind: bet.status,
+      live: Boolean(bet.is_live),
     })),
     watchlist,
     calibration,
@@ -291,6 +308,15 @@ export async function buildState(env, data) {
       skill_raw: Number(settings.skill_raw || 0),
       skill_t: Number(settings.skill_t || 0),
       fit_n: Number(settings.skill_fit_n || 0),
+      live_samples: liveBrierRow ? Number(liveBrierRow.n) : 0,
+      live_brier:
+        liveBrierRow && liveBrierRow.brier !== null && liveBrierRow.brier !== undefined
+          ? round(Number(liveBrierRow.brier), 4)
+          : null,
+      live_market_brier:
+        liveBrierRow && liveBrierRow.market_brier !== null && liveBrierRow.market_brier !== undefined
+          ? round(Number(liveBrierRow.market_brier), 4)
+          : null,
     },
     equity_curve: curve.length
       ? curve.map((row) => ({ ts: row.ts, equity: Number(row.equity) }))
@@ -304,6 +330,11 @@ export async function buildState(env, data) {
       max_stake_fraction: MAX_STAKE_FRACTION,
       max_open_bets: MAX_OPEN_BETS,
       min_minutes_to_close: MIN_MINUTES_TO_CLOSE,
+      live_min_edge: LIVE_MIN_EDGE,
+      live_max_stake_fraction: LIVE_MAX_STAKE_FRACTION,
+      live_max_open: LIVE_MAX_OPEN,
+      live_window_minutes: LIVE_WINDOW_MINUTES,
+      live_grace_minutes: LIVE_GRACE_MINUTES,
       take_profit_return: TAKE_PROFIT_RETURN,
       take_profit_min: TAKE_PROFIT_MIN,
       stop_loss_return: STOP_LOSS_RETURN,

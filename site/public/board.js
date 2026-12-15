@@ -37,7 +37,7 @@ function renderMatches(data) {
   const empty = $("matchEmpty");
   const pending = counts.series_pending || 0;
   $("matchMeta").textContent =
-    `${counts.match_markets || 0} open markets · ${counts.match_events || 0} matches · ` +
+    `${counts.match_markets || 0} open markets · ${counts.match_events || 0} matches · ${counts.live_events || 0} live · ` +
     `${counts.series_fresh || 0} of ${counts.series_total || 0} series fresh` +
     (pending ? ` · ${pending} series not read yet` : "");
 
@@ -65,11 +65,11 @@ function renderMatches(data) {
       const names = group.map((row) => row.player).filter(Boolean).slice(0, 2).join(" vs ");
       return (
         `<tr class="group"><td colspan="8">${escapeHtml(names || "match")} · ${escapeHtml(head.tour)}` +
-        `${head.series ? " · " + escapeHtml(head.series) : ""} · closes ${fmtDate(head.close_time)}</td></tr>` +
+        `${head.series ? " · " + escapeHtml(head.series) : ""}${group.some((row) => row.live) ? " · LIVE" : ""} · closes ${fmtDate(head.close_time)}</td></tr>` +
         group
           .map(
             (row) => `<tr>
-            <td>${escapeHtml(row.player)}</td>
+            <td>${escapeHtml(row.player)}${row.live ? ` <span class="pill live">live${row.live_score ? ` ${escapeHtml(row.live_score)}` : ""}</span>` : ""}</td>
             <td class="right num">${cents(row.bid)}</td>
             <td class="right num">${cents(row.ask)}</td>
             <td class="right num">${midCents(row.mid)}</td>
