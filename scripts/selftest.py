@@ -10,6 +10,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="tennis-selftest-")
+# The self-test always uses its own SQLite file, never the shared Postgres.
+os.environ["DATABASE_URL"] = ""
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app import db, engine, ratings  # noqa: E402

@@ -81,6 +81,12 @@ export const LIVE_MIN_VOLUME_CONTRACTS = 5;
 export const LIVE_SERIES_TTL = 45; // seconds between refreshes for a live series
 export const LIVE_PREDICT_SECONDS = 300; // store a live prediction every 5 min
 export const LIVE_FEED_TTL = 900; // score feed cache; free plan allows 100 calls/day
+// Live prices swing fast on a break of serve or a set. A live position takes
+// profit sooner and trails closer than a pre-match bet. A live bet can also
+// open on a match that already has a position, to hedge or to trade a swing.
+export const LIVE_TAKE_PROFIT_RETURN = 0.15; // +15% of the money at risk
+export const LIVE_TRAILING_START = 0.12; // trail arms at +12%
+export const LIVE_TRAILING_GIVEBACK = 0.07; // sell after giving back 7 points
 
 export const BOT_POLL_SECONDS = 60;
 export const CYCLE_SECONDS = 55; // one trading step per minute

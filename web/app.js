@@ -382,7 +382,7 @@ function render(state) {
   $("paramsLine").textContent =
     `Rules: edge ≥ ${fmtPct(p.min_edge, 1)} · price ${fmtPct(p.min_price)}–${fmtPct(p.max_price)} · ` +
     `quarter Kelly capped at ${fmtPct(p.max_stake_fraction)} of equity · max ${p.max_open_bets} open bets · ` +
-    `pre-match only (${Math.round(p.min_minutes_to_close / 60)}h before market close).`;
+    `pre-match bets open until the match starts.`;
 
   const notice = $("notice");
   notice.textContent =

@@ -25,7 +25,9 @@ def evaluate_market(row: dict, model_prob: float, equity: float) -> dict | None:
     if row.get("status") != "active":
         return None
     minutes = minutes_to_close(row)
-    if minutes is None or minutes < config.MIN_MINUTES_TO_CLOSE:
+    # Pre-match bets open at any time before the match. A market past its
+    # expected end is out of the pre-match window.
+    if minutes is None or minutes < 0:
         return None
     if (row.get("volume") or 0) < config.MIN_VOLUME_CONTRACTS:
         return None

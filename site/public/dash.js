@@ -74,9 +74,12 @@ function render(state) {
     `max ${p.max_open_bets} open bets (${p.live_max_open || 12} live) · ` +
     `pre-match bets open until the match starts · ` +
     `live window ${Math.round(((p.live_window_minutes || 210) / 60) * 10) / 10}h before the expected end to +${p.live_grace_minutes || 30}min · ` +
-    `edge is net of the Kalshi fee · sell at +${fmtPct(p.take_profit_return, 0)} when the edge is gone, ` +
+    `live bets can also open on a match with a position · ` +
+    `edge is net of the Kalshi fee · sell at +${fmtPct(p.take_profit_return, 0)} when the edge is gone ` +
+    `(+${fmtPct(p.live_take_profit_return || 0, 0)} live), ` +
     `or at +${fmtPct(p.take_profit_min || 0, 0)} when momentum and the edge are gone · ` +
-    `hard trail from +${fmtPct(p.trailing_start || 0, 0)} gives back ${fmtPct(p.trailing_giveback || 0, 0)} · ` +
+    `hard trail from +${fmtPct(p.trailing_start || 0, 0)} gives back ${fmtPct(p.trailing_giveback || 0, 0)} ` +
+    `(live +${fmtPct(p.live_trailing_start || 0, 0)} / ${fmtPct(p.live_trailing_giveback || 0, 0)}) · ` +
     `stop at −${fmtPct(p.stop_loss_return, 0)}.`;
 
   const notice = $("notice");

@@ -121,7 +121,7 @@ moves with the score. The bot bets in that window too.
   its expected end until `LIVE_GRACE_MINUTES` (30 min) after it. Kalshi's expected
   expiration is close to the real end of a match (on recent settled tennis markets
   the median was 17 min before settlement), so this covers most of the in-play
-  phase. Pre-match bets still need at least 4 h before the expected end.
+  phase. Pre-match bets open at any time before the match starts.
 - **Live rules.** Live bets need a larger net edge (`LIVE_MIN_EDGE`, 6c), a smaller
   stake cap (`LIVE_MAX_STAKE_FRACTION`, 4% of equity) and at least
   `LIVE_MIN_VOLUME_CONTRACTS` (5) contracts of volume. At most `LIVE_MAX_OPEN`
@@ -130,8 +130,17 @@ moves with the score. The bot bets in that window too.
   behind, the price drops and the model can show a live edge.
 - **Fresh live prices.** A series with a match in the live window is cached for
   `LIVE_SERIES_TTL` (45 s) instead of 180 s and is refreshed first, so live prices
-  stay close to the exchange. Live bets keep the same exit rules (stop loss,
-  trailing stop, take profit, momentum take profit).
+  stay close to the exchange. Live bets keep the stop loss and the momentum take
+  profit, and use closer exit levels: take profit at +15% when the edge is gone
+  (`LIVE_TAKE_PROFIT_RETURN`) and a hard trail from +12% that gives back 7 points
+  (`LIVE_TRAILING_START`, `LIVE_TRAILING_GIVEBACK`).
+- **Live swings.** In-play tennis prices swing hard on a break of serve or a set.
+  A trader can take profit on the move, or buy the other side at the better price;
+  published work on exchange tennis markets reports a fast price reaction to set
+  events and large moves on breaks. So a live bet can open on a match that already
+  has a position (a hedge or a new side after a swing). Pre-match bets still open
+  one per match. The Kalshi bet market ticker stays unique, so the new live side is
+  the other player's market.
 - **Live score feed (optional).** Kalshi gives prices, not the score. If the site has
   a `LIVETENNIS_API_KEY` secret (Live Tennis API, free plan: 100 calls a day, 30 a
   minute, no card), the Worker reads `GET /matches?status=live` once every

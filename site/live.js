@@ -922,10 +922,15 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     let equity = round(cash + openValue, 4);
     for (const [eventTicker, rows] of groups) {
       if (openCount >= MAX_OPEN_BETS) break;
-      if (usedEvents.has(eventTicker)) continue;
+      const eventHasBet = usedEvents.has(eventTicker);
       let best = null;
       for (const row of rows) {
         if (row.model_prob === null || row.model_prob === undefined) continue;
+        // Pre-match: one bet per match. Live: a new live bet can open on a
+        // match that already has a position, to hedge or to trade a price
+        // swing. The bet market ticker stays unique, so the other player's
+        // market is the new side.
+        if (eventHasBet && !row.live) continue;
         const candidate = evaluate(row, row.model_prob, equity, { live: Boolean(row.live) });
         if (candidate && (!best || candidate.edge > best.edge)) best = { ...candidate, row };
       }
