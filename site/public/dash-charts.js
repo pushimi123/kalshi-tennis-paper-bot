@@ -54,9 +54,10 @@ export function renderCalibration(rows) {
     .map((row) => {
       const predicted = Math.max(0, Math.min(1, row.predicted));
       const actual = Math.max(0, Math.min(1, row.actual));
+      const market = row.market_predicted === null || row.market_predicted === undefined ? null : Math.max(0, Math.min(1, row.market_predicted));
       return `<div class="cal-row">
         <span class="num">${escapeHtml(row.label)}</span>
-        <div class="bar-track" title="predicted ${fmtPct(predicted)} · actual ${fmtPct(actual)} · n=${row.n}">
+        <div class="bar-track" title="model ${fmtPct(predicted)} · market ${market === null ? "n/a" : fmtPct(market)} · actual ${fmtPct(actual)} · n=${row.n}">
           <div class="bar-fill" style="width:${(predicted * 100).toFixed(1)}%"></div>
           <div class="bar-actual" style="left:${(actual * 100).toFixed(1)}%"></div>
         </div>

@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { rmSync } from "node:fs";
 import worker from "./worker.js";
 import { quote, skillFromFutures } from "./pricing.js";
-import { evaluate } from "./model.js";
+import { calibratedProb, evaluate, fitSkillWeight } from "./model.js";
 import { exitDecision } from "./trading.js";
 import { normalizeTournament, surfaceFor, tournamentFromRules } from "./context.js";
 import { skillAdjustment } from "./signals.js";
@@ -77,9 +77,26 @@ const synthetic = {
   mid: 46,
 };
 const bet = evaluate(synthetic, 0.7, 20);
-check("evaluate makes a YES bet when the model beats the ask", Boolean(bet) && bet.side === "yes" && bet.edge > 0.07, JSON.stringify(bet));
+check(
+  "evaluate makes a YES bet when the net edge beats the ask",
+  Boolean(bet) && bet.side === "yes" && bet.edge > 0.05 && bet.edge < 0.7 - 0.45,
+  JSON.stringify(bet)
+);
 check("evaluate sizes the bet under the 5% cap", Boolean(bet) && bet.cost + bet.fee <= 20 * 0.05 + 0.02, bet ? `${bet.cost + bet.fee}` : "none");
 check("evaluate rejects a low edge", evaluate({ ...synthetic, ask: 69 }, 0.7, 20) === null);
+const nearMarket = calibratedProb(0.5, 0.25, 0);
+check("a zero skill weight keeps the model at the market price", Math.abs(nearMarket - 0.25) < 1e-6, String(nearMarket));
+const shifted = calibratedProb(3, 0.25, 1);
+check("the model stays within 12c of the market price", Math.abs(shifted - 0.25) <= 0.12 + 1e-6, String(shifted));
+const syntheticFit = [];
+for (let i = 0; i < 80; i += 1) {
+  const x = i % 2 ? 0.8 : -0.8;
+  const price = 50;
+  const p = 1 / (1 + Math.exp(-(0 + 0.6 * x)));
+  syntheticFit.push({ side_skill_diff: x, market_price: price, outcome: i % 10 < Math.round(p * 10) ? 1 : 0 });
+}
+const fitted = fitSkillWeight(syntheticFit);
+check("fitSkillWeight shrinks the skill weight toward zero", fitted.n === 80 && fitted.weight > 0 && fitted.weight < fitted.raw, JSON.stringify(fitted));
 const closed = evaluate({ ...synthetic, close_time: new Date(Date.now() + 3600 * 1000).toISOString() }, 0.7, 20);
 check("evaluate rejects a market that closes in under 4h", closed === null);
 
@@ -114,6 +131,32 @@ const halfDown = exitDecision(position, { bid: 15, ask: 17 }, 0.3);
 check("a 50% loss is held, not stopped", halfDown.sell === false && halfDown.ret === -0.5, JSON.stringify(halfDown));
 const noSide = exitDecision({ side: "no", price: 0.4, contracts: 5, cost: 2, fee: 0 }, { bid: 55, ask: 60 }, 0.25);
 check("a NO position exits at the NO bid", noSide.cents === 40, String(noSide.cents));
+const trailing = exitDecision(
+  { side: "yes", price: 0.3, contracts: 10, cost: 3, fee: 0, last_cents: 60, peak_cents: 60 },
+  { bid: 48, ask: 50 },
+  0.49
+);
+check(
+  "hard trailing stop sells after a good profit gives back 10 points",
+  trailing.sell === true && trailing.reason === "trailing stop" && trailing.peakRet >= 0.2 && trailing.ret <= trailing.peakRet - 0.1,
+  JSON.stringify(trailing)
+);
+const momentumExit = exitDecision(
+  { side: "yes", price: 0.3, contracts: 10, cost: 3, fee: 0, last_cents: 38, peak_cents: 38 },
+  { bid: 36, ask: 38 },
+  0.38
+);
+check(
+  "a momentum take profit sells when price falls and the edge is gone",
+  momentumExit.sell === true && momentumExit.reason === "take profit (momentum)" && momentumExit.momentum < 0 && momentumExit.edgeNow < 0.05,
+  JSON.stringify(momentumExit)
+);
+const stillMoving = exitDecision(
+  { side: "yes", price: 0.3, contracts: 10, cost: 3, fee: 0, last_cents: 33, peak_cents: 36 },
+  { bid: 35, ask: 37 },
+  0.37
+);
+check("a rising price holds even when the edge is small", stillMoving.sell === false && stillMoving.momentum > 0, JSON.stringify(stillMoving));
 
 // -------------------------------------------------- extra data unit checks
 const csvText = 'a,b\n1,"x, y"\n2,"he said ""hi"""\n';
@@ -260,7 +303,7 @@ check(
   `${state.bot.seed_done} of ${state.bot.seed_total} series`
 );
 check("the dashboard watchlist shows priced markets", state.watchlist.length > 0, `${state.watchlist.length} rows`);
-check("every open bet respects the edge rule", state.open_bets.every((bet) => bet.edge >= 0.07 && bet.price >= 0.1 && bet.price <= 0.85), JSON.stringify(state.open_bets.map((bet) => bet.edge)));
+check("every open bet respects the net edge rule", state.open_bets.every((bet) => bet.edge >= 0.05 - 1e-6 && bet.price >= 0.1 && bet.price <= 0.85), JSON.stringify(state.open_bets.map((bet) => bet.edge)));
 check("no more than 25 open bets", state.bankroll.open_bets <= 25, String(state.bankroll.open_bets));
 check(
   "at most one bet per match",
@@ -281,7 +324,15 @@ if (pricedWatch) {
 }
 check("the dashboard has an equity curve", state.equity_curve.length > 0, String(state.equity_curve.length));
 console.log(
-  `state: equity $${state.bankroll.equity} cash $${state.bankroll.cash} tracked ${state.learning.tracked_markets} beta ${state.learning.beta}`
+  `state: equity $${state.bankroll.equity} cash $${state.bankroll.cash} tracked ${state.learning.tracked_markets} skill ${state.learning.skill_weight} model Brier ${state.learning.brier} market Brier ${state.learning.market_brier}`
+);
+check(
+  "the dashboard reports the model Brier and the market Brier",
+  "brier" in state.learning &&
+    "market_brier" in state.learning &&
+    typeof state.learning.skill_weight === "number" &&
+    (state.learning.samples === 0 || (state.learning.brier !== null && state.learning.market_brier !== null)),
+  JSON.stringify({ model: state.learning.brier, market: state.learning.market_brier, skill: state.learning.skill_weight })
 );
 if (state.bot.last_error) console.log("bot last_error:", state.bot.last_error);
 

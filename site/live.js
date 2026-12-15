@@ -5,7 +5,6 @@
 // needs in one Neon batch, stays inside a small Kalshi budget, and sends every
 // write of the step as one transaction.
 import {
-  BETA_DEFAULT,
   CONTEXT_HISTORY_DAYS,
   CYCLE_SECONDS,
   ELO_K,
@@ -24,8 +23,8 @@ import { botSettings, ensureSchema, logStatement, many, nowIso, round, settingSt
 import { surfaceFor } from "./context.js";
 import { groupEvents } from "./feed.js";
 import { budgetLeft, getJson, MAX_CALLS, resetCalls } from "./kalshi.js";
-import { evaluate, skillFor } from "./model.js";
-import { feeCents, playerKey, playerName, predict, quote, skillFromFutures } from "./pricing.js";
+import { calibratedProb, evaluate, fitSkillWeight, skillFor } from "./model.js";
+import { feeCents, playerKey, playerName, quote, skillFromFutures } from "./pricing.js";
 import { CONTEXT_QUERIES, contextFor, contextStoreFromRows, h2hFor, skillAdjustment } from "./signals.js";
 import { exitDecision } from "./trading.js";
 
@@ -109,13 +108,15 @@ function healthFrom(bot, settings) {
   };
 }
 
-// Price every match row exactly like attachModel in model.js.
-function priceMatches(data, futures, elo, store, beta) {
+// Price every match row. The market midpoint is the base probability; a
+// fitted, shrunk skill difference moves it a little (see model.calibratedProb).
+function priceMatches(data, futures, elo, store, skillWeight) {
   const futuresSkills = skillFromFutures(futures);
   const byEvent = new Map();
   for (const row of data.matches) {
     row.model_prob = null;
     row.skill_diff = null;
+    row.market_prob = null;
     const eventKey = row.event_ticker || `${row.player}|${row.close_time}`;
     if (!byEvent.has(eventKey)) byEvent.set(eventKey, []);
     byEvent.get(eventKey).push(row);
@@ -123,6 +124,7 @@ function priceMatches(data, futures, elo, store, beta) {
   for (const [, rows] of byEvent) {
     const names = [...new Set(rows.map((row) => row.player).filter(Boolean))];
     if (names.length < 2) continue;
+    const rowOf = new Map(rows.filter((row) => row.player).map((row) => [row.player, row]));
     const tournament = rows.map((row) => row.tournament).find(Boolean) || null;
     const surface = surfaceFor(tournament, store ? store.names : null);
     for (const row of rows) {
@@ -133,6 +135,14 @@ function priceMatches(data, futures, elo, store, beta) {
       const skillA = skillFor(futuresSkills.skills, elo, row.player, row.tour);
       const skillB = skillFor(futuresSkills.skills, elo, opponent, row.tour);
       if (skillA === null || skillB === null) continue;
+      // Remove the bid-ask spread: the two midpoints become one pair that adds
+      // up to 100%.
+      const ownMid = Number(row.mid);
+      const oppMid = Number((rowOf.get(opponent) || {}).mid);
+      let marketProb = null;
+      if (ownMid > 0 && ownMid < 100 && oppMid > 0 && oppMid < 100) marketProb = ownMid / (ownMid + oppMid);
+      else if (ownMid > 0 && ownMid < 100) marketProb = ownMid / 100;
+      if (marketProb === null) continue;
       const ctxA = contextFor(store, row.player, row.tour, surface);
       const ctxB = contextFor(store, opponent, row.tour, surface);
       const adjustA = skillAdjustment(ctxA, h2hFor(store, row.player, opponent, row.tour));
@@ -140,7 +150,8 @@ function priceMatches(data, futures, elo, store, beta) {
       const strengthA = skillA + adjustA.adjust;
       const strengthB = skillB + adjustB.adjust;
       row.skill_diff = round(strengthA - strengthB, 6);
-      row.model_prob = round(predict(strengthA, strengthB, beta), 6);
+      row.market_prob = round(marketProb, 6);
+      row.model_prob = calibratedProb(row.skill_diff, marketProb, skillWeight);
       row.adj = adjustA.adjust;
       row.signals = adjustA.signals.join(",");
       row.form = ctxA.form || null;
@@ -174,7 +185,7 @@ function priceMatches(data, futures, elo, store, beta) {
   data.counts.form_known = pricedRows.filter((row) => row.form).length;
   data.counts.rated_players = futuresSkills.players + eloRated;
   data.counts.provisional_players = provisional;
-  data.counts.beta = beta;
+  data.counts.skill_weight = skillWeight;
   data.counts.tournaments = futuresSkills.tournaments;
 }
 
@@ -304,6 +315,20 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   const seedMap = new Map(seedRows.map((row) => [row.ticker, row]));
   const settledSet = new Set(settledRows.map((row) => row.event_ticker));
   const predByTicker = new Map(predRows.map((row) => [row.market_ticker, row]));
+  // Fit the skill tilt on every resolved prediction. The prior shrinks the
+  // weight toward zero, so a noisy sample cannot create a large made-up edge.
+  const skillFit = fitSkillWeight(predRows);
+  next.skill_weight = skillFit.weight;
+  next.skill_raw = skillFit.raw;
+  next.skill_t = skillFit.t;
+  next.skill_fit_n = skillFit.n;
+  const previousWeight = Number(bot.skill_weight ?? 0);
+  if (skillFit.n >= 60 && Math.abs(skillFit.weight - previousWeight) >= 0.02) {
+    addLog(
+      "info",
+      `Model skill weight ${skillFit.weight.toFixed(2)} (raw ${skillFit.raw.toFixed(2)}, t ${skillFit.t.toFixed(2)}, n=${skillFit.n})`
+    );
+  }
   const storedPrice = new Map(predRows.map((row) => [row.market_ticker, row.market_price]));
   const storedProb = new Map(predRows.map((row) => [row.market_ticker, row.model_prob]));
   const marks = new Map((data.matches || []).map((row) => [row.ticker, row.mid]));
@@ -617,7 +642,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     errors.push(`elo seed: ${err.message}`);
   }
 
-  // --- sell paper bets on a stop loss or a take profit ---
+  // --- sell paper bets on a stop, a trailing stop or a take profit ---
   let sold = 0;
   for (const bet of betRows) {
     if (bet.status !== "open") continue;
@@ -625,6 +650,19 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     if (!row) continue;
     const modelProb = row.model_prob === undefined ? storedProb.get(bet.market_ticker) : row.model_prob;
     const decision = exitDecision(bet, row, modelProb);
+    if (decision.cents === null) continue;
+    // Remember the exit price for momentum and the best price for the trail.
+    if (bet.last_cents !== decision.lastCents || bet.peak_cents !== decision.peakCents) {
+      bet.last_cents = decision.lastCents;
+      bet.peak_cents = decision.peakCents;
+      writes.push(
+        env.DB.prepare("UPDATE bets SET last_cents = ?, peak_cents = ? WHERE id = ?").bind(
+          decision.lastCents,
+          decision.peakCents,
+          bet.id
+        )
+      );
+    }
     if (!decision.sell) continue;
     const fee = round(feeCents(decision.cents, Number(bet.contracts)) / 100, 4);
     const proceeds = round(decision.value - fee, 4);
@@ -758,8 +796,8 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
       writes.push(
         env.DB.prepare(
           `INSERT OR IGNORE INTO bets(created_at, event_ticker, market_ticker, tour, event_title, player,
-              side, price, contracts, cost, fee, model_prob, edge, status)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open')`
+              side, price, contracts, cost, fee, model_prob, edge, status, last_cents, peak_cents)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`
         ).bind(
           stamp,
           eventTicker,
@@ -773,7 +811,9 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
           best.cost,
           best.fee,
           best.model_prob,
-          best.edge
+          best.edge,
+          best.price_cents,
+          best.price_cents
         )
       );
       cash = round(cash - debit, 4);
@@ -812,6 +852,8 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
         model_prob: best.model_prob,
         edge: best.edge,
         status: "open",
+        last_cents: best.price_cents,
+        peak_cents: best.price_cents,
       });
       openCount += 1;
       placed += 1;
@@ -864,7 +906,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   next.open_events = data.counts.match_events || 0;
   next.series_checked = data.counts.series_total || 0;
   next.rated_players = data.counts.rated_players || 0;
-  next.beta = Number(data.counts.beta ?? BETA_DEFAULT);
+  next.skill_weight_seen = Number(data.counts.skill_weight ?? 0);
   next.last_error = errors.length ? errors.slice(0, 3).join(" · ") : "";
   if (errors.length) next.last_error_ts = stamp;
   writes.push(settingStatement(env, "bot_state", JSON.stringify(next)));
@@ -1066,8 +1108,8 @@ export async function buildLive(env, options = {}) {
 
   const bot = parseBot(rawSettings);
   if (wantModel) {
-    const beta = Number(bot.beta ?? settings.beta ?? BETA_DEFAULT) || BETA_DEFAULT;
-    priceMatches(data, data.futures, elo, store, beta);
+    const skillWeight = Number(bot.skill_weight ?? 0) || 0;
+    priceMatches(data, data.futures, elo, store, skillWeight);
   }
 
   let finalBot = bot;

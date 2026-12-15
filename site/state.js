@@ -2,7 +2,6 @@
 // (Neon Postgres, or the D1 binding when no DATABASE_URL secret is set).
 import {
   BOT_POLL_SECONDS,
-  BETA_DEFAULT,
   HOLD_EDGE,
   KELLY_FRACTION,
   MAX_OPEN_BETS,
@@ -13,7 +12,10 @@ import {
   MIN_PRICE,
   STARTING_BANKROLL,
   STOP_LOSS_RETURN,
+  TAKE_PROFIT_MIN,
   TAKE_PROFIT_RETURN,
+  TRAILING_GIVEBACK,
+  TRAILING_START,
 } from "./config.js";
 import { all, botSettings, ensureSchema, log, many, nowIso, round } from "./db.js";
 import { SOURCES } from "./external.js";
@@ -44,18 +46,18 @@ export async function buildState(env, data) {
     ["SELECT * FROM bets ORDER BY id DESC", []],
     ["SELECT market_ticker, market_price FROM predictions", []],
     ["SELECT balance FROM ledger ORDER BY id DESC LIMIT 1", []],
-    ["SELECT model_prob, outcome FROM predictions WHERE outcome IS NOT NULL AND model_prob IS NOT NULL", []],
+    ["SELECT model_prob, market_price, outcome FROM predictions WHERE outcome IS NOT NULL AND model_prob IS NOT NULL", []],
     ["SELECT ts, equity FROM snapshots ORDER BY id DESC LIMIT 400", []],
     [
       `SELECT market_ticker, event_title, tour, player, model_prob, market_price, close_time, updated_at
        FROM predictions WHERE outcome IS NULL AND model_prob IS NOT NULL AND market_price IS NOT NULL
-       ORDER BY (model_prob - market_price / 100.0) DESC LIMIT 40`,
+       ORDER BY ABS(model_prob - market_price / 100.0) DESC LIMIT 40`,
       [],
     ],
     ["SELECT COUNT(*) AS n FROM predictions", []],
     ["SELECT ts, level, message FROM log ORDER BY id DESC LIMIT 80", []],
     [
-      "SELECT AVG((model_prob - outcome) * (model_prob - outcome)) AS brier, COUNT(*) AS n FROM predictions WHERE outcome IS NOT NULL AND model_prob IS NOT NULL",
+      "SELECT AVG((model_prob - outcome) * (model_prob - outcome)) AS brier, AVG((market_price / 100.0 - outcome) * (market_price / 100.0 - outcome)) AS market_brier, COUNT(*) AS n FROM predictions WHERE outcome IS NOT NULL AND model_prob IS NOT NULL AND market_price IS NOT NULL",
       [],
     ],
     ["SELECT COUNT(*) AS n FROM surface_names", []],
@@ -147,15 +149,20 @@ export async function buildState(env, data) {
   const winRate = settledCount ? round(allWins / settledCount, 4) : null;
 
   // Calibration buckets are built in JS, so the same query runs on Postgres and SQLite.
+  // Each bucket shows the model probability, the market probability and the actual rate.
   const buckets = new Map();
   for (const row of resolved) {
     const prob = Number(row.model_prob);
     const bucket = Math.min(9, Math.max(0, Math.floor(prob * 10)));
-    if (!buckets.has(bucket)) buckets.set(bucket, { n: 0, predicted: 0, actual: 0 });
+    if (!buckets.has(bucket)) buckets.set(bucket, { n: 0, predicted: 0, market: 0, marketN: 0, actual: 0 });
     const acc = buckets.get(bucket);
     acc.n += 1;
     acc.predicted += prob;
     acc.actual += Number(row.outcome);
+    if (row.market_price !== null && row.market_price !== undefined) {
+      acc.market += Number(row.market_price) / 100;
+      acc.marketN += 1;
+    }
   }
   const calibration = [...buckets.entries()]
     .sort((a, b) => a[0] - b[0])
@@ -163,6 +170,7 @@ export async function buildState(env, data) {
       label: `${bucket * 10}-${bucket * 10 + 10}%`,
       n: acc.n,
       predicted: round(acc.predicted / acc.n, 4),
+      market_predicted: acc.marketN ? round(acc.market / acc.marketN, 4) : null,
       actual: round(acc.actual / acc.n, 4),
     }));
 
@@ -177,7 +185,7 @@ export async function buildState(env, data) {
 
   const trackedRow = trackedRows.length ? trackedRows[0] : null;
   const logs = logRows;
-  const beta = Number(settings.beta || BETA_DEFAULT);
+  const skillWeight = Number(settings.skill_weight || 0);
   // Feed counts come from the live feed when it is present, so the dashboard
   // and the board never disagree between two engine steps.
   const feedCounts = (data && data.counts) || {};
@@ -226,7 +234,7 @@ export async function buildState(env, data) {
       seed_total: Number(settings.seed_total || 0),
       series_checked: Number(settings.series_checked || 0),
       rated_players: Number(settings.rated_players || 0),
-      beta,
+      skill_weight: skillWeight,
       last_error: settings.last_error || null,
       last_error_ts: settings.last_error_ts || null,
       poll_seconds: BOT_POLL_SECONDS,
@@ -269,10 +277,19 @@ export async function buildState(env, data) {
     calibration,
     learning: {
       brier: brierRow && brierRow.brier !== null && brierRow.brier !== undefined ? round(Number(brierRow.brier), 4) : null,
+      market_brier:
+        brierRow && brierRow.market_brier !== null && brierRow.market_brier !== undefined
+          ? round(Number(brierRow.market_brier), 4)
+          : null,
       samples: brierRow ? Number(brierRow.n) : 0,
       tracked_markets: trackedRow ? Number(trackedRow.n) : 0,
       rated_players: Number(settings.rated_players || 0),
-      beta,
+      // beta is kept as an alias for older dashboard clients.
+      beta: skillWeight,
+      skill_weight: skillWeight,
+      skill_raw: Number(settings.skill_raw || 0),
+      skill_t: Number(settings.skill_t || 0),
+      fit_n: Number(settings.skill_fit_n || 0),
     },
     equity_curve: curve.length
       ? curve.map((row) => ({ ts: row.ts, equity: Number(row.equity) }))
@@ -287,8 +304,11 @@ export async function buildState(env, data) {
       max_open_bets: MAX_OPEN_BETS,
       min_minutes_to_close: MIN_MINUTES_TO_CLOSE,
       take_profit_return: TAKE_PROFIT_RETURN,
+      take_profit_min: TAKE_PROFIT_MIN,
       stop_loss_return: STOP_LOSS_RETURN,
       hold_edge: HOLD_EDGE,
+      trailing_start: TRAILING_START,
+      trailing_giveback: TRAILING_GIVEBACK,
     },
     account: null,
     kalshi_env: "prod",

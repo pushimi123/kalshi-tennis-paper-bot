@@ -5,6 +5,7 @@ import {
   ELO_MIN_MATCHES,
   ELO_START,
   KELLY_FRACTION,
+  MAX_MODEL_SHIFT,
   MAX_PRICE,
   MAX_STAKE_FRACTION,
   MIN_EDGE,
@@ -12,9 +13,12 @@ import {
   MIN_PRICE,
   MIN_STAKE,
   MIN_VOLUME_CONTRACTS,
+  SKILL_MIN_SAMPLES,
+  SKILL_PRIOR_VAR,
+  SKILL_WEIGHT_MAX,
 } from "./config.js";
 import { round } from "./db.js";
-import { feeCents, playerKey, predict } from "./pricing.js";
+import { feeCents, playerKey, sigmoid } from "./pricing.js";
 
 export function skillFor(skills, elo, name, tour) {
   if (!name) return null;
@@ -32,6 +36,65 @@ export function skillFor(skills, elo, name, tour) {
   if (eloSkill !== null && futures !== undefined) return ELO_BLEND * eloSkill + (1 - ELO_BLEND) * futures;
   if (eloSkill !== null) return eloSkill;
   return futures === undefined ? null : futures;
+}
+
+export function logit(prob) {
+  const p = Math.min(Math.max(Number(prob), 0.001), 0.999);
+  return Math.log(p / (1 - p));
+}
+
+// Win probability: the market price is the base, a fitted skill difference
+// gives a small tilt, and the result stays within MAX_MODEL_SHIFT of the market.
+export function calibratedProb(skillDiff, marketProb, skillWeight) {
+  const m = Math.min(Math.max(Number(marketProb), 0.01), 0.99);
+  const raw = sigmoid(logit(m) + Number(skillWeight || 0) * Number(skillDiff || 0));
+  const low = Math.max(0.01, m - MAX_MODEL_SHIFT);
+  const high = Math.min(0.99, m + MAX_MODEL_SHIFT);
+  return round(Math.min(Math.max(raw, low), high), 6);
+}
+
+// Fit the skill weight by Newton's method with the market logit as a fixed
+// offset. A normal prior N(0, SKILL_PRIOR_VAR) shrinks the result toward zero,
+// so the model only moves away from the market when the sample supports it.
+export function fitSkillWeight(rows) {
+  const data = [];
+  for (const row of rows || []) {
+    if (row.outcome === null || row.outcome === undefined) continue;
+    if (row.side_skill_diff === null || row.side_skill_diff === undefined) continue;
+    const price = Number(row.market_price);
+    if (!(price > 0.5 && price < 99.5)) continue;
+    const x = Number(row.side_skill_diff);
+    if (!Number.isFinite(x)) continue;
+    data.push([x, logit(price / 100), Number(row.outcome) ? 1 : 0]);
+  }
+  const n = data.length;
+  if (n < SKILL_MIN_SAMPLES) return { weight: 0, raw: 0, t: 0, se: null, n };
+  let beta = 0;
+  let hessian = 0;
+  for (let iter = 0; iter < 80; iter += 1) {
+    let gradient = 0;
+    hessian = 0;
+    for (const [x, z, y] of data) {
+      const p = sigmoid(z + beta * x);
+      gradient += (y - p) * x;
+      hessian += p * (1 - p) * x * x;
+    }
+    if (hessian < 1e-9) break;
+    let step = gradient / hessian;
+    beta = Math.min(Math.max(beta + step, -5), 5);
+    if (Math.abs(step) < 1e-6) break;
+  }
+  // MAP estimate under the prior: precision adds 1 / SKILL_PRIOR_VAR.
+  const shrunk = (beta * hessian) / (hessian + 1 / SKILL_PRIOR_VAR);
+  const weight = Math.min(Math.max(shrunk, 0), SKILL_WEIGHT_MAX);
+  const se = hessian > 1e-9 ? 1 / Math.sqrt(hessian) : null;
+  return {
+    weight: round(weight, 4),
+    raw: round(Math.min(Math.max(beta, -5), 5), 4),
+    t: se ? round(Math.min(Math.max(beta, -5), 5) / se, 2) : 0,
+    se: se ? round(se, 4) : null,
+    n,
+  };
 }
 
 export function minutesToClose(row) {
@@ -54,10 +117,13 @@ export function evaluate(row, modelProb, equity) {
   for (const [side, prob, ask] of options) {
     const price = ask / 100;
     if (!(price >= MIN_PRICE && price <= MAX_PRICE)) continue;
-    const edge = prob - price;
+    // Kalshi takes a fee on every fill (0.07 * p * (1 - p) per contract).
+    // Only the edge left after that fee counts.
+    const feeRate = 0.07 * price * (1 - price);
+    const edge = prob - price - feeRate;
     if (edge < MIN_EDGE) continue;
     if (best && edge <= best.edge) continue;
-    const kelly = (prob - price) / (1 - price);
+    const kelly = Math.max(edge, 0) / (1 - price);
     let stake = equity * Math.min(Math.max(kelly, 0) * KELLY_FRACTION, MAX_STAKE_FRACTION);
     stake = Math.min(stake, equity);
     let contracts = price > 0 ? Math.floor(stake / price) : 1;
