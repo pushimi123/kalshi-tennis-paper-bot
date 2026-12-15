@@ -100,6 +100,13 @@ the secret it falls back to its D1 binding.
      step (negative momentum) and the model edge has gone (under 5c).
    While the model still sees 5c or more of edge the bot holds, unless the hard
    trailing stop fires.
+7. **Model recalibration and legacy bets.** The bot stores the de-vigged market
+   probability with every prediction. When the fitted skill weight changes, it
+   rewrites `model_prob` and `market_prob` of stored predictions, so the calibration
+   and Brier stats reflect the calibrated model, not earlier coin-flip values. Each
+   new bet is tagged with the model version. Open bets without that tag are old
+   fake-edge bets: the bot closes them at the live exit price, or voids them and
+   returns the stake when no live price exists.
 
 ## Extra data beyond Kalshi
 
@@ -246,14 +253,16 @@ request, at most once a minute:
    settled markets each, taken from the calls the price refresh leaves free. Series
    with unrated open matches go first, and each series keeps its page cursor so the
    next step reads deeper history.
-4. Sell an open bet on a stop loss, a hard trailing stop, a take profit whose edge has
+4. Close legacy bets that have no calibrated model version (sell at the live bid or
+   void and return the stake). Recalibrate stored predictions if the fit changed.
+5. Sell an open bet on a stop loss, a hard trailing stop, a take profit whose edge has
    gone, or a momentum take profit. Track each bet's last and peak exit price.
-5. Fit the skill weight on resolved predictions and price every open match with the
+6. Fit the skill weight on resolved predictions and price every open match with the
    same `quote()` and model as the board, then place paper bets: net edge of 5c or
    more after the Kalshi fee, 10c to 85c, quarter Kelly, at most 25 open
    bets, one per match, only 4 hours or more before close.
-6. Write a bankroll snapshot and the activity log.
-7. Read the extra data when it is due: the tennis news every 30 minutes, one archive
+7. Write a bankroll snapshot and the activity log.
+8. Read the extra data when it is due: the tennis news every 30 minutes, one archive
    file per step. Each archive file is applied once.
 
 Same rules, same prices, same $20 paper bankroll as the local bot. What is

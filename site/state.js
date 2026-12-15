@@ -46,7 +46,7 @@ export async function buildState(env, data) {
     ["SELECT * FROM bets ORDER BY id DESC", []],
     ["SELECT market_ticker, market_price FROM predictions", []],
     ["SELECT balance FROM ledger ORDER BY id DESC LIMIT 1", []],
-    ["SELECT model_prob, market_price, outcome FROM predictions WHERE outcome IS NOT NULL AND model_prob IS NOT NULL", []],
+    ["SELECT model_prob, market_price, market_prob, outcome FROM predictions WHERE outcome IS NOT NULL AND model_prob IS NOT NULL", []],
     ["SELECT ts, equity FROM snapshots ORDER BY id DESC LIMIT 400", []],
     [
       `SELECT market_ticker, event_title, tour, player, model_prob, market_price, close_time, updated_at
@@ -57,7 +57,7 @@ export async function buildState(env, data) {
     ["SELECT COUNT(*) AS n FROM predictions", []],
     ["SELECT ts, level, message FROM log ORDER BY id DESC LIMIT 80", []],
     [
-      "SELECT AVG((model_prob - outcome) * (model_prob - outcome)) AS brier, AVG((market_price / 100.0 - outcome) * (market_price / 100.0 - outcome)) AS market_brier, COUNT(*) AS n FROM predictions WHERE outcome IS NOT NULL AND model_prob IS NOT NULL AND market_price IS NOT NULL",
+      "SELECT AVG((model_prob - outcome) * (model_prob - outcome)) AS brier, AVG((COALESCE(market_prob, market_price / 100.0) - outcome) * (COALESCE(market_prob, market_price / 100.0) - outcome)) AS market_brier, COUNT(*) AS n FROM predictions WHERE outcome IS NOT NULL AND model_prob IS NOT NULL AND market_price IS NOT NULL",
       [],
     ],
     ["SELECT COUNT(*) AS n FROM surface_names", []],
@@ -74,8 +74,9 @@ export async function buildState(env, data) {
   for (const row of settingRows) raw[row.key] = row.value;
   const settings = botSettings(raw);
 
+  const closedStatus = (status) => status === "settled" || status === "sold" || status === "void";
   const openBets = bets.filter((bet) => bet.status === "open");
-  const settledBets = bets.filter((bet) => bet.status === "settled" || bet.status === "sold").slice(0, 200);
+  const settledBets = bets.filter((bet) => closedStatus(bet.status)).slice(0, 200);
   const marks = new Map((data.matches || []).map((row) => [row.ticker, row.mid]));
   const stored = new Map(storedRows.map((row) => [row.market_ticker, row.market_price]));
 
@@ -138,7 +139,7 @@ export async function buildState(env, data) {
   const exposure = round(openRows.reduce((sum, bet) => sum + bet.cost + bet.fee, 0), 4);
   const openValue = round(openRows.reduce((sum, bet) => sum + bet.value, 0), 4);
   const equity = round(cash + openValue, 4);
-  const closed = bets.filter((bet) => bet.status === "settled" || bet.status === "sold");
+  const closed = bets.filter((bet) => closedStatus(bet.status));
   const realized = round(closed.reduce((sum, bet) => sum + (Number(bet.pnl) || 0), 0), 4);
   const wins = settledBets.filter((bet) => Number(bet.payout) > Number(bet.cost) + Number(bet.fee)).length;
   const soldCount = settledBets.filter((bet) => bet.status === "sold").length;
@@ -160,7 +161,7 @@ export async function buildState(env, data) {
     acc.predicted += prob;
     acc.actual += Number(row.outcome);
     if (row.market_price !== null && row.market_price !== undefined) {
-      acc.market += Number(row.market_price) / 100;
+      acc.market += row.market_prob === null || row.market_prob === undefined ? Number(row.market_price) / 100 : Number(row.market_prob);
       acc.marketN += 1;
     }
   }

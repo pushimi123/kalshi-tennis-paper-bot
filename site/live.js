@@ -12,6 +12,7 @@ import {
   ELO_START,
   LOG_KEEP,
   MAX_OPEN_BETS,
+  MODEL_VERSION,
   PREDICT_SECONDS,
   SEED_PAGES,
   SEED_SERIES_PER_STEP,
@@ -26,7 +27,7 @@ import { budgetLeft, getJson, MAX_CALLS, resetCalls } from "./kalshi.js";
 import { calibratedProb, evaluate, fitSkillWeight, skillFor } from "./model.js";
 import { feeCents, playerKey, playerName, quote, skillFromFutures } from "./pricing.js";
 import { CONTEXT_QUERIES, contextFor, contextStoreFromRows, h2hFor, skillAdjustment } from "./signals.js";
-import { exitDecision } from "./trading.js";
+import { exitCents, exitDecision } from "./trading.js";
 
 const SERIES_TTL = 180;
 const FUTURES_TTL = 300;
@@ -295,7 +296,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     ["SELECT ticker, ts, since, cursor FROM seed_series", []],
     ["SELECT * FROM bets ORDER BY id", []],
     [
-      "SELECT market_ticker, event_ticker, tour, event_title, player, side_skill_diff, model_prob, market_price, close_time, outcome FROM predictions",
+      "SELECT market_ticker, event_ticker, tour, event_title, player, side_skill_diff, model_prob, market_price, market_prob, close_time, outcome FROM predictions",
       [],
     ],
     ["SELECT event_ticker FROM settled_events", []],
@@ -491,6 +492,63 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   }
   next.settled_total = (Number(next.settled_total) || 0) + settled;
 
+  // --- close legacy fake-edge bets ---
+  // Bets from before the calibrated model have no model_version. Close them at
+  // the live exit price, or void them and return the stake when no price exists.
+  let legacyClosed = 0;
+  for (const bet of betRows) {
+    if (bet.status !== "open") continue;
+    if (bet.model_version === MODEL_VERSION) continue;
+    const row = matchesByTicker.get(bet.market_ticker);
+    const cents = row ? exitCents(bet, row) : null;
+    const stake = round(Number(bet.cost) + Number(bet.fee), 4);
+    let proceeds;
+    let pnl;
+    let status;
+    let note;
+    if (cents !== null && cents > 0) {
+      const fee = round(feeCents(cents, Number(bet.contracts)) / 100, 4);
+      proceeds = round(Math.max(0, (Number(bet.contracts) * cents) / 100 - fee), 4);
+      pnl = round(proceeds - stake, 4);
+      status = "sold";
+      note = `Closed legacy bet #${bet.id} at ${Math.round(cents)}c`;
+    } else {
+      proceeds = stake;
+      pnl = 0;
+      status = "void";
+      note = `Voided legacy bet #${bet.id}: no live price, stake returned`;
+    }
+    balance = round(balance + proceeds, 4);
+    bet.status = status;
+    bet.payout = proceeds;
+    bet.pnl = pnl;
+    bet.settled_at = stamp;
+    writes.push(
+      env.DB.prepare("UPDATE bets SET status = ?, payout = ?, pnl = ?, settled_at = ? WHERE id = ? AND status = 'open'").bind(
+        status,
+        proceeds,
+        pnl,
+        stamp,
+        bet.id
+      )
+    );
+    writes.push(
+      env.DB.prepare("INSERT INTO ledger(ts, kind, amount, balance, note) VALUES (?, 'close', ?, ?, ?)").bind(
+        stamp,
+        proceeds,
+        balance,
+        note
+      )
+    );
+    addLog(
+      "settle",
+      `LEGACY CLOSE ${bet.event_title} | ${bet.side.toUpperCase()} ${bet.player} -> ${status.toUpperCase()} | P&L ${
+        pnl >= 0 ? "+" : ""
+      }${pnl.toFixed(2)} | balance $${balance.toFixed(2)}`
+    );
+    legacyClosed += 1;
+  }
+
   // --- grow the Elo history seed ---
   let seededPlayers = 0;
   let seedSeriesCount = 0;
@@ -646,6 +704,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   let sold = 0;
   for (const bet of betRows) {
     if (bet.status !== "open") continue;
+    if (bet.model_version !== MODEL_VERSION) continue;
     const row = matchesByTicker.get(bet.market_ticker);
     if (!row) continue;
     const modelProb = row.model_prob === undefined ? storedProb.get(bet.market_ticker) : row.model_prob;
@@ -716,12 +775,13 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
       writes.push(
         env.DB.prepare(
           `INSERT INTO predictions(market_ticker, event_ticker, tour, event_title, player, opponent,
-              side_skill_diff, model_prob, market_price, close_time, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              side_skill_diff, model_prob, market_price, market_prob, close_time, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(market_ticker) DO UPDATE SET
               event_title = excluded.event_title, player = excluded.player, opponent = excluded.opponent,
               side_skill_diff = excluded.side_skill_diff, model_prob = excluded.model_prob,
-              market_price = excluded.market_price, close_time = excluded.close_time, updated_at = excluded.updated_at`
+              market_price = excluded.market_price, market_prob = excluded.market_prob,
+              close_time = excluded.close_time, updated_at = excluded.updated_at`
         ).bind(
           row.ticker,
           row.event_ticker,
@@ -732,6 +792,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
           row.skill_diff,
           row.model_prob,
           row.mid,
+          row.market_prob,
           row.close_time,
           stamp
         )
@@ -746,6 +807,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
         side_skill_diff: row.skill_diff,
         model_prob: row.model_prob,
         market_price: row.mid,
+        market_prob: row.market_prob,
         close_time: row.close_time,
       });
       storedPrice.set(row.ticker, row.mid);
@@ -753,6 +815,62 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     }
     next.predicted_at = now;
     if (written) addLog("info", `Priced ${written} open tennis market(s)`);
+  }
+
+  // --- recalibrate stored predictions when the skill fit changes ---
+  // Old rows held a coin-flip probability. Rewrite model_prob and market_prob
+  // with the calibrated model so calibration and Brier stats reflect it.
+  const storedWeight =
+    bot.calibrated_weight === null || bot.calibrated_weight === undefined ? null : Number(bot.calibrated_weight);
+  const needsBackfill =
+    storedWeight === null ||
+    Math.abs(storedWeight - skillFit.weight) >= 0.002 ||
+    predRows.some(
+      (row) =>
+        row.market_price !== null &&
+        row.market_price !== undefined &&
+        (row.market_prob === null || row.market_prob === undefined)
+    );
+  if (needsBackfill) {
+    const byEvent = new Map();
+    for (const row of predRows) {
+      if (!row.event_ticker) continue;
+      if (!byEvent.has(row.event_ticker)) byEvent.set(row.event_ticker, []);
+      byEvent.get(row.event_ticker).push(row);
+    }
+    let recalibrated = 0;
+    for (const row of predRows) {
+      const price = Number(row.market_price);
+      if (!(price > 0 && price < 100)) continue;
+      const peers = (byEvent.get(row.event_ticker) || []).filter(
+        (item) =>
+          item !== row &&
+          item.market_price !== null &&
+          item.market_price !== undefined &&
+          Number(item.market_price) > 0 &&
+          Number(item.market_price) < 100
+      );
+      const total = peers.reduce((sum, item) => sum + Number(item.market_price), price);
+      const marketProb = round(peers.length ? price / total : price / 100, 6);
+      if (row.side_skill_diff === null || row.side_skill_diff === undefined) continue;
+      const modelProb = calibratedProb(row.side_skill_diff, marketProb, skillFit.weight);
+      if (near(row.model_prob, modelProb, 0.0005) && near(row.market_prob, marketProb, 0.0005)) continue;
+      row.model_prob = modelProb;
+      row.market_prob = marketProb;
+      storedProb.set(row.market_ticker, modelProb);
+      writes.push(
+        env.DB.prepare("UPDATE predictions SET model_prob = ?, market_prob = ? WHERE market_ticker = ?").bind(
+          modelProb,
+          marketProb,
+          row.market_ticker
+        )
+      );
+      recalibrated += 1;
+    }
+    next.calibrated_weight = skillFit.weight;
+    if (recalibrated) {
+      addLog("info", `Recalibrated ${recalibrated} predictions with skill weight ${skillFit.weight.toFixed(2)}`);
+    }
   }
 
   // --- place paper bets ---
@@ -796,8 +914,8 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
       writes.push(
         env.DB.prepare(
           `INSERT OR IGNORE INTO bets(created_at, event_ticker, market_ticker, tour, event_title, player,
-              side, price, contracts, cost, fee, model_prob, edge, status, last_cents, peak_cents)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`
+              side, price, contracts, cost, fee, model_prob, edge, status, last_cents, peak_cents, model_version)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)`
         ).bind(
           stamp,
           eventTicker,
@@ -813,7 +931,8 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
           best.model_prob,
           best.edge,
           best.price_cents,
-          best.price_cents
+          best.price_cents,
+          MODEL_VERSION
         )
       );
       cash = round(cash - debit, 4);
@@ -854,6 +973,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
         status: "open",
         last_cents: best.price_cents,
         peak_cents: best.price_cents,
+        model_version: MODEL_VERSION,
       });
       openCount += 1;
       placed += 1;
@@ -917,7 +1037,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     await env.DB.batch(writes.slice(start, start + chunk));
   }
 
-  return { bot: next, summary: { placed, settled, sold, enrich: null } };
+  return { bot: next, summary: { placed, settled, sold, legacy_closed: legacyClosed, enrich: null } };
 }
 
 // Build the live feed, price every market and (when the minute is due) run one
