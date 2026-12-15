@@ -5,6 +5,7 @@ import { rmSync } from "node:fs";
 import worker from "./worker.js";
 import { quote, skillFromFutures } from "./pricing.js";
 import { calibratedProb, evaluate, fitSkillWeight } from "./model.js";
+import { annotateLive, liveWindow } from "./livefeed.js";
 import { exitDecision } from "./trading.js";
 import { normalizeTournament, surfaceFor, tournamentFromRules } from "./context.js";
 import { skillAdjustment } from "./signals.js";
@@ -99,6 +100,39 @@ const fitted = fitSkillWeight(syntheticFit);
 check("fitSkillWeight shrinks the skill weight toward zero", fitted.n === 80 && fitted.weight > 0 && fitted.weight < fitted.raw, JSON.stringify(fitted));
 const closed = evaluate({ ...synthetic, close_time: new Date(Date.now() + 3600 * 1000).toISOString() }, 0.7, 20);
 check("evaluate rejects a market that closes in under 4h", closed === null);
+const liveNear = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+const liveBet = evaluate({ ...synthetic, close_time: liveNear }, 0.7, 20, { live: true });
+check(
+  "evaluate allows a live bet inside the live window",
+  Boolean(liveBet) && liveBet.side === "yes" && liveBet.live === true,
+  JSON.stringify(liveBet)
+);
+check("a live bet still uses the 4% stake cap", Boolean(liveBet) && liveBet.cost + liveBet.fee <= 20 * 0.04 + 0.02, liveBet ? `${liveBet.cost + liveBet.fee}` : "none");
+const thinEdge = { ...synthetic, ask: 63, no_ask: null, mid: 63 };
+check(
+  "live bets need a higher edge than pre-match bets",
+  Boolean(evaluate(thinEdge, 0.7, 20)) && evaluate(thinEdge, 0.7, 20, { live: true }) === null,
+  JSON.stringify(evaluate(thinEdge, 0.7, 20, { live: true }))
+);
+const nowSec = Math.floor(Date.now() / 1000);
+const windowLive = liveWindow(new Date(Date.now() + 60 * 60 * 1000).toISOString(), nowSec);
+check("the clock window marks a match near its expected end live", windowLive.live === true && windowLive.source === "window", JSON.stringify(windowLive));
+check("a match days away is not live", liveWindow(new Date(Date.now() + 48 * 3600 * 1000).toISOString(), nowSec).live === false);
+check("a match long past its expected end is not live", liveWindow(new Date(Date.now() - 2 * 3600 * 1000).toISOString(), nowSec).live === false);
+const liveRowsTest = [
+  { event_ticker: "LIVE-TEST", player: "John Smith", close_time: new Date(Date.now() + 30 * 60 * 1000).toISOString(), series: "KXTEST" },
+  { event_ticker: "LIVE-TEST", player: "Alex Jones", close_time: new Date(Date.now() + 30 * 60 * 1000).toISOString(), series: "KXTEST" },
+];
+const liveCountsTest = annotateLive(
+  liveRowsTest,
+  [{ p1: "J. Smith", p2: "Alex Jones", status: "live", score: { games: [[6, 3], [4, 2]], points: ["40", "30"], server: 1 } }],
+  nowSec
+);
+check(
+  "the score feed marks the match live and reads the score",
+  liveCountsTest.live_events === 1 && liveRowsTest[0].live === true && liveRowsTest[0].live_source === "score" && liveRowsTest[0].live_score.startsWith("6-4 3-2"),
+  JSON.stringify({ counts: liveCountsTest, row: liveRowsTest[0] })
+);
 
 const skills = skillFromFutures([
   { player: "A", tour: "ATP", event_title: "T", mid: 30 },
@@ -245,6 +279,11 @@ if (live.errors && live.errors.length) console.log("live errors:", live.errors.s
 const priced = (live.matches || []).filter((row) => row.model_prob !== null);
 check("the live feed prices match markets with the engine model", priced.length > 0, `${priced.length} priced`);
 check(
+  "the live feed reports live match counts",
+  typeof live.counts.live_markets === "number" && typeof live.counts.live_events === "number" && typeof live.counts.live_feed === "string",
+  JSON.stringify({ live_markets: live.counts.live_markets, live_events: live.counts.live_events, live_feed: live.counts.live_feed })
+);
+check(
   "every priced row carries a probability between 0 and 1",
   priced.every((row) => row.model_prob > 0 && row.model_prob < 1 && row.ticker),
   ""
@@ -305,6 +344,16 @@ check(
 check("the dashboard watchlist shows priced markets", state.watchlist.length > 0, `${state.watchlist.length} rows`);
 check("every open bet respects the net edge rule", state.open_bets.every((bet) => bet.edge >= 0.05 - 1e-6 && bet.price >= 0.1 && bet.price <= 0.85), JSON.stringify(state.open_bets.map((bet) => bet.edge)));
 check("no more than 25 open bets", state.bankroll.open_bets <= 25, String(state.bankroll.open_bets));
+check(
+  "the dashboard reports the live betting rules",
+  state.params.live_min_edge === 0.06 && state.params.live_max_stake_fraction === 0.04 && state.params.live_max_open === 12 && state.params.live_window_minutes === 210,
+  JSON.stringify({ edge: state.params.live_min_edge, stake: state.params.live_max_stake_fraction, max: state.params.live_max_open, window: state.params.live_window_minutes })
+);
+check(
+  "open and closed bets carry a live flag",
+  state.open_bets.every((bet) => typeof bet.live === "boolean") && state.history.every((bet) => typeof bet.live === "boolean"),
+  ""
+);
 check(
   "at most one bet per match",
   new Set(state.open_bets.map((bet) => bet.event_ticker)).size === state.open_bets.length,

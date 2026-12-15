@@ -11,7 +11,8 @@ export function renderLive(data) {
   const priced = counts.priced_markets || 0;
   const share = matchCount ? Math.round((priced / matchCount) * 100) : 0;
   $("matchCount").textContent =
-    `${priced} of ${matchCount} markets priced (${share}%) · ${eventCount} matches · ${counts.series_total || 0} tennis series watched`;
+    `${priced} of ${matchCount} markets priced (${share}%) · ${eventCount} matches · ${counts.live_events || 0} live` +
+    `${counts.live_feed && counts.live_feed !== "off" ? ` · score feed ${counts.live_feed}` : ""} · ${counts.series_total || 0} tennis series watched`;
 
   const futures = data.futures || [];
   const futuresTable = $("futures");
@@ -77,11 +78,11 @@ export function renderLive(data) {
       .map((rows) => {
         const head = rows[0];
         return (
-          `<tr class="group"><td colspan="9">${escapeHtml(head.event_title)} · ${head.tour}${head.series ? " · " + escapeHtml(head.series) : ""} · closes ${fmtDate(head.close_time)}</td></tr>` +
+          `<tr class="group"><td colspan="9">${escapeHtml(head.event_title)} · ${head.tour}${head.series ? " · " + escapeHtml(head.series) : ""}${rows.some((r) => r.live) ? " · LIVE" : ""} · closes ${fmtDate(head.close_time)}</td></tr>` +
           rows
             .map(
               (r) => `<tr>
-            <td>${escapeHtml(r.player)}</td>
+            <td>${escapeHtml(r.player)}${r.live ? ` <span class="pill live">live${r.live_score ? ` ${escapeHtml(r.live_score)}` : ""}</span>` : ""}</td>
             <td class="right num">${fmtPrice(r.bid)}</td>
             <td class="right num">${fmtPrice(r.ask)}</td>
             <td class="right num">${fmtMid(r.mid)}</td>
@@ -127,7 +128,9 @@ export function renderStatus(state) {
     text.textContent = "API error — retrying";
   } else {
     dot.classList.add("ok");
-    text.textContent = `live · checked ${timeAgo(bot.last_cycle)} · ${bot.priced_markets}/${bot.open_markets} priced`;
+    text.textContent = `live · checked ${timeAgo(bot.last_cycle)} · ${bot.priced_markets}/${bot.open_markets} priced${
+      bot.live_markets ? ` · ${bot.live_markets} live` : ""
+    }`;
   }
   $("pauseBtn").textContent = state.paused ? "Resume" : "Pause";
   live.title = bot.last_error || "";

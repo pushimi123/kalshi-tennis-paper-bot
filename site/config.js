@@ -65,6 +65,22 @@ export const ENRICH_MIN_BUDGET = 6;
 export const ENRICH_NEWS_TTL = 1800; // seconds between tennis news reads
 export const ENRICH_NEWS_DAYS = 21;
 
+// Live (in-play) betting. Kalshi keeps a tennis match market active while the
+// match is played, and the price moves with the score. The match is in the
+// live window from LIVE_WINDOW_MINUTES before its expected end until
+// LIVE_GRACE_MINUTES after it. Live bets need a larger edge, use a smaller
+// stake cap and have their own open-bet limit.
+export const LIVE_WINDOW_MINUTES = 210;
+export const LIVE_GRACE_MINUTES = 30;
+export const LIVE_MAX_MINUTES_AFTER = 360;
+export const LIVE_MIN_EDGE = 0.06;
+export const LIVE_MAX_STAKE_FRACTION = 0.04;
+export const LIVE_MAX_OPEN = 12;
+export const LIVE_MIN_VOLUME_CONTRACTS = 5;
+export const LIVE_SERIES_TTL = 45; // seconds between refreshes for a live series
+export const LIVE_PREDICT_SECONDS = 300; // store a live prediction every 5 min
+export const LIVE_FEED_TTL = 900; // score feed cache; free plan allows 100 calls/day
+
 export const BOT_POLL_SECONDS = 60;
 export const CYCLE_SECONDS = 55; // one trading step per minute
 export const PREDICT_SECONDS = 3600; // check the prediction table every 60 min (only changed rows are written)

@@ -48,10 +48,17 @@ function render(state) {
     brier === null
       ? "no results yet"
       : `Model Brier ${brier.toFixed(3)} · Market Brier ${mktBrier === null || mktBrier === undefined ? "n/a" : mktBrier.toFixed(3)} · ${state.learning.samples} calls`;
+  const liveCalls = state.learning.live_samples
+    ? ` · ${state.learning.live_samples} live calls (model Brier ${Number(state.learning.live_brier).toFixed(3)} vs market ${
+        state.learning.live_market_brier === null || state.learning.live_market_brier === undefined
+          ? "n/a"
+          : Number(state.learning.live_market_brier).toFixed(3)
+      })`
+    : ` · no resolved live calls yet`;
   $("learningFoot").textContent =
     `Skill weight ${Number(state.learning.skill_weight || 0).toFixed(2)} ` +
     `(raw ${Number(state.learning.skill_raw || 0).toFixed(2)}, t ${Number(state.learning.skill_t || 0).toFixed(2)}, n=${state.learning.fit_n || 0}) · ` +
-    `${state.learning.samples} resolved predictions · ${state.learning.rated_players} rated players. ` +
+    `${state.learning.samples} resolved predictions${liveCalls} · ${state.learning.rated_players} rated players. ` +
     `White line = observed win rate, bar = model, and the market price is in the tooltip.`;
 
   renderOpenBets(state.open_bets);
@@ -62,9 +69,11 @@ function render(state) {
 
   const p = state.params;
   $("paramsLine").textContent =
-    `Rules: edge ≥ ${fmtPct(p.min_edge, 1)} · price ${fmtPct(p.min_price)}–${fmtPct(p.max_price)} · ` +
-    `quarter Kelly capped at ${fmtPct(p.max_stake_fraction)} of equity · max ${p.max_open_bets} open bets · ` +
-    `pre-match only (${Math.round(p.min_minutes_to_close / 60)}h before market close) · ` +
+    `Rules: edge ≥ ${fmtPct(p.min_edge, 1)} pre-match, ${fmtPct(p.live_min_edge || 0.06, 1)} live · price ${fmtPct(p.min_price)}–${fmtPct(p.max_price)} · ` +
+    `quarter Kelly capped at ${fmtPct(p.max_stake_fraction)} (live ${fmtPct(p.live_max_stake_fraction || 0.04)}) · ` +
+    `max ${p.max_open_bets} open bets (${p.live_max_open || 12} live) · ` +
+    `pre-match from ${Math.round(p.min_minutes_to_close / 60)}h before the expected end · ` +
+    `live window ${Math.round(((p.live_window_minutes || 210) / 60) * 10) / 10}h before the expected end to +${p.live_grace_minutes || 30}min · ` +
     `edge is net of the Kalshi fee · sell at +${fmtPct(p.take_profit_return, 0)} when the edge is gone, ` +
     `or at +${fmtPct(p.take_profit_min || 0, 0)} when momentum and the edge are gone · ` +
     `hard trail from +${fmtPct(p.trailing_start || 0, 0)} gives back ${fmtPct(p.trailing_giveback || 0, 0)} · ` +

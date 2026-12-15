@@ -14,6 +14,7 @@
     { "name": "model.js", "type": "esm", "path": "model.js" },
     { "name": "feed.js", "type": "esm", "path": "feed.js" },
     { "name": "trading.js", "type": "esm", "path": "trading.js" },
+    { "name": "livefeed.js", "type": "esm", "path": "livefeed.js" },
     { "name": "live.js", "type": "esm", "path": "live.js" },
     { "name": "state.js", "type": "esm", "path": "state.js" }
   ],

@@ -26,6 +26,12 @@ export const SOURCES = [
     licence: "BBC terms, headline links only",
     url: NEWS_URL,
   },
+  {
+    name: "Live Tennis API (optional)",
+    use: "live match status and score line when LIVETENNIS_API_KEY is set",
+    licence: "Live Tennis API terms",
+    url: "https://livetennisapi.com",
+  },
 ];
 
 // Headlines -> injury and withdrawal flags for players in the live feed.

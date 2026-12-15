@@ -10,6 +10,10 @@ import {
   ELO_K,
   ELO_MIN_MATCHES,
   ELO_START,
+  LIVE_FEED_TTL,
+  LIVE_MAX_OPEN,
+  LIVE_PREDICT_SECONDS,
+  LIVE_SERIES_TTL,
   LOG_KEEP,
   MAX_OPEN_BETS,
   MODEL_VERSION,
@@ -24,6 +28,7 @@ import { botSettings, ensureSchema, logStatement, many, nowIso, round, settingSt
 import { surfaceFor } from "./context.js";
 import { groupEvents } from "./feed.js";
 import { budgetLeft, getJson, MAX_CALLS, resetCalls } from "./kalshi.js";
+import { annotateLive, fetchLiveMatches, seriesHasLiveWindow } from "./livefeed.js";
 import { calibratedProb, evaluate, fitSkillWeight, skillFor } from "./model.js";
 import { feeCents, playerKey, playerName, quote, skillFromFutures } from "./pricing.js";
 import { CONTEXT_QUERIES, contextFor, contextStoreFromRows, h2hFor, skillAdjustment } from "./signals.js";
@@ -36,6 +41,7 @@ const MODEL_CACHE_MS = 30000;
 const MAX_FEED_REFRESH = 4;
 const SEED_RETRY = 120;
 const SETTLE_SERIES_PER_STEP = 3;
+const LIVE_FEED_KEY = "live-tennis";
 
 const TENNIS_WORDS = ["tennis", "atp", "wta", "itf", "challenger", "davis cup", "united cup", "laver cup", "six kings"];
 const PROP_WORDS = [
@@ -286,6 +292,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   next.last_cycle = stamp;
   next.cycles = (Number(bot.cycles || settings.cycles || 0) || 0) + 1;
   next.predicted_at = Number(bot.predicted_at || settings.predicted_at || 0) || 0;
+  next.live_predicted_at = Number(bot.live_predicted_at || settings.live_predicted_at || 0) || 0;
   next.snapshot_ts = Number(bot.snapshot_ts || settings.snapshot_ts || 0) || 0;
 
   // Claim this minute and persist refreshed price snapshots in one batch.
@@ -296,7 +303,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     ["SELECT ticker, ts, since, cursor FROM seed_series", []],
     ["SELECT * FROM bets ORDER BY id", []],
     [
-      "SELECT market_ticker, event_ticker, tour, event_title, player, side_skill_diff, model_prob, market_price, market_prob, close_time, outcome FROM predictions",
+      "SELECT market_ticker, event_ticker, tour, event_title, player, side_skill_diff, model_prob, market_price, market_prob, is_live, close_time, outcome FROM predictions",
       [],
     ],
     ["SELECT event_ticker FROM settled_events", []],
@@ -753,13 +760,21 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     sold += 1;
   }
 
-  // --- store the model price of every open match (changed rows only) ---
+  // --- store the model price of open matches (changed rows only) ---
+  // All rows are checked every hour; live rows every 5 minutes, so the
+  // prediction table holds live calls and their price as the match runs.
   const publishedAt = Number(next.predicted_at) || 0;
-  if (now - publishedAt >= PREDICT_SECONDS) {
+  const livePublishedAt = Number(next.live_predicted_at) || 0;
+  const fullDue = now - publishedAt >= PREDICT_SECONDS;
+  const liveDue = now - livePublishedAt >= LIVE_PREDICT_SECONDS;
+  if (fullDue || liveDue) {
     let written = 0;
     for (const row of data.matches || []) {
       if (!row.event_ticker || !row.player) continue;
+      const isLive = row.live ? 1 : 0;
+      if (!fullDue && !isLive) continue;
       const old = predByTicker.get(row.ticker);
+      const oldLive = Number(old && old.is_live ? old.is_live : 0);
       const title = row.event_title || `${row.player} match`;
       if (
         old &&
@@ -768,19 +783,21 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
         (old.close_time ?? null) === (row.close_time ?? null) &&
         near(old.side_skill_diff, row.skill_diff, 0.005) &&
         near(old.model_prob, row.model_prob, 0.002) &&
-        near(old.market_price, row.mid, 0.5)
+        near(old.market_price, row.mid, 0.5) &&
+        oldLive === isLive
       ) {
         continue;
       }
       writes.push(
         env.DB.prepare(
           `INSERT INTO predictions(market_ticker, event_ticker, tour, event_title, player, opponent,
-              side_skill_diff, model_prob, market_price, market_prob, close_time, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              side_skill_diff, model_prob, market_price, market_prob, is_live, close_time, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(market_ticker) DO UPDATE SET
               event_title = excluded.event_title, player = excluded.player, opponent = excluded.opponent,
               side_skill_diff = excluded.side_skill_diff, model_prob = excluded.model_prob,
               market_price = excluded.market_price, market_prob = excluded.market_prob,
+              is_live = excluded.is_live,
               close_time = excluded.close_time, updated_at = excluded.updated_at`
         ).bind(
           row.ticker,
@@ -793,6 +810,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
           row.model_prob,
           row.mid,
           row.market_prob,
+          isLive,
           row.close_time,
           stamp
         )
@@ -808,12 +826,14 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
         model_prob: row.model_prob,
         market_price: row.mid,
         market_prob: row.market_prob,
+        is_live: isLive,
         close_time: row.close_time,
       });
       storedPrice.set(row.ticker, row.mid);
       storedProb.set(row.ticker, row.model_prob);
     }
-    next.predicted_at = now;
+    if (fullDue) next.predicted_at = now;
+    if (liveDue) next.live_predicted_at = now;
     if (written) addLog("info", `Priced ${written} open tennis market(s)`);
   }
 
@@ -875,6 +895,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
 
   // --- place paper bets ---
   let placed = 0;
+  let livePlaced = 0;
   const openValueNow = () => {
     let value = 0;
     for (const bet of betRows) {
@@ -886,6 +907,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     return value;
   };
   let openCount = betRows.filter((bet) => bet.status === "open").length;
+  let openLiveCount = betRows.filter((bet) => bet.status === "open" && Number(bet.is_live || 0) === 1).length;
   if (openCount < MAX_OPEN_BETS) {
     const usedEvents = new Set(betRows.map((bet) => bet.event_ticker));
     const betMarkets = new Set(betRows.map((bet) => bet.market_ticker));
@@ -904,18 +926,20 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
       let best = null;
       for (const row of rows) {
         if (row.model_prob === null || row.model_prob === undefined) continue;
-        const candidate = evaluate(row, row.model_prob, equity);
+        const candidate = evaluate(row, row.model_prob, equity, { live: Boolean(row.live) });
         if (candidate && (!best || candidate.edge > best.edge)) best = { ...candidate, row };
       }
       if (!best || betMarkets.has(best.row.ticker)) continue;
+      const isLive = Boolean(best.row.live);
+      if (isLive && openLiveCount >= LIVE_MAX_OPEN) continue;
       const debit = round(best.cost + best.fee, 4);
       if (debit > cash) continue;
       const title = rows[0].event_title || `${best.row.player} match`;
       writes.push(
         env.DB.prepare(
           `INSERT OR IGNORE INTO bets(created_at, event_ticker, market_ticker, tour, event_title, player,
-              side, price, contracts, cost, fee, model_prob, edge, status, last_cents, peak_cents, model_version)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)`
+              side, price, contracts, cost, fee, model_prob, edge, status, last_cents, peak_cents, model_version, is_live)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)`
         ).bind(
           stamp,
           eventTicker,
@@ -932,7 +956,8 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
           best.edge,
           best.price_cents,
           best.price_cents,
-          MODEL_VERSION
+          MODEL_VERSION,
+          isLive ? 1 : 0
         )
       );
       cash = round(cash - debit, 4);
@@ -948,7 +973,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
       const edgeText = `${best.edge >= 0 ? "+" : ""}${(best.edge * 100).toFixed(1)}%`;
       addLog(
         "bet",
-        `BET ${title}: ${best.side.toUpperCase()} ${best.contracts}x ${best.row.player} @ ${Math.round(
+        `${isLive ? "LIVE BET" : "BET"} ${title}: ${best.side.toUpperCase()} ${best.contracts}x ${best.row.player} @ ${Math.round(
           best.price_cents
         )}c | model ${(best.model_prob * 100).toFixed(1)}% vs ${(best.price * 100).toFixed(1)}% (edge ${edgeText}) | balance $${cash.toFixed(
           2
@@ -974,8 +999,13 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
         last_cents: best.price_cents,
         peak_cents: best.price_cents,
         model_version: MODEL_VERSION,
+        is_live: isLive ? 1 : 0,
       });
       openCount += 1;
+      if (isLive) {
+        openLiveCount += 1;
+        livePlaced += 1;
+      }
       placed += 1;
       const mark = best.row.mid === null || best.row.mid === undefined ? best.price * 100 : best.row.mid;
       const share = best.side === "yes" ? mark / 100 : 1 - mark / 100;
@@ -1020,6 +1050,10 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   next.signal_markets = data.counts.signal_markets || 0;
   next.form_known = data.counts.form_known || 0;
   next.open_markets = data.counts.match_markets || 0;
+  next.live_markets = data.counts.live_markets || 0;
+  next.live_events = data.counts.live_events || 0;
+  next.live_score_events = data.counts.live_score_events || 0;
+  next.live_feed = data.counts.live_feed || "off";
   next.priced_markets = data.counts.priced_markets || 0;
   next.unrated_markets = data.counts.unrated_markets || 0;
   next.doubles_markets = data.counts.doubles_markets || 0;
@@ -1037,7 +1071,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     await env.DB.batch(writes.slice(start, start + chunk));
   }
 
-  return { bot: next, summary: { placed, settled, sold, legacy_closed: legacyClosed, enrich: null } };
+  return { bot: next, summary: { placed, live_placed: livePlaced, settled, sold, legacy_closed: legacyClosed, enrich: null } };
 }
 
 // Build the live feed, price every market and (when the minute is due) run one
@@ -1101,6 +1135,31 @@ export async function buildLive(env, options = {}) {
     );
   };
 
+  // Live match state. With a score API key, read live status and scores; the
+  // answer is cached for LIVE_FEED_TTL seconds so the free plan's 100 calls a
+  // day hold. Without a key, the clock window alone marks live matches.
+  let liveRows = [];
+  let liveFeedStatus = "off";
+  const liveKey = String(env.LIVETENNIS_API_KEY || "").trim();
+  const liveHit = snapshots.get(LIVE_FEED_KEY);
+  if (liveKey) {
+    const ttl = Number(env.LIVE_FEED_TTL ?? LIVE_FEED_TTL);
+    if (liveHit && now - liveHit.ts < ttl && Array.isArray(liveHit.value)) {
+      liveRows = liveHit.value;
+      liveFeedStatus = "ok";
+    } else {
+      try {
+        liveRows = await fetchLiveMatches(liveKey);
+        saveCache(LIVE_FEED_KEY, liveRows);
+        liveFeedStatus = "ok";
+      } catch (err) {
+        errors.push(`live tennis: ${err.message}`);
+        liveRows = liveHit && Array.isArray(liveHit.value) ? liveHit.value : [];
+        liveFeedStatus = liveRows.length ? "stale" : "error";
+      }
+    }
+  }
+
   // Series list (6 h cache, one call).
   let series = [];
   const listHit = snapshots.get("series-list");
@@ -1157,17 +1216,22 @@ export async function buildLive(env, options = {}) {
     futuresAge = now - futuresHit.ts;
   }
 
-  // Refresh the stalest match series (a few per step).
+  // Refresh the stalest match series (a few per step). A series with a match
+  // in the live window is refreshed every minute, and first, so live prices
+  // are fresh enough to bet on.
   const stale = series
     .map((item) => {
       const hit = snapshots.get(`series/${item.ticker}`);
-      return { item, age: hit ? now - hit.ts : null };
+      const liveSeries = hit ? seriesHasLiveWindow(hit.value, now) : false;
+      const ttl = liveSeries ? LIVE_SERIES_TTL : SERIES_TTL;
+      return { item, age: hit ? now - hit.ts : null, liveSeries, ttl };
     })
-    .filter((entry) => entry.age === null || entry.age >= SERIES_TTL)
-    .sort((a, b) => (b.age ?? 1e9) - (a.age ?? 1e9))
-    .slice(0, refreshLimit);
+    .filter((entry) => entry.age === null || entry.age >= entry.ttl)
+    .sort((a, b) => Number(b.liveSeries) - Number(a.liveSeries) || (b.age ?? 1e9) - (a.age ?? 1e9));
+  const liveStale = stale.some((entry) => entry.liveSeries);
+  const refreshPicks = stale.slice(0, refreshLimit + (liveStale ? 1 : 0));
   let refreshed = 0;
-  for (const entry of stale) {
+  for (const entry of refreshPicks) {
     // Leave calls for settlement and the seed.
     if (budgetLeft() <= 3) break;
     const ticker = entry.item.ticker;
@@ -1206,6 +1270,13 @@ export async function buildLive(env, options = {}) {
     matches: events.flatMap((event) => event.rows),
     futures: futuresRows,
   };
+  // Mark live matches before pricing, so the model and the bet rule see them.
+  const liveCounts = annotateLive(data.matches, liveRows, now);
+  data.counts.live_markets = liveCounts.live_markets;
+  data.counts.live_events = liveCounts.live_events;
+  data.counts.live_score_events = liveCounts.score_events;
+  data.counts.live_series = liveCounts.live_series;
+  data.counts.live_feed = liveFeedStatus;
   data.counts.futures_markets = futuresRows.length;
   data.counts.futures_age_seconds = futuresAge;
   data.counts.KXATP = futuresRows.filter((row) => row.tour === "ATP").length;

@@ -88,10 +88,14 @@ the secret it falls back to its D1 binding.
    calibration is close to the market, so the bot can bet on favorites and underdogs
    and it only bets when the price differs enough from the calibrated model.
 4. **Stake** is quarter Kelly, capped at 5% of equity per bet. At most 25 open bets.
-5. **Settlement** uses the market result from Kalshi. Every prediction is stored with
+5. **Live betting.** Kalshi keeps a tennis match market active during play. The bot
+   also bets in the live window: from 3.5 h before the expected end until 30 min
+   after it. Live bets need a net edge of at least 6c, use a 4% stake cap and have
+   their own limit of 12 open bets. See **Live (in-play) betting** below.
+6. **Settlement** uses the market result from Kalshi. Every prediction is stored with
    the market price, so the model Brier score, the market Brier score and the
    calibration can be compared later.
-6. **Exits.** An open bet is sold before the result in four cases:
+7. **Exits.** An open bet is sold before the result in four cases:
    - **Stop loss** at −60% of the money at risk.
    - **Hard trailing stop**: once the position has been up +20%, sell when the return
      falls 10 points from its peak (the peak is tracked on every step).
@@ -100,13 +104,45 @@ the secret it falls back to its D1 binding.
      step (negative momentum) and the model edge has gone (under 5c).
    While the model still sees 5c or more of edge the bot holds, unless the hard
    trailing stop fires.
-7. **Model recalibration and legacy bets.** The bot stores the de-vigged market
+8. **Model recalibration and legacy bets.** The bot stores the de-vigged market
    probability with every prediction. When the fitted skill weight changes, it
    rewrites `model_prob` and `market_prob` of stored predictions, so the calibration
    and Brier stats reflect the calibrated model, not earlier coin-flip values. Each
    new bet is tagged with the model version. Open bets without that tag are old
    fake-edge bets: the bot closes them at the live exit price, or voids them and
    returns the stake when no live price exists.
+
+## Live (in-play) betting
+
+Kalshi keeps a tennis match market active while the match is played, and the price
+moves with the score. The bot bets in that window too.
+
+- **Live window.** A match is live from `LIVE_WINDOW_MINUTES` (210 min, 3.5 h) before
+  its expected end until `LIVE_GRACE_MINUTES` (30 min) after it. Kalshi's expected
+  expiration is close to the real end of a match (on recent settled tennis markets
+  the median was 17 min before settlement), so this covers most of the in-play
+  phase. Pre-match bets still need at least 4 h before the expected end.
+- **Live rules.** Live bets need a larger net edge (`LIVE_MIN_EDGE`, 6c), a smaller
+  stake cap (`LIVE_MAX_STAKE_FRACTION`, 4% of equity) and at least
+  `LIVE_MIN_VOLUME_CONTRACTS` (5) contracts of volume. At most `LIVE_MAX_OPEN`
+  (12) live bets are open at once. The model is the same: de-vigged market price
+  plus the fitted, shrunk skill tilt (at most 12c). When the stronger player falls
+  behind, the price drops and the model can show a live edge.
+- **Fresh live prices.** A series with a match in the live window is cached for
+  `LIVE_SERIES_TTL` (45 s) instead of 180 s and is refreshed first, so live prices
+  stay close to the exchange. Live bets keep the same exit rules (stop loss,
+  trailing stop, take profit, momentum take profit).
+- **Live score feed (optional).** Kalshi gives prices, not the score. If the site has
+  a `LIVETENNIS_API_KEY` secret (Live Tennis API, free plan: 100 calls a day, 30 a
+  minute, no card), the Worker reads `GET /matches?status=live` once every
+  `LIVE_FEED_TTL` (900 s) seconds, matches the players to the Kalshi event and shows
+  the score line on the dashboard and board. It marks those matches live and can keep
+  a long match live up to 6 h after its expected end. Without the key, the clock
+  window marks live matches and the Worker makes no extra request.
+- **Live predictions.** The prediction table has an `is_live` flag and refreshes live
+  match rows every 5 minutes (`LIVE_PREDICT_SECONDS`). The dashboard reports the live
+  Brier score and the live sample count. Each live bet has `is_live = 1` and shows a
+  LIVE badge.
 
 ## Extra data beyond Kalshi
 
@@ -132,6 +168,8 @@ Sources, shown on the dashboard too:
   is a long-run record, not a count of this season's matches.
 - [BBC Sport tennis feed](https://feeds.bbci.co.uk/sport/tennis/rss.xml), headlines and
   links only.
+- [Live Tennis API](https://livetennisapi.com) (optional), live match status and score
+  line when `LIVETENNIS_API_KEY` is set.
 
 The engine reads one archive file per step (`/api/enrich`), so the Worker's outbound
 call budget holds. Four files cover both tours for this year and last year. Each file
@@ -142,16 +180,20 @@ matches to the counts again.
 
 - **No result is guaranteed.** The model can be wrong; the bot is built to record and
   measure that, not to promise wins.
-- **No live tennis scores.** Sports data APIs were blocked from the server, so the bot
-  cannot tell when a match has started. It only takes positions at least 4 hours before
-  the market closes (`MIN_MINUTES_TO_CLOSE`), which is before most matches end.
+- **Live status without the score key is a clock window.** Kalshi does not say when a
+  match starts. Without `LIVETENNIS_API_KEY`, the bot marks a match live from its
+  expected end time. A delayed or very long match can be outside that window, and a
+  match that has not started yet can sit inside it. With the key, the score feed gives
+  the real status and score line.
 - **Kalshi lists no tennis match markets in some weeks.** When that happens the live
   card says zero and the bot places no bets. It polls every 60 s until markets appear.
 - **Surface is unknown for many lower-tier events.** The archive and the known list do
   not name every ITF and Challenger venue, so those matches get no surface adjustment.
   The dashboard shows the count instead of guessing.
-- **No live in-match data.** The bot cannot see a score, a retirement or a mid-match
-  price move, so an injury flag comes from news, not from the match itself.
+- **In-play prices can be stale and thin.** Live series are refreshed every minute, but
+  the Kalshi price can move before the next read. The live edge rule (6c) and smaller
+  stake cap (4%) allow for that. Without a score feed, the bot cannot see a retirement
+  or an injury inside the match; those flags still come from news.
 - **Some markets stay unpriced.** A player with no settled Kalshi match, or a doubles
   pair, cannot be priced: the model leaves it `—` and never bets on it. The dashboard
   shows how many live singles markets are priced, how many wait for a rating, and how
@@ -166,6 +208,8 @@ the live price board is `site/public/board.html`.
 
 - Equity curve, cash, realized and unrealized P&L, win rate.
 - Open bets marked to the current price, plus closed bets, including ones sold early.
+  Live bets carry a LIVE badge; the live card and board show live matches and the
+  score line when the score feed is on.
 - Rating coverage: how many live singles match markets are priced, how many still wait
   for a rating, how many doubles are left out, and how many series the Elo seed finished.
 - "Model vs market" table for every tennis market the bot prices.
@@ -201,9 +245,9 @@ site/config.js           rules and constants, the same values as app/config.py
 site/db.js               tables and storage: Neon Postgres over HTTP, D1 fallback
 site/pricing.js          the one price reader plus futures strength
 site/model.js            Elo, provisional skill, market-prior win probability, skill fit and the bet rule
+site/livefeed.js         live window, optional live score feed and player matching
 site/live.js             the one-request engine step: load, price, settle, seed, trade, write
 site/feed.js             group cached markets into match events
-site/model.js            Elo skill, win probability and the bet rule
 site/trading.js          exit rules: stop loss, hard trailing stop and take profit
 site/state.js            dashboard state, CSV export, health
 site/test_engine.mjs     runs the engine against real Kalshi data on node:sqlite
@@ -362,7 +406,15 @@ All are environment variables; defaults in `app/config.py` and `site/config.js`.
 | `KELLY_FRACTION` | 0.25 | Fraction of full Kelly |
 | `MAX_STAKE_FRACTION` | 0.05 | Max equity share per bet |
 | `MAX_OPEN_BETS` | 25 | Concurrent open bets |
-| `MIN_MINUTES_TO_CLOSE` | 240 | Pre-match safety window |
+| `MIN_MINUTES_TO_CLOSE` | 240 | Pre-match safety window (live bets use the live window) |
+| `LIVE_MIN_EDGE` | 0.06 | Minimum net edge (after fee) for a live bet |
+| `LIVE_MAX_STAKE_FRACTION` | 0.04 | Max equity share per live bet |
+| `LIVE_MAX_OPEN` | 12 | Concurrent live bets |
+| `LIVE_WINDOW_MINUTES` / `LIVE_GRACE_MINUTES` | 210 / 30 | Live window before and after the expected match end |
+| `LIVE_SERIES_TTL` | 45 | Price cache for a series with a live match (seconds) |
+| `LIVE_PREDICT_SECONDS` | 300 | Store live predictions every 5 minutes |
+| `LIVETENNIS_API_KEY` | (empty) | Optional Live Tennis API key for live status and scores |
+| `LIVE_FEED_TTL` | 900 | Seconds between live score feed reads |
 | `TAKE_PROFIT_RETURN` | 0.25 | Sell a paper bet at +25% once the edge is gone |
 | `TAKE_PROFIT_MIN` | 0.05 | Momentum take profit needs at least +5% |
 | `TRAILING_START` / `TRAILING_GIVEBACK` | 0.20 / 0.10 | Hard trailing stop: arm at +20%, sell 10 points below the peak |
