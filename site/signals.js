@@ -15,7 +15,7 @@ import {
   CONTEXT_SURFACE_MIN_MATCHES,
   CONTEXT_SURFACE_WEIGHT,
 } from "./config.js";
-import { all, round } from "./db.js";
+import { round } from "./db.js";
 import { key } from "./context.js";
 
 const clamp = (value, limit) => Math.max(-limit, Math.min(limit, value));
@@ -134,15 +134,19 @@ export function h2hFor(store, name, opponent, tour) {
   return null;
 }
 
-let cache = { ts: 0, store: null };
+// The six reads behind the context store. The engine step runs them in the
+// same round trip as the rating and settings reads.
+export const CONTEXT_QUERIES = [
+  ["SELECT player_key, tour, surface, matches, wins FROM player_surface", []],
+  ["SELECT player_key, tour, rank, hand, height, age FROM player_meta", []],
+  ["SELECT player_key, tour, day, result FROM player_recent", []],
+  ["SELECT player_key, tour, headline, ts FROM player_news", []],
+  ["SELECT a_key, b_key, tour, a_wins, b_wins FROM h2h", []],
+  ["SELECT name, surface FROM surface_names", []],
+];
 
-export function resetContextCache() {
-  cache = { ts: 0, store: null };
-}
-
-// Every extra-data row, read at most every 30 seconds.
-export async function loadContext(env, ttl = 30000) {
-  const store = {
+function emptyContextStore() {
+  return {
     surface: new Map(),
     meta: new Map(),
     recent: new Map(),
@@ -150,16 +154,10 @@ export async function loadContext(env, ttl = 30000) {
     h2h: new Map(),
     names: new Map(),
   };
-  if (!env || !env.DB) return store;
-  if (cache.store && Date.now() - cache.ts < ttl) return cache.store;
-  const [surface, meta, recent, news, h2h, names] = await Promise.all([
-    all(env, "SELECT player_key, tour, surface, matches, wins FROM player_surface"),
-    all(env, "SELECT player_key, tour, rank, hand, height, age FROM player_meta"),
-    all(env, "SELECT player_key, tour, day, result FROM player_recent"),
-    all(env, "SELECT player_key, tour, headline, ts FROM player_news"),
-    all(env, "SELECT a_key, b_key, tour, a_wins, b_wins FROM h2h"),
-    all(env, "SELECT name, surface FROM surface_names"),
-  ]);
+}
+
+export function contextStoreFromRows([surface = [], meta = [], recent = [], news = [], h2h = [], names = []]) {
+  const store = emptyContextStore();
   for (const row of surface) {
     const id = `${row.player_key}|${row.tour}`;
     if (!store.surface.has(id)) store.surface.set(id, new Map());
@@ -180,6 +178,6 @@ export async function loadContext(env, ttl = 30000) {
     store.h2h.set(`${row.a_key}|${row.b_key}|${row.tour}`, { a: Number(row.a_wins), b: Number(row.b_wins) });
   }
   for (const row of names) store.names.set(row.name, row.surface);
-  cache = { ts: Date.now(), store };
   return store;
 }
+

@@ -12,8 +12,8 @@ No real money is used and no orders are sent. The Kalshi API is read-only here.
 - Live JSON: <https://kalshi-tennis-board-zyqsta.freebuff.site/api/live>
 - One engine step: <https://kalshi-tennis-board-zyqsta.freebuff.site/api/tick>
 
-The site runs the same paper-bet engine as this repo, in a Worker with D1 storage.
-See **The engine on the site** below.
+The site runs the same paper-bet engine as this repo, in a Worker with Neon Postgres
+storage (the same database as the local bot). See **The engine on the site** below.
 
 ## Run it
 
@@ -41,7 +41,9 @@ it, it uses the local SQLite file `data/bot.db`.
 - `neon.ts` holds the branch policy. `neon deploy` applies it and writes the
   branch variables (`DATABASE_URL`, `DATABASE_URL_UNPOOLED`, ...) into
   `.env.local`. The app reads `.env.local` at start-up; real environment
-  variables win.
+  variables win. Freebuff rewrites `.env.local` from the project secrets, so if
+  `DATABASE_URL` is missing there, run `npx neon@latest deploy` again before
+  `npm start`; without it the app falls back to SQLite.
 - `app/db.py` uses `psycopg` when `DATABASE_URL` is set and SQLite otherwise.
   The same SQL runs on both; tables are created at start-up.
 - `scripts/selftest.py` does not set `DATABASE_URL`, so the self-test stays on
@@ -56,8 +58,9 @@ npm run build                       # syntax check and import check
 npm start                           # http://localhost:3000
 ```
 
-The published site under `site/` still runs its own Worker and D1 database,
-not this Postgres database.
+The published site under `site/` runs its own Worker and uses this same Postgres
+database when the site has a `DATABASE_URL` secret (Sites → Secrets). Without
+the secret it falls back to its D1 binding.
 
 ## How it decides
 
@@ -80,7 +83,7 @@ not this Postgres database.
 5. **Settlement** uses the market result from Kalshi. Every prediction is stored, so
    calibration and Brier score can be checked later.
 6. **Exits.** An open bet is sold before the result in two cases: a **stop loss** at
-   −40% of the money at risk, or a **take profit** at +25% once the model edge has
+   −60% of the money at risk, or a **take profit** at +25% once the model edge has
    gone (under 5c). While the model still sees 5c or more of edge the bot holds.
 
 ## Extra data beyond Kalshi
@@ -91,7 +94,7 @@ four small, capped adjustments to player strength:
 | Signal | Where it comes from | How the model uses it |
 | --- | --- | --- |
 | Court surface | Tournament name in the Kalshi rules text, then a known-tournament list and the imported tournament table | A player's win rate on this surface against his overall win rate, shrunk by sample size, at most ±0.35 logit |
-| Form and fatigue | Dated results in D1, from the Kalshi history seed and every settlement | Last 10 results (shown only) and matches in the last 14 days: each match above 4 costs 0.12 logit, up to 0.36 |
+| Form and fatigue | Dated results in the database, from the Kalshi history seed and every settlement | Last 10 results (shown only) and matches in the last 14 days: each match above 4 costs 0.12 logit, up to 0.36 |
 | Injury or withdrawal | BBC Sport tennis headlines | A named player in an injury or withdrawal story loses 0.35 logit for 21 days |
 | Head-to-head | Match archive plus settled Kalshi events | Three meetings or more move strength toward the better record, at most ±0.2 logit |
 
@@ -109,7 +112,9 @@ Sources, shown on the dashboard too:
   links only.
 
 The engine reads one archive file per step (`/api/enrich`), so the Worker's outbound
-call budget holds. Four files cover both tours for this year and last year.
+call budget holds. Four files cover both tours for this year and last year. Each file
+is applied once; a later step skips it, because a second read would add the same
+matches to the counts again.
 
 ## Honest limits
 
@@ -157,22 +162,25 @@ the live price board is `site/public/board.html`.
 
 ## Deploy the site
 
-The site lives in `site/` and is a Cloudflare Worker plus static files. It needs one
-D1 database, bound as `DB`, in both the preview and the production environment.
+The site lives in `site/` and is a Cloudflare Worker plus static files. It keeps
+its state in Neon Postgres when the site has a `DATABASE_URL` secret (Sites →
+Secrets). Without the secret it uses its D1 binding `DB`, which preview and
+production still have. The Worker talks to Postgres over Neon's HTTP SQL endpoint,
+so it needs no npm package.
 
 ```
 site/manifest.json       Worker entrypoint, module list and assets folder
 site/worker.js           routes: Kalshi reads, live feed, state, tick, CSV export
 site/kalshi.js           read-only Kalshi client with the call budget
-site/feed.js             series discovery and per-series snapshots in D1
+site/feed.js             series discovery and per-series snapshots in the database
 site/config.js           rules and constants, the same values as app/config.py
-site/db.js               D1 tables and storage helpers
+site/db.js               tables and storage: Neon Postgres over HTTP, D1 fallback
 site/pricing.js          the one price reader plus futures strength
 site/model.js            Elo, provisional skill, win probability and the bet rule
-site/settle.js           settle paper bets from the Kalshi result
-site/seeding.js          Elo seed from settled matches, two series per step
-site/trading.js          predictions, bets, take profit, stop loss, snapshots
-site/engine.js           one trading step per request
+site/live.js             the one-request engine step: load, price, settle, seed, trade, write
+site/feed.js             group cached markets into match events
+site/model.js            Elo skill, win probability and the bet rule
+site/trading.js          exit rules: stop loss and take profit
 site/state.js            dashboard state, CSV export, health
 site/test_engine.mjs     runs the engine against real Kalshi data on node:sqlite
 site/public/             index.html (dashboard), board.html, dash-*.js, board.js, CSS
@@ -183,8 +191,10 @@ site/site-id.txt         the site id (not in git)
 Steps:
 
 1. Deploy the site from the Freebuff Sites panel with manifest path
-   `site/manifest.json`. Add a D1 database named `DB` to the preview and to
-   production. The engine creates its tables on the first request.
+   `site/manifest.json`. Add the `DATABASE_URL` secret to production under
+   Sites → Secrets so the Worker uses Neon Postgres. Preview and production still
+   have a D1 database named `DB` as a fallback. The engine creates its tables on
+   the first request.
 2. Deploy to preview first and open
    `https://kalshi-tennis-board-zyqsta-preview.freebuff.site/`. A cold site prices
    `0` markets at first; the engine fills in the series snapshots and the Elo history
@@ -205,34 +215,55 @@ node site/test_engine.mjs
 The Python bot needs a process and a file. A Site has neither: it runs a Worker for
 a request and nothing in between. So the `site/` modules are a port of
 `app/engine.py`, `app/pricing.py`, `app/strategy.py` and `app/ratings.py` that keep
-their state in D1 and run one **step** per request, at most once a minute:
+their state in Neon Postgres (or D1 without the secret) and run one **step** per
+request, at most once a minute:
 
 1. Read futures markets (KXATP, KXWTA) and turn the prices into player strength.
-2. Settle open paper bets from the Kalshi result.
+2. Settle open paper bets and stored predictions. An active market carries the outer
+   deadline in `close_time` (often a week out) and the expected match end in
+   `expected_expiration_time`; the price reader uses the expected end for the 4-hour
+   bet window. Settlement does not wait for that time: each step reads the newest
+   settled markets of three series (rotating through the list, series with open bets
+   first) and settles every result it finds, including matches that ended early.
 3. Seed Elo from settled tennis results: two series per step, three pages of 1,000
    settled markets each, taken from the calls the price refresh leaves free. Series
    with unrated open matches go first, and each series keeps its page cursor so the
    next step reads deeper history.
 4. Sell an open bet on a stop loss or on a take profit whose edge has gone.
 5. Price every open match with the same `quote()` and model as the board, then
-   place paper bets: edge of 7c or more, 10c to 85c, quarter Kelly, at most 5 open
+   place paper bets: edge of 7c or more, 10c to 85c, quarter Kelly, at most 25 open
    bets, one per match, only 4 hours or more before close.
 6. Write a bankroll snapshot and the activity log.
 7. Read the extra data when it is due: the tennis news every 30 minutes, one archive
-   file per step. The files refresh once a day.
+   file per step. Each archive file is applied once.
 
 Same rules, same prices, same $20 paper bankroll as the local bot. What is
 different on the site, and why:
 
+- **Storage: Neon Postgres.** With the `DATABASE_URL` secret, every query goes to
+  Neon over its HTTP SQL endpoint. A batch of writes is one HTTP transaction, so a
+  step stays well inside the Worker request limit. Neon has no row-write limit
+  (Free plan: 1 GB storage, 100 CU-hours of compute and 5 GB of transfer a month).
+  The database is the same one the local bot uses, so the site and the local bot
+  share bets, predictions and ratings; run only one of them at a time.
+  Without the secret, the engine falls back to D1. The Workers Free plan allows
+  100,000 rows written per day there, so the engine still keeps its counters in one
+  JSON settings row, checks the prediction table every 60 minutes, and writes only
+  rows whose price, model probability or match details changed.
 - **One step per request, driven from outside.** Sites has no cron and no daemon.
   `.github/workflows/tick.yml` calls `GET /api/tick` every 5 minutes and then
   `GET /api/enrich` for one extra-data file, and a page view or the dashboard poll also
   runs a step. GitHub can delay a scheduled job and turns
   the schedule off after 60 days without repo activity; open the Actions tab and
   re-enable it if that happens.
-- **One Worker call can make about 20 Kalshi requests.** Prices are cached in D1 per
-  series (6 series refreshed per step), and the history seed gets the calls the
-  refresh leaves free.
+- **One Worker invocation has a budget of about 20 outbound requests, and Kalshi
+  calls and Neon HTTP calls count the same.** One step fits in that: it reads what
+  it needs in one Neon batch, makes at most 12 Kalshi calls (4 futures, 4 series
+  price refreshes, up to 2 settlement events, the rest for the history seed), and
+  sends all of its writes as one or two transactions. A time with lots of missing
+  series snapshots and futures that need a refresh can still reach the limit; the
+  `/api/state` and `/api/tick` responses carry `x-db-sends` and `x-kalshi-calls`
+  headers, and a 502 body carries both counts, to show what was used.
 - **Exits are paper too.** A take profit or a stop loss sells at the live bid, pays the
   same fee formula, and is stored as a `sold` bet with its own P&L line.
 - **The Elo history seed is incremental.** The local bot replays about 25,000 settled
@@ -302,9 +333,9 @@ All are environment variables; defaults in `app/config.py` and `site/config.js`.
 | `MIN_PRICE` / `MAX_PRICE` | 0.10 / 0.85 | Allowed price range |
 | `KELLY_FRACTION` | 0.25 | Fraction of full Kelly |
 | `MAX_STAKE_FRACTION` | 0.05 | Max equity share per bet |
-| `MAX_OPEN_BETS` | 5 | Concurrent open bets |
+| `MAX_OPEN_BETS` | 25 | Concurrent open bets |
 | `MIN_MINUTES_TO_CLOSE` | 240 | Pre-match safety window |
 | `TAKE_PROFIT_RETURN` | 0.25 | Sell a paper bet at +25% once the edge is gone |
-| `STOP_LOSS_RETURN` | 0.40 | Sell a paper bet at −40% |
+| `STOP_LOSS_RETURN` | 0.60 | Sell a paper bet at −60% |
 | `HOLD_EDGE` | 0.05 | Edge that keeps a winner in the book |
 | `BETA_DEFAULT` | 1.0 | Starting model scale |

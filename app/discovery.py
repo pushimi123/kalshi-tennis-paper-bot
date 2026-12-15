@@ -129,7 +129,8 @@ def group_events(markets: list[dict]) -> list[dict]:
             continue
         titles = [m.get("_series_title") or "" for m in group["markets"]]
         name_key = tuple(names)
-        close = group["markets"][0].get("close_time")
+        first_market = group["markets"][0]
+        close = first_market.get("expected_expiration_time") or first_market.get("close_time")
         duplicate_key = (name_key, close)
         if duplicate_key in seen:
             kept = seen[duplicate_key]
@@ -144,5 +145,7 @@ def group_events(markets: list[dict]) -> list[dict]:
         ), "_series_title": titles[0] if titles else ""}
         seen[duplicate_key] = entry
         events.append(entry)
-    events.sort(key=lambda e: e["markets"][0].get("close_time") or "")
+    events.sort(
+        key=lambda e: e["markets"][0].get("expected_expiration_time") or e["markets"][0].get("close_time") or ""
+    )
     return events

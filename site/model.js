@@ -1,7 +1,6 @@
 // Player strength and the win probability. This is the port of app/model.py and
 // the skill part of app/ratings.py, plus the bet rule from app/strategy.py.
 import {
-  BETA_DEFAULT,
   ELO_BLEND,
   ELO_MIN_MATCHES,
   ELO_START,
@@ -14,21 +13,8 @@ import {
   MIN_STAKE,
   MIN_VOLUME_CONTRACTS,
 } from "./config.js";
-import { surfaceFor } from "./context.js";
-import { contextFor, h2hFor, loadContext, skillAdjustment } from "./signals.js";
-import { all, getSetting, round } from "./db.js";
-import { feeCents, playerKey, predict, sigmoid, skillFromFutures } from "./pricing.js";
-
-export { sigmoid, predict };
-
-export async function loadElo(env) {
-  const rows = await all(env, "SELECT player_key, tour, rating, matches FROM elo");
-  const map = new Map();
-  for (const row of rows) {
-    map.set(`${row.player_key}|${row.tour}`, { rating: Number(row.rating), matches: Number(row.matches) });
-  }
-  return map;
-}
+import { round } from "./db.js";
+import { feeCents, playerKey, predict } from "./pricing.js";
 
 export function skillFor(skills, elo, name, tour) {
   if (!name) return null;
@@ -46,88 +32,6 @@ export function skillFor(skills, elo, name, tour) {
   if (eloSkill !== null && futures !== undefined) return ELO_BLEND * eloSkill + (1 - ELO_BLEND) * futures;
   if (eloSkill !== null) return eloSkill;
   return futures === undefined ? null : futures;
-}
-
-// Give every match row the model probability. The board reads the same field.
-export async function attachModel(env, data) {
-  const beta = Number(await getSetting(env, "beta", String(BETA_DEFAULT))) || BETA_DEFAULT;
-  const futures = skillFromFutures(data.futures);
-  const elo = env.DB ? await loadElo(env) : new Map();
-  // Extra data: surface records, form, fatigue, head-to-head, injury news.
-  const store = env.DB ? await loadContext(env) : null;
-  const byEvent = new Map();
-  for (const row of data.matches) {
-    row.model_prob = null;
-    row.skill_diff = null;
-    const key = row.event_ticker || `${row.player}|${row.close_time}`;
-    if (!byEvent.has(key)) byEvent.set(key, []);
-    byEvent.get(key).push(row);
-  }
-  for (const [, rows] of byEvent) {
-    const names = [...new Set(rows.map((row) => row.player).filter(Boolean))];
-    if (names.length < 2) continue;
-    const tournament = rows.map((row) => row.tournament).find(Boolean) || null;
-    const surface = surfaceFor(tournament, store ? store.names : null);
-    for (const row of rows) {
-      const opponent = names.find((name) => name !== row.player);
-      if (!row.player || !opponent) continue;
-      row.surface = surface;
-      row.tournament = tournament;
-      const skillA = skillFor(futures.skills, elo, row.player, row.tour);
-      const skillB = skillFor(futures.skills, elo, opponent, row.tour);
-      if (skillA === null || skillB === null) continue;
-      const ctxA = contextFor(store, row.player, row.tour, surface);
-      const ctxB = contextFor(store, opponent, row.tour, surface);
-      const adjustA = skillAdjustment(ctxA, h2hFor(store, row.player, opponent, row.tour));
-      const adjustB = skillAdjustment(ctxB, h2hFor(store, opponent, row.player, row.tour));
-      const strengthA = skillA + adjustA.adjust;
-      const strengthB = skillB + adjustB.adjust;
-      row.skill_diff = round(strengthA - strengthB, 6);
-      row.model_prob = round(predict(strengthA, strengthB, beta), 6);
-      row.adj = adjustA.adjust;
-      row.signals = adjustA.signals.join(",");
-      row.form = ctxA.form || null;
-      row.fatigue = ctxA.fatigue || 0;
-      row.rest_days = ctxA.rest_days;
-      row.rank = ctxA.rank;
-      row.injury = Boolean(ctxA.injury);
-    }
-  }
-  const eloRated = [...elo.values()].filter((entry) => entry.matches >= ELO_MIN_MATCHES).length;
-  const provisional = [...elo.values()].filter((entry) => entry.matches > 0 && entry.matches < ELO_MIN_MATCHES).length;
-  // Doubles markets can never be priced from single-player ratings, so they are
-  // counted apart and do not lower the coverage figure.
-  let priced = 0;
-  let unrated = 0;
-  let doubles = 0;
-  for (const row of data.matches || []) {
-    if (/doubles/i.test(row.series || "")) {
-      doubles += 1;
-    } else if (row.model_prob === null || row.model_prob === undefined) {
-      unrated += 1;
-    } else {
-      priced += 1;
-    }
-  }
-  data.counts.priced_markets = priced;
-  data.counts.unrated_markets = unrated;
-  data.counts.doubles_markets = doubles;
-  data.counts.singles_markets = priced + unrated;
-  // How many of the priced markets carry extra data, so the dashboard can show
-  // the real coverage instead of a claim.
-  const pricedRows = (data.matches || []).filter((row) => row.model_prob !== null && row.model_prob !== undefined);
-  data.counts.surface_known = pricedRows.filter((row) => row.surface).length;
-  data.counts.signal_markets = pricedRows.filter((row) => row.signals).length;
-  data.counts.surface_signals = pricedRows.filter((row) => (row.signals || "").includes("surface")).length;
-  data.counts.fatigue_signals = pricedRows.filter((row) => (row.signals || "").includes("fatigue")).length;
-  data.counts.injury_signals = pricedRows.filter((row) => (row.signals || "").includes("injury")).length;
-  data.counts.h2h_signals = pricedRows.filter((row) => (row.signals || "").includes("h2h")).length;
-  data.counts.form_known = pricedRows.filter((row) => row.form).length;
-  data.counts.rated_players = futures.players + eloRated;
-  data.counts.provisional_players = provisional;
-  data.counts.beta = beta;
-  data.counts.tournaments = futures.tournaments;
-  return { beta, skills: futures.skills, elo };
 }
 
 export function minutesToClose(row) {

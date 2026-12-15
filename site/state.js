@@ -1,4 +1,5 @@
-// Dashboard state, CSV export and health, all read from D1.
+// Dashboard state, CSV export and health, all read from the database
+// (Neon Postgres, or the D1 binding when no DATABASE_URL secret is set).
 import {
   BOT_POLL_SECONDS,
   BETA_DEFAULT,
@@ -14,27 +15,67 @@ import {
   STOP_LOSS_RETURN,
   TAKE_PROFIT_RETURN,
 } from "./config.js";
-import { all, cashBalance, ensureSchema, log, nowIso, one, realizedPnl, round } from "./db.js";
-import { enrichSummary } from "./external.js";
+import { all, botSettings, ensureSchema, log, many, nowIso, round } from "./db.js";
+import { SOURCES } from "./external.js";
 
 export async function buildState(env, data) {
-  if (!env || !env.DB) return { error: "D1 database is not bound" };
+  if (!env || !env.DB) return { error: "No database: set the DATABASE_URL secret for this site" };
   await ensureSchema(env);
-  const settings = {};
-  for (const row of await all(env, "SELECT key, value FROM settings")) settings[row.key] = row.value;
+  // One round trip on Postgres: settings and every table the dashboard reads.
+  const [
+    settingRows,
+    bets,
+    storedRows,
+    balanceRows,
+    resolved,
+    curveRows,
+    watchlistRows,
+    trackedRows,
+    logRows,
+    brierRows,
+    nameCount,
+    metaCount,
+    surfaceCount,
+    h2hCount,
+    newsCount,
+    recentCount,
+  ] = await many(env, [
+    ["SELECT key, value FROM settings", []],
+    ["SELECT * FROM bets ORDER BY id DESC", []],
+    ["SELECT market_ticker, market_price FROM predictions", []],
+    ["SELECT balance FROM ledger ORDER BY id DESC LIMIT 1", []],
+    ["SELECT model_prob, outcome FROM predictions WHERE outcome IS NOT NULL AND model_prob IS NOT NULL", []],
+    ["SELECT ts, equity FROM snapshots ORDER BY id DESC LIMIT 400", []],
+    [
+      `SELECT market_ticker, event_title, tour, player, model_prob, market_price, close_time, updated_at
+       FROM predictions WHERE outcome IS NULL AND model_prob IS NOT NULL AND market_price IS NOT NULL
+       ORDER BY (model_prob - market_price / 100.0) DESC LIMIT 40`,
+      [],
+    ],
+    ["SELECT COUNT(*) AS n FROM predictions", []],
+    ["SELECT ts, level, message FROM log ORDER BY id DESC LIMIT 80", []],
+    [
+      "SELECT AVG((model_prob - outcome) * (model_prob - outcome)) AS brier, COUNT(*) AS n FROM predictions WHERE outcome IS NOT NULL AND model_prob IS NOT NULL",
+      [],
+    ],
+    ["SELECT COUNT(*) AS n FROM surface_names", []],
+    ["SELECT COUNT(*) AS n FROM player_meta", []],
+    [
+      "SELECT COUNT(*) AS n FROM (SELECT player_key FROM player_surface GROUP BY player_key, tour HAVING SUM(matches) >= 8) AS surface_players",
+      [],
+    ],
+    ["SELECT COUNT(*) AS n FROM h2h", []],
+    ["SELECT COUNT(*) AS n FROM player_news", []],
+    ["SELECT COUNT(DISTINCT player_key) AS n FROM player_recent", []],
+  ]);
+  const raw = {};
+  for (const row of settingRows) raw[row.key] = row.value;
+  const settings = botSettings(raw);
 
-  const bets = await all(env, "SELECT * FROM bets ORDER BY id DESC");
   const openBets = bets.filter((bet) => bet.status === "open");
-  const settledBets = bets
-    .filter((bet) => bet.status === "settled" || bet.status === "sold")
-    .slice(0, 200);
+  const settledBets = bets.filter((bet) => bet.status === "settled" || bet.status === "sold").slice(0, 200);
   const marks = new Map((data.matches || []).map((row) => [row.ticker, row.mid]));
-  const stored = new Map(
-    (await all(env, "SELECT market_ticker, market_price FROM predictions")).map((row) => [
-      row.market_ticker,
-      row.market_price,
-    ])
-  );
+  const stored = new Map(storedRows.map((row) => [row.market_ticker, row.market_price]));
 
   const extra = new Map((data.matches || []).map((row) => [row.ticker, row]));
   const openRows = openBets.map((bet) => {
@@ -91,57 +132,76 @@ export async function buildState(env, data) {
       adj: Number(row.adj) || 0,
     }));
 
-  const cash = await cashBalance(env);
+  const cash = balanceRows.length ? Number(balanceRows[0].balance) : STARTING_BANKROLL;
   const exposure = round(openRows.reduce((sum, bet) => sum + bet.cost + bet.fee, 0), 4);
   const openValue = round(openRows.reduce((sum, bet) => sum + bet.value, 0), 4);
   const equity = round(cash + openValue, 4);
-  const realized = round(await realizedPnl(env), 4);
+  const closed = bets.filter((bet) => bet.status === "settled" || bet.status === "sold");
+  const realized = round(closed.reduce((sum, bet) => sum + (Number(bet.pnl) || 0), 0), 4);
   const wins = settledBets.filter((bet) => Number(bet.payout) > Number(bet.cost) + Number(bet.fee)).length;
   const soldCount = settledBets.filter((bet) => bet.status === "sold").length;
 
-  const totals = await one(
-    env,
-    "SELECT COUNT(*) AS total, SUM(CASE WHEN status IN ('settled', 'sold') THEN 1 ELSE 0 END) AS settled, SUM(CASE WHEN status IN ('settled', 'sold') AND payout > cost + fee THEN 1 ELSE 0 END) AS wins FROM bets"
-  );
-  const settledCount = totals && totals.settled ? Number(totals.settled) : 0;
-  const winRate = settledCount ? round(Number(totals.wins || 0) / settledCount, 4) : null;
+  const totalBets = bets.length;
+  const settledCount = closed.length;
+  const allWins = closed.filter((bet) => Number(bet.payout) > Number(bet.cost) + Number(bet.fee)).length;
+  const winRate = settledCount ? round(allWins / settledCount, 4) : null;
 
-  const calibration = (
-    await all(
-      env,
-      `SELECT MIN(CAST(model_prob * 10 AS INTEGER), 9) AS bucket, COUNT(*) AS n,
-              AVG(model_prob) AS predicted, AVG(outcome) AS actual
-       FROM predictions WHERE outcome IS NOT NULL AND model_prob IS NOT NULL GROUP BY bucket ORDER BY bucket`
-    )
-  ).map((row) => ({
-    label: `${Number(row.bucket) * 10}-${Number(row.bucket) * 10 + 10}%`,
-    n: Number(row.n),
-    predicted: round(Number(row.predicted), 4),
-    actual: round(Number(row.actual), 4),
+  // Calibration buckets are built in JS, so the same query runs on Postgres and SQLite.
+  const buckets = new Map();
+  for (const row of resolved) {
+    const prob = Number(row.model_prob);
+    const bucket = Math.min(9, Math.max(0, Math.floor(prob * 10)));
+    if (!buckets.has(bucket)) buckets.set(bucket, { n: 0, predicted: 0, actual: 0 });
+    const acc = buckets.get(bucket);
+    acc.n += 1;
+    acc.predicted += prob;
+    acc.actual += Number(row.outcome);
+  }
+  const calibration = [...buckets.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([bucket, acc]) => ({
+      label: `${bucket * 10}-${bucket * 10 + 10}%`,
+      n: acc.n,
+      predicted: round(acc.predicted / acc.n, 4),
+      actual: round(acc.actual / acc.n, 4),
+    }));
+
+  const brierRow = brierRows.length ? brierRows[0] : null;
+
+  const curve = curveRows.slice().reverse();
+
+  const watchlist = watchlistRows.map((row) => ({
+    ...row,
+    edge: round(Number(row.model_prob) - Number(row.market_price) / 100, 4),
   }));
 
-  const brierRow = await one(
-    env,
-    "SELECT AVG((model_prob - outcome) * (model_prob - outcome)) AS brier, COUNT(*) AS n FROM predictions WHERE outcome IS NOT NULL AND model_prob IS NOT NULL"
-  );
-
-  const curve = (await all(env, "SELECT ts, equity FROM snapshots ORDER BY id DESC LIMIT 400")).reverse();
-
-  const watchlist = (
-    await all(
-      env,
-      `SELECT market_ticker, event_title, tour, player, model_prob, market_price, close_time, updated_at
-       FROM predictions WHERE outcome IS NULL AND model_prob IS NOT NULL AND market_price IS NOT NULL
-       ORDER BY (model_prob - market_price / 100.0) DESC LIMIT 40`
-    )
-  ).map((row) => ({ ...row, edge: round(Number(row.model_prob) - Number(row.market_price) / 100, 4) }));
-
-  const trackedRow = await one(env, "SELECT COUNT(*) AS n FROM predictions");
-  const logs = await all(env, "SELECT ts, level, message FROM log ORDER BY id DESC LIMIT 80");
+  const trackedRow = trackedRows.length ? trackedRows[0] : null;
+  const logs = logRows;
   const beta = Number(settings.beta || BETA_DEFAULT);
-  const enrich = await enrichSummary(env);
-  const surfaceKnown = Number(settings.surface_known || 0);
-  const signalMarkets = Number(settings.signal_markets || 0);
+  // Feed counts come from the live feed when it is present, so the dashboard
+  // and the board never disagree between two engine steps.
+  const feedCounts = (data && data.counts) || {};
+  const pickCount = (name) => Number(feedCounts[name] ?? settings[name] ?? 0);
+  let enrichSummaryValue = null;
+  try {
+    enrichSummaryValue = settings.enrich_summary ? JSON.parse(settings.enrich_summary) : null;
+  } catch {
+    enrichSummaryValue = null;
+  }
+  const enrich = {
+    available: true,
+    tournaments: Number((nameCount[0] || {}).n || 0),
+    profiled_players: Number((metaCount[0] || {}).n || 0),
+    surface_players: Number((surfaceCount[0] || {}).n || 0),
+    h2h_pairs: Number((h2hCount[0] || {}).n || 0),
+    news_flags: Number((newsCount[0] || {}).n || 0),
+    players_with_results: Number((recentCount[0] || {}).n || 0),
+    last_update: settings.enrich_last || null,
+    summary: enrichSummaryValue,
+    sources: SOURCES,
+  };
+  const surfaceKnown = pickCount("surface_known");
+  const signalMarkets = pickCount("signal_markets");
 
   return {
     now: nowIso(),
@@ -150,19 +210,18 @@ export async function buildState(env, data) {
     bot: {
       last_cycle: settings.last_cycle || null,
       cycles: Number(settings.cycles || 0),
-      open_markets: Number(settings.open_markets || (data.counts.match_markets || 0)),
-      open_events: Number(settings.open_events || (data.counts.match_events || 0)),
-      priced_markets: Number(settings.priced_markets || 0),
-      unrated_markets: Number(settings.unrated_markets || 0),
+      open_markets: Number(feedCounts.match_markets ?? settings.open_markets ?? 0),
+      open_events: Number(feedCounts.match_events ?? settings.open_events ?? 0),
+      priced_markets: pickCount("priced_markets"),
+      unrated_markets: pickCount("unrated_markets"),
       coverage: round(
-        Number(settings.priced_markets || 0) /
-          Math.max(1, Number(settings.priced_markets || 0) + Number(settings.unrated_markets || 0)),
+        pickCount("priced_markets") / Math.max(1, pickCount("priced_markets") + pickCount("unrated_markets")),
         4
       ),
-      doubles_markets: Number(settings.doubles_markets || 0),
+      doubles_markets: pickCount("doubles_markets"),
       surface_known: surfaceKnown,
       signal_markets: signalMarkets,
-      form_known: Number(settings.form_known || 0),
+      form_known: pickCount("form_known"),
       seed_done: Number(settings.seed_done || 0),
       seed_total: Number(settings.seed_total || 0),
       series_checked: Number(settings.series_checked || 0),
@@ -171,7 +230,7 @@ export async function buildState(env, data) {
       last_error: settings.last_error || null,
       last_error_ts: settings.last_error_ts || null,
       poll_seconds: BOT_POLL_SECONDS,
-      runtime: "Cloudflare Worker + D1",
+      runtime: env.DB && env.DB.kind === "postgres" ? "Cloudflare Worker + Neon Postgres" : "Cloudflare Worker + D1",
     },
     bankroll: {
       starting: STARTING_BANKROLL,
@@ -181,7 +240,7 @@ export async function buildState(env, data) {
       unrealized: round(openValue - exposure, 4),
       exposure,
       open_bets: openRows.length,
-      total_bets: totals ? Number(totals.total) : 0,
+      total_bets: totalBets,
       settled_bets: settledCount,
       sold_bets: soldCount,
       wins,
@@ -209,7 +268,7 @@ export async function buildState(env, data) {
     watchlist,
     calibration,
     learning: {
-      brier: brierRow && brierRow.brier !== null ? round(Number(brierRow.brier), 4) : null,
+      brier: brierRow && brierRow.brier !== null && brierRow.brier !== undefined ? round(Number(brierRow.brier), 4) : null,
       samples: brierRow ? Number(brierRow.n) : 0,
       tracked_markets: trackedRow ? Number(trackedRow.n) : 0,
       rated_players: Number(settings.rated_players || 0),
@@ -264,10 +323,11 @@ export async function exportCsv(env, table) {
 }
 
 export async function health(env) {
-  if (!env || !env.DB) return { ok: false, error: "D1 database is not bound" };
+  if (!env || !env.DB) return { ok: false, error: "No database: set the DATABASE_URL secret for this site" };
   await ensureSchema(env);
-  const settings = {};
-  for (const row of await all(env, "SELECT key, value FROM settings")) settings[row.key] = row.value;
+  const raw = {};
+  for (const row of await all(env, "SELECT key, value FROM settings")) raw[row.key] = row.value;
+  const settings = botSettings(raw);
   const seconds = settings.last_cycle ? (Date.now() - Date.parse(settings.last_cycle)) / 1000 : null;
   return {
     ok: seconds !== null && seconds < 300,

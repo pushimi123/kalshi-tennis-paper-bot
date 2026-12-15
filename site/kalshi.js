@@ -2,15 +2,21 @@
 // One Worker invocation may make about 20 outbound requests, so every caller
 // checks budgetLeft() before it spends another one.
 export const BASE = "https://external-api.kalshi.com/trade-api/v2";
-export const MAX_CALLS = 19;
+export const MAX_CALLS = 12;
 const PACE_MS = 300;
 
 let callsMade = 0;
+const callTrace = [];
+
+export function kalshiTrace() {
+  return callTrace.slice();
+}
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export function resetCalls() {
   callsMade = 0;
+  callTrace.length = 0;
 }
 
 export function budgetLeft() {
@@ -26,6 +32,7 @@ export async function getJson(path, params) {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     if (callsMade > 0) await sleep(PACE_MS);
     callsMade += 1;
+    callTrace.push(`${path} ${url.searchParams.get("series_ticker") || url.searchParams.get("event_ticker") || ""}`);
     const res = await fetch(url.toString(), {
       headers: { Accept: "application/json", "User-Agent": "kalshi-tennis-board/1.2" },
     });

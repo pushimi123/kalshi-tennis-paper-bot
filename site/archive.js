@@ -93,14 +93,17 @@ const dayOf = (value) => {
 };
 
 async function writeAll(env, statements) {
-  for (let start = 0; start < statements.length; start += 40) {
-    await env.DB.batch(statements.slice(start, start + 40));
+  // D1 takes small batches; the Postgres shim sends each batch as one HTTP
+  // transaction, so larger chunks keep the request count low.
+  const chunk = env.DB.kind === "postgres" ? 1000 : 40;
+  for (let start = 0; start < statements.length; start += chunk) {
+    await env.DB.batch(statements.slice(start, start + chunk));
   }
 }
 
 // One season file -> per-surface records, player profiles, head-to-head and
-// the tournament surface table. Writes are additive, so the caller reads a
-// file at most once a day.
+// the tournament surface table. Writes are additive, so the caller applies
+// each file only once.
 export async function applySeason(env, tour, year, text, stamp = nowIso()) {
   const rows = toObjects(parseCsv(text));
   if (!rows.length) return { matches: 0, players: 0, pairs: 0, tournaments: 0 };
@@ -164,7 +167,9 @@ export async function applySeason(env, tour, year, text, stamp = nowIso()) {
         env.DB.prepare(
           `INSERT INTO player_surface(player_key, tour, surface, matches, wins, updated_at) VALUES (?, ?, ?, ?, ?, ?)
            ON CONFLICT(player_key, tour, surface) DO UPDATE SET
-             matches = matches + excluded.matches, wins = wins + excluded.wins, updated_at = excluded.updated_at`
+             matches = player_surface.matches + excluded.matches,
+             wins = player_surface.wins + excluded.wins,
+             updated_at = excluded.updated_at`
         ).bind(id, tour, surface, record.n, record.w, stamp)
       );
     }
@@ -195,7 +200,9 @@ export async function applySeason(env, tour, year, text, stamp = nowIso()) {
       env.DB.prepare(
         `INSERT INTO h2h(a_key, b_key, tour, a_wins, b_wins, updated_at) VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT(a_key, b_key, tour) DO UPDATE SET
-           a_wins = a_wins + excluded.a_wins, b_wins = b_wins + excluded.b_wins, updated_at = excluded.updated_at`
+           a_wins = h2h.a_wins + excluded.a_wins,
+           b_wins = h2h.b_wins + excluded.b_wins,
+           updated_at = excluded.updated_at`
       ).bind(pair.first, pair.second, tour, pair.a_wins, pair.b_wins, stamp)
     );
   }

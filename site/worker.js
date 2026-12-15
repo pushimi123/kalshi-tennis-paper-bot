@@ -2,82 +2,111 @@
 //
 // The browser cannot call Kalshi directly (Kalshi answers 403 when a browser
 // Origin header is present), so this Worker makes every read-only call and
-// serves the result from D1.
+// serves the result from the database: Neon Postgres when the site has a
+// DATABASE_URL secret, otherwise the D1 binding.
+import { MAX_CALLS, budgetLeft, kalshiTrace } from "./kalshi.js";
+import { pgSendCount, pgSendTrace, resetPgSends, withDatabase } from "./db.js";
 import { enrichStep } from "./external.js";
-import { buildFeed } from "./feed.js";
-import { budgetLeft, getJson, resetCalls } from "./kalshi.js";
-import { runCycle } from "./engine.js";
-import { attachModel } from "./model.js";
+import { buildLive } from "./live.js";
 import { buildState, exportCsv, health, setPaused } from "./state.js";
 
 const FEED_CACHE_MS = 20 * 1000;
 
 // One feed for both routes: a dashboard load calls /api/state and /api/live together.
-let feedCache = { ts: 0, data: null };
+let feedCache = { ts: 0, result: null };
 
-async function getFeed(env) {
+async function getFeed(env, options = {}) {
   const ttl = Number(env.FEED_CACHE_MS ?? FEED_CACHE_MS);
-  if (feedCache.data && Date.now() - feedCache.ts < ttl) return feedCache.data;
-  resetCalls();
-  const data = await buildFeed(env);
-  await attachModel(env, data);
-  try {
-    data.counts.cycle = await runCycle(env, data, { getJson, budgetLeft });
-  } catch (err) {
-    data.errors.push(`engine: ${err.message}`);
-  }
-  feedCache = { ts: Date.now(), data };
-  return data;
+  const useCache = options.cache !== false;
+  if (useCache && feedCache.result && Date.now() - feedCache.ts < ttl) return feedCache.result;
+  const result = await buildLive(env, options);
+  if (useCache) feedCache = { ts: Date.now(), result };
+  return result;
 }
 
 const json = (body, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
 
+async function route(url, request, ctx, env) {
+  if (url.pathname === "/api/live") {
+    const { data } = await getFeed(ctx);
+    return json(data);
+  }
+  // External pinger: one engine step, so the bot trades with no visitor.
+  if (url.pathname === "/api/tick") {
+    const { data, health: report } = await getFeed(ctx);
+    return json({
+      ...report,
+      match_markets: data.counts.match_markets || 0,
+      priced_markets: data.counts.priced_markets || report.priced_markets || 0,
+      unrated_markets: data.counts.unrated_markets ?? report.unrated_markets ?? 0,
+      cycle: data.counts.cycle || null,
+      errors: (data.errors || []).slice(0, 3),
+    });
+  }
+  // Extra data only: run the news read and one archive file when due. The
+  // feed comes from the cache when it is warm, futures are skipped and the
+  // series refresh is small, so this request stays inside the call limit.
+  if (url.pathname === "/api/enrich") {
+    const result = await getFeed(ctx, {
+      cycle: false,
+      cache: false,
+      model: false,
+      futures: false,
+      refreshLimit: 3,
+    });
+    const summary = await enrichStep(ctx, result.data, { budgetLeft: () => 99 });
+    return json({ ...result.health, enrich: summary });
+  }
+  if (url.pathname === "/api/state") {
+    const { data } = await getFeed(ctx);
+    return json(await buildState(ctx, data));
+  }
+  if (url.pathname === "/api/health") return json(await health(ctx));
+  if (url.pathname === "/api/pause") {
+    if (request.method !== "POST") return json({ error: "POST only" }, 405);
+    const paused = url.searchParams.get("paused") !== "0";
+    await setPaused(ctx, paused);
+    return json({ paused });
+  }
+  if (url.pathname === "/api/export/bets.csv" || url.pathname === "/api/export/predictions.csv") {
+    const table = url.pathname.includes("bets") ? "bets" : "predictions";
+    return new Response(await exportCsv(ctx, table), {
+      headers: {
+        "content-type": "text/csv; charset=utf-8",
+        "content-disposition": `attachment; filename=${table}.csv`,
+        "cache-control": "no-store",
+      },
+    });
+  }
+  return env.ASSETS.fetch(request);
+}
+
 export default {
   async fetch(request, env) {
+    resetPgSends();
     const url = new URL(request.url);
+    const ctx = withDatabase(env);
     try {
-      if (url.pathname === "/api/live") return json(await getFeed(env));
-      // External pinger: one engine step, so the bot trades with no visitor.
-      if (url.pathname === "/api/tick") {
-        const data = await getFeed(env);
-        return json({
-          ...(await health(env)),
-          match_markets: data.counts.match_markets || 0,
-          priced_markets: data.counts.priced_markets || 0,
-          unrated_markets: data.counts.unrated_markets || 0,
-          cycle: data.counts.cycle || null,
-          errors: (data.errors || []).slice(0, 3),
-        });
+      const response = await route(url, request, ctx, env);
+      // Diagnostics: outbound requests used by this invocation.
+      try {
+        response.headers.set("x-db-sends", String(pgSendCount()));
+        response.headers.set("x-kalshi-calls", String(MAX_CALLS - budgetLeft()));
+      } catch {
+        // Some asset responses have fixed headers.
       }
-      // Extra data only: run the news read and one archive file when due. The
-      // feed comes from the cache when it is warm, and enrichment makes at most
-      // two outbound calls, so the gate never needs to block this route.
-      if (url.pathname === "/api/enrich") {
-        const data = await getFeed(env);
-        const summary = await enrichStep(env, data, { budgetLeft: () => 99 });
-        return json({ ...(await health(env)), enrich: summary });
-      }
-      if (url.pathname === "/api/state") return json(await buildState(env, await getFeed(env)));
-      if (url.pathname === "/api/health") return json(await health(env));
-      if (url.pathname === "/api/pause") {
-        if (request.method !== "POST") return json({ error: "POST only" }, 405);
-        const paused = url.searchParams.get("paused") !== "0";
-        await setPaused(env, paused);
-        return json({ paused });
-      }
-      if (url.pathname === "/api/export/bets.csv" || url.pathname === "/api/export/predictions.csv") {
-        const table = url.pathname.includes("bets") ? "bets" : "predictions";
-        return new Response(await exportCsv(env, table), {
-          headers: {
-            "content-type": "text/csv; charset=utf-8",
-            "content-disposition": `attachment; filename=${table}.csv`,
-            "cache-control": "no-store",
-          },
-        });
-      }
-      return env.ASSETS.fetch(request);
+      return response;
     } catch (err) {
-      return json({ error: `${err.name}: ${err.message}` }, 502);
+      return json(
+        {
+          error: `${err.name}: ${err.message}`,
+          db_sends: pgSendCount(),
+          kalshi_calls: MAX_CALLS - budgetLeft(),
+          db_trace: pgSendTrace().slice(-10),
+          kalshi_trace: kalshiTrace().slice(-10),
+        },
+        502
+      );
     }
   },
 };
