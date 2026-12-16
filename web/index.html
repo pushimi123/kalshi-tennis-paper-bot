@@ -92,8 +92,8 @@
     <div class="rules">
       <div><span class="rule-num">1</span><p>Player strength comes from Kalshi tournament-winner prices, then from an Elo rating built from every match that resolves.</p></div>
       <div><span class="rule-num">2</span><p>The model turns the strength gap into a win probability for each player.</p></div>
-      <div><span class="rule-num">3</span><p>The bot buys the side whose probability beats the live price by at least the edge threshold.</p></div>
-      <div><span class="rule-num">4</span><p>Stake is quarter Kelly, capped per bet. It settles each bet from the Kalshi result and records everything.</p></div>
+      <div><span class="rule-num">3</span><p>The bot buys the side only when its model probability is at least 65% and beats the live price (plus fee) by the edge threshold. It skips 40c to 55c prices.</p></div>
+      <div><span class="rule-num">4</span><p>Stake is half Kelly, capped at 8% of equity per pre-match bet. It settles each bet from the Kalshi result and records everything.</p></div>
     </div>
     <p class="fineprint" id="paramsLine"></p>
     <div class="downloads">

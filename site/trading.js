@@ -5,6 +5,7 @@ import {
   LIVE_TAKE_PROFIT_RETURN,
   LIVE_TRAILING_GIVEBACK,
   LIVE_TRAILING_START,
+  MIN_MODEL_PROB,
   STOP_LOSS_RETURN,
   TAKE_PROFIT_MIN,
   TAKE_PROFIT_RETURN,
@@ -22,9 +23,12 @@ export function exitCents(bet, row) {
   return round(100 - row.ask, 2);
 }
 
-// Hold while the model still sees an edge. Sell on a stop loss, a hard
-// trailing stop after a good profit, a take profit when the edge has gone, or
-// a momentum take profit when price momentum and the edge have both gone.
+// High-conviction bets (model probability 65% or more when placed) hold to
+// settlement and only sell on the stop loss. Cutting these winners early cost
+// money in the ledger: the closing payout was higher than the early sale.
+// Older low-conviction bets sell on a stop loss, a hard trailing stop after a
+// good profit, a take profit when the edge has gone, or a momentum take profit
+// when price momentum and the edge have both gone.
 //
 // The bet remembers its previous exit price (last_cents) and its best exit
 // price since entry (peak_cents), so momentum and the trail need no history.
@@ -56,6 +60,11 @@ export function exitDecision(bet, row, modelProb) {
         : round(1 - modelProb - cents / 100, 4);
   const base = { cents, value, pnl, ret, edgeNow, momentum, peakCents, peakRet, lastCents: cents, live };
   if (ret <= -STOP_LOSS_RETURN) return { ...base, sell: true, reason: "stop loss" };
+  // High-conviction bets hold to settlement: no take profit, momentum sale or
+  // trailing stop. The stop loss above still protects a lost position.
+  if (Number(bet.model_prob) >= MIN_MODEL_PROB) {
+    return { ...base, sell: false, reason: "holding high-conviction bet to settlement" };
+  }
   // Hard trailing stop: armed once the position was up trailStart, then sells
   // when the return falls trailGiveback from its peak.
   if (peakRet >= trailStart && ret <= peakRet - trailGiveback) {

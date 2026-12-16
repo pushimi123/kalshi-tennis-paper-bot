@@ -66,11 +66,17 @@ FUTURES_REFRESH_SECONDS = _int("FUTURES_REFRESH_SECONDS", 1800)
 SNAPSHOT_SECONDS = _int("SNAPSHOT_SECONDS", 120)
 
 # --- betting rules (paper money) --------------------------------------------
-MIN_EDGE = _float("MIN_EDGE", 0.07)          # model probability minus price
+MIN_EDGE = _float("MIN_EDGE", 0.05)          # net edge after fee
 MIN_PRICE = _float("MIN_PRICE", 0.10)        # 10c
 MAX_PRICE = _float("MAX_PRICE", 0.85)        # 85c
-KELLY_FRACTION = _float("KELLY_FRACTION", 0.25)
-MAX_STAKE_FRACTION = _float("MAX_STAKE_FRACTION", 0.05)  # of equity, per bet
+# Conviction filter: model probability 65% or more on the chosen side, and skip
+# coin-flip prices from 40c to 55c.
+MIN_MODEL_PROB = _float("MIN_MODEL_PROB", 0.65)
+SKIP_PRICE_MIN = _float("SKIP_PRICE_MIN", 0.40)
+SKIP_PRICE_MAX = _float("SKIP_PRICE_MAX", 0.55)
+# High-conviction stake: half Kelly, capped at 8% of equity per bet.
+KELLY_FRACTION = _float("KELLY_FRACTION", 0.50)
+MAX_STAKE_FRACTION = _float("MAX_STAKE_FRACTION", 0.08)  # of equity, per bet
 MIN_STAKE = _float("MIN_STAKE", 0.50)
 MAX_OPEN_BETS = _int("MAX_OPEN_BETS", 25)
 MIN_VOLUME_CONTRACTS = _float("MIN_VOLUME_CONTRACTS", 1.0)

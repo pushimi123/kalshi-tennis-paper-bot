@@ -76,13 +76,13 @@ class FakeClient(KalshiClient):
                     (("Aryna Sabalenka", 0.25), ("Iga Swiatek", 0.18), ("Coco Gauff", 0.10))]
         if event_ticker == "KXATPMATCH-26DEC13TEST":
             return [
-                match_market("Carlos Alcaraz", "Ben Shelton", 0.40, self.state == "settled"),
-                match_market("Ben Shelton", "Carlos Alcaraz", 0.60, self.state == "settled"),
+                match_market("Carlos Alcaraz", "Ben Shelton", 0.65, self.state == "settled"),
+                match_market("Ben Shelton", "Carlos Alcaraz", 0.35, self.state == "settled"),
             ]
         if status == "open" and self.state == "open":
             return [
-                match_market("Carlos Alcaraz", "Ben Shelton", 0.40, False),
-                match_market("Ben Shelton", "Carlos Alcaraz", 0.60, False),
+                match_market("Carlos Alcaraz", "Ben Shelton", 0.65, False),
+                match_market("Ben Shelton", "Carlos Alcaraz", 0.35, False),
             ]
         return []
 
@@ -119,7 +119,8 @@ def main():
     bet = bets[0]
     check(bet["market_ticker"] in ("KXATPMATCH-26DEC13TEST-CAR", "KXATPMATCH-26DEC13TEST-BEN"),
           f"bet is on the match market: {bet['market_ticker']}")
-    check(bet["model_prob"] - bet["price"] >= 0.07 - 1e-9, f"bet edge clears the threshold ({bet['edge']:.2f})")
+    check(bet["model_prob"] >= 0.65 - 1e-9, f"bet is high conviction ({bet['model_prob']:.2f})")
+    check(bet["edge"] >= 0.05 - 1e-9, f"bet edge clears the threshold ({bet['edge']:.2f})")
     check(bet["contracts"] >= 1, f"stake is at least one contract ({bet['contracts']})")
     check(abs(db.cash_balance() - (20 - bet["cost"] - bet["fee"])) < 1e-6, f"cash debited correctly (${db.cash_balance():.2f})")
 

@@ -384,8 +384,8 @@ function render(state) {
 
   const p = state.params;
   $("paramsLine").textContent =
-    `Rules: edge ≥ ${fmtPct(p.min_edge, 1)} · price ${fmtPct(p.min_price)}–${fmtPct(p.max_price)} · ` +
-    `quarter Kelly capped at ${fmtPct(p.max_stake_fraction)} of equity · max ${p.max_open_bets} open bets · ` +
+    `Rules: model probability ≥ ${fmtPct(p.min_model_prob ?? 0.65, 0)} · edge ≥ ${fmtPct(p.min_edge, 1)} · price ${fmtPct(p.min_price)}–${fmtPct(p.max_price)} · ` +
+    `half Kelly capped at ${fmtPct(p.max_stake_fraction)} of equity · max ${p.max_open_bets} open bets · ` +
     `pre-match bets open until the match starts.`;
 
   const notice = $("notice");

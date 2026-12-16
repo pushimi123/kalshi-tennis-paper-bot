@@ -73,18 +73,25 @@ const synthetic = {
   status: "active",
   close_time: new Date(Date.now() + 48 * 3600 * 1000).toISOString(),
   volume: 50,
-  ask: 45,
-  no_ask: 58,
-  mid: 46,
+  ask: 60,
+  no_ask: 42,
+  mid: 61,
 };
 const bet = evaluate(synthetic, 0.7, 20);
 check(
   "evaluate makes a YES bet when the net edge beats the ask",
-  Boolean(bet) && bet.side === "yes" && bet.edge > 0.05 && bet.edge < 0.7 - 0.45,
+  Boolean(bet) && bet.side === "yes" && bet.edge > 0.05 && bet.edge < 0.7 - 0.6,
   JSON.stringify(bet)
 );
-check("evaluate sizes the bet under the 5% cap", Boolean(bet) && bet.cost + bet.fee <= 20 * 0.05 + 0.02, bet ? `${bet.cost + bet.fee}` : "none");
+check(
+  "evaluate sizes a high-conviction bet under the 8% cap",
+  Boolean(bet) && bet.cost + bet.fee <= 20 * 0.08 + 0.02 && bet.cost + bet.fee > 20 * 0.05,
+  bet ? `${bet.cost + bet.fee}` : "none"
+);
 check("evaluate rejects a low edge", evaluate({ ...synthetic, ask: 69 }, 0.7, 20) === null);
+check("evaluate rejects a low-conviction bet", evaluate({ ...synthetic, ask: 35, no_ask: null }, 0.6, 20) === null);
+check("evaluate skips coin-flip prices from 40c to 55c", evaluate({ ...synthetic, ask: 50, no_ask: null }, 0.72, 20) === null);
+check("evaluate rejects a no side below 65%", evaluate({ ...synthetic, ask: 62, no_ask: 36, mid: 63 }, 0.6, 20) === null);
 const nearMarket = calibratedProb(0.5, 0.25, 0);
 check("a zero skill weight keeps the model at the market price", Math.abs(nearMarket - 0.25) < 1e-6, String(nearMarket));
 const shifted = calibratedProb(3, 0.25, 1);
@@ -245,6 +252,33 @@ const stillMoving = exitDecision(
   0.37
 );
 check("a rising price holds even when the edge is small", stillMoving.sell === false && stillMoving.momentum > 0, JSON.stringify(stillMoving));
+const highConv = { side: "yes", price: 0.6, contracts: 10, cost: 6, fee: 0, model_prob: 0.8, is_live: 0 };
+const earlyWinner = exitDecision(
+  { ...highConv, last_cents: 80, peak_cents: 80 },
+  { bid: 78, ask: 80 },
+  0.62
+);
+check(
+  "a high-conviction bet holds a winner to settlement",
+  earlyWinner.sell === false && earlyWinner.reason.includes("high-conviction") && earlyWinner.ret > 0.25,
+  JSON.stringify(earlyWinner)
+);
+const liveHighConv = exitDecision(
+  { ...highConv, is_live: 1, last_cents: 80, peak_cents: 80 },
+  { bid: 78, ask: 80 },
+  0.62
+);
+check(
+  "a high-conviction live bet also holds to settlement",
+  liveHighConv.sell === false && liveHighConv.reason.includes("high-conviction"),
+  JSON.stringify(liveHighConv)
+);
+const highConvStop = exitDecision(highConv, { bid: 20, ask: 22 }, 0.3);
+check(
+  "a high-conviction bet still stops out at -60%",
+  highConvStop.sell === true && highConvStop.reason === "stop loss" && highConvStop.ret <= -0.6,
+  JSON.stringify(highConvStop)
+);
 const liveProfit = { side: "yes", price: 0.3, contracts: 10, cost: 3, fee: 0, is_live: 1 };
 const liveSell = exitDecision(liveProfit, { bid: 36, ask: 38 }, 0.37);
 check(
@@ -418,6 +452,13 @@ check(
 );
 check("the dashboard watchlist shows priced markets", state.watchlist.length > 0, `${state.watchlist.length} rows`);
 check("every open bet respects the net edge rule", state.open_bets.every((bet) => bet.edge >= 0.05 - 1e-6 && bet.price >= 0.1 && bet.price <= 0.85), JSON.stringify(state.open_bets.map((bet) => bet.edge)));
+check(
+  "every open bet is high conviction and skips coin-flip prices",
+  state.open_bets.every(
+    (bet) => bet.model_prob >= 0.65 - 1e-6 && !(bet.price >= 0.4 - 1e-9 && bet.price <= 0.55 + 1e-9)
+  ),
+  JSON.stringify(state.open_bets.map((bet) => [bet.model_prob, bet.price]))
+);
 check("no more than 25 open bets", state.bankroll.open_bets <= 25, String(state.bankroll.open_bets));
 check(
   "the dashboard reports the live betting rules",
@@ -425,14 +466,24 @@ check(
   JSON.stringify({ edge: state.params.live_min_edge, stake: state.params.live_max_stake_fraction, max: state.params.live_max_open, window: state.params.live_window_minutes })
 );
 check(
+  "the dashboard reports the high-conviction rules",
+  state.params.min_model_prob === 0.65 &&
+    state.params.skip_price_min === 0.4 &&
+    state.params.skip_price_max === 0.55 &&
+    state.params.kelly_fraction === 0.5 &&
+    state.params.max_stake_fraction === 0.08 &&
+    "clv_samples" in state.learning &&
+    "clv_cents" in state.learning,
+  JSON.stringify({ prob: state.params.min_model_prob, skip: [state.params.skip_price_min, state.params.skip_price_max], kelly: state.params.kelly_fraction, cap: state.params.max_stake_fraction, clv: state.learning.clv_samples })
+);
+check(
   "open and closed bets carry a live flag",
   state.open_bets.every((bet) => typeof bet.live === "boolean") && state.history.every((bet) => typeof bet.live === "boolean"),
   ""
 );
 check(
-  "at most one pre-match bet per match (live bets can add a new side)",
-  new Set(state.open_bets.filter((bet) => !bet.live).map((bet) => bet.event_ticker)).size ===
-    state.open_bets.filter((bet) => !bet.live).length,
+  "at most one open bet per match (pre-match or live)",
+  new Set(state.open_bets.map((bet) => bet.event_ticker)).size === state.open_bets.length,
   JSON.stringify(state.open_bets.map((bet) => `${bet.event_ticker}:${bet.live ? "live" : "pre"}`))
 );
 // Extra data can move a price between cycles, so compare against the feed the

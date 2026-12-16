@@ -16,7 +16,10 @@ import {
   MAX_PRICE,
   MAX_STAKE_FRACTION,
   MIN_EDGE,
+  MIN_MODEL_PROB,
   MIN_PRICE,
+  SKIP_PRICE_MAX,
+  SKIP_PRICE_MIN,
   STARTING_BANKROLL,
   STOP_LOSS_RETURN,
   TAKE_PROFIT_MIN,
@@ -161,6 +164,14 @@ export async function buildState(env, data) {
   const settledCount = closed.length;
   const allWins = closed.filter((bet) => Number(bet.payout) > Number(bet.cost) + Number(bet.fee)).length;
   const winRate = settledCount ? round(allWins / settledCount, 4) : null;
+  // Closing line value: the side mid price when the match went live, minus the
+  // entry price, in cents per contract. Only pre-match bets have a closing line.
+  const clvRows = closed
+    .filter((bet) => !Number(bet.is_live || 0) && bet.close_cents !== null && bet.close_cents !== undefined)
+    .map((bet) => Number(bet.close_cents) - Number(bet.price) * 100);
+  const clvSamples = clvRows.length;
+  const clvCents = clvSamples ? round(clvRows.reduce((sum, value) => sum + value, 0) / clvSamples, 2) : null;
+  const clvBeat = clvSamples ? round(clvRows.filter((value) => value > 0).length / clvSamples, 4) : null;
 
   // Calibration buckets are built in JS, so the same query runs on Postgres and SQLite.
   // Each bucket shows the model probability, the market probability and the actual rate.
@@ -299,6 +310,10 @@ export async function buildState(env, data) {
       pnl: bet.pnl,
       kind: bet.status,
       live: Boolean(bet.is_live),
+      clv_cents:
+        bet.close_cents === null || bet.close_cents === undefined
+          ? null
+          : round(Number(bet.close_cents) - Number(bet.price) * 100, 1),
     })),
     watchlist,
     calibration,
@@ -326,6 +341,9 @@ export async function buildState(env, data) {
         liveBrierRow && liveBrierRow.market_brier !== null && liveBrierRow.market_brier !== undefined
           ? round(Number(liveBrierRow.market_brier), 4)
           : null,
+      clv_cents: clvCents,
+      clv_samples: clvSamples,
+      clv_beat: clvBeat,
     },
     equity_curve: curve.length
       ? curve.map((row) => ({ ts: row.ts, equity: Number(row.equity) }))
@@ -333,6 +351,9 @@ export async function buildState(env, data) {
     log: logs,
     params: {
       min_edge: MIN_EDGE,
+      min_model_prob: MIN_MODEL_PROB,
+      skip_price_min: SKIP_PRICE_MIN,
+      skip_price_max: SKIP_PRICE_MAX,
       min_price: MIN_PRICE,
       max_price: MAX_PRICE,
       kelly_fraction: KELLY_FRACTION,

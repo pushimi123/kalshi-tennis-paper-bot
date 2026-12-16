@@ -13,12 +13,15 @@ import {
   MAX_PRICE,
   MAX_STAKE_FRACTION,
   MIN_EDGE,
+  MIN_MODEL_PROB,
   MIN_PRICE,
   MIN_STAKE,
   MIN_VOLUME_CONTRACTS,
   SKILL_MIN_SAMPLES,
   SKILL_PRIOR_VAR,
   SKILL_WEIGHT_MAX,
+  SKIP_PRICE_MAX,
+  SKIP_PRICE_MIN,
 } from "./config.js";
 import { round } from "./db.js";
 import { feeCents, playerKey, sigmoid } from "./pricing.js";
@@ -132,6 +135,10 @@ export function evaluate(row, modelProb, equity, rules = {}) {
   for (const [side, prob, ask] of options) {
     const price = ask / 100;
     if (!(price >= MIN_PRICE && price <= MAX_PRICE)) continue;
+    // Conviction filter: only the side the model gives 65% or more, and no
+    // coin-flip prices from 40c to 55c.
+    if (prob < MIN_MODEL_PROB) continue;
+    if (price >= SKIP_PRICE_MIN && price <= SKIP_PRICE_MAX) continue;
     // Kalshi takes a fee on every fill (0.07 * p * (1 - p) per contract).
     // Only the edge left after that fee counts.
     const feeRate = 0.07 * price * (1 - price);

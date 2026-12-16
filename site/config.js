@@ -6,8 +6,15 @@ export const STARTING_BANKROLL = 20.0;
 export const MIN_EDGE = 0.05;
 export const MIN_PRICE = 0.1;
 export const MAX_PRICE = 0.85;
-export const KELLY_FRACTION = 0.25;
-export const MAX_STAKE_FRACTION = 0.05;
+// Conviction filter: only bet when the model gives the chosen side at least
+// 65%. Bets on coin-flip prices (40c to 55c) are skipped. In the ledger the
+// 65%+ bets won and the low-probability bets lost.
+export const MIN_MODEL_PROB = 0.65;
+export const SKIP_PRICE_MIN = 0.4;
+export const SKIP_PRICE_MAX = 0.55;
+// High-conviction stake: half Kelly, capped at 8% of equity per bet.
+export const KELLY_FRACTION = 0.5;
+export const MAX_STAKE_FRACTION = 0.08;
 export const MIN_STAKE = 0.5;
 export const MAX_OPEN_BETS = 25;
 // Pre-match bets open at any time before the match starts. The live window
@@ -69,8 +76,10 @@ export const ENRICH_NEWS_DAYS = 21;
 // Live (in-play) betting. Kalshi keeps a tennis match market active while the
 // match is played, and the price moves with the score. The match is in the
 // live window from LIVE_WINDOW_MINUTES before its expected end until
-// LIVE_GRACE_MINUTES after it. Live bets need a larger edge, use a smaller
-// stake cap and have their own open-bet limit.
+// LIVE_GRACE_MINUTES after it. Live bets use the same conviction filter (model
+// probability 65% or more, no 40c to 55c coin flips), need a larger edge, keep
+// a smaller stake cap and have their own open-bet limit. Live prices move fast
+// and fast traders take most of each move, so live stake stays at 4%.
 export const LIVE_WINDOW_MINUTES = 210;
 export const LIVE_GRACE_MINUTES = 30;
 export const LIVE_MAX_MINUTES_AFTER = 360;
@@ -81,9 +90,9 @@ export const LIVE_MIN_VOLUME_CONTRACTS = 5;
 export const LIVE_SERIES_TTL = 45; // seconds between refreshes for a live series
 export const LIVE_PREDICT_SECONDS = 300; // store a live prediction every 5 min
 export const LIVE_FEED_TTL = 900; // score feed cache; free plan allows 100 calls/day
-// Live prices swing fast on a break of serve or a set. A live position takes
-// profit sooner and trails closer than a pre-match bet. A live bet can also
-// open on a match that already has a position, to hedge or to trade a swing.
+// Older low-conviction live bets used closer exits: take profit at +15% and a
+// trail from +12% with a 7-point giveback. New high-conviction bets (65% or
+// more) hold to settlement; these levels only apply to old open bets.
 export const LIVE_TAKE_PROFIT_RETURN = 0.15; // +15% of the money at risk
 export const LIVE_TRAILING_START = 0.12; // trail arms at +12%
 export const LIVE_TRAILING_GIVEBACK = 0.07; // sell after giving back 7 points

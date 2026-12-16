@@ -808,6 +808,25 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     errors.push(`elo seed: ${err.message}`);
   }
 
+  // --- record the closing line for pre-match bets ---
+  // The closing line is the de-vigged mid price of the bet's side when the
+  // match goes live. Closing line value (CLV) is close_cents minus the entry
+  // price in cents. A steady positive CLV shows the model beats the closing
+  // market, which maps closely to profit. Use it before any stake raise.
+  for (const bet of betRows) {
+    if (bet.status !== "open") continue;
+    if (Number(bet.is_live || 0) === 1) continue;
+    if (bet.model_version !== MODEL_VERSION) continue;
+    if (bet.close_cents !== null && bet.close_cents !== undefined) continue;
+    const row = matchesByTicker.get(bet.market_ticker);
+    if (!row || !row.live) continue;
+    const mid = row.mid === null || row.mid === undefined ? null : Number(row.mid);
+    if (mid === null || !Number.isFinite(mid)) continue;
+    const closeCents = bet.side === "yes" ? round(mid, 2) : round(100 - mid, 2);
+    bet.close_cents = closeCents;
+    writes.push(env.DB.prepare("UPDATE bets SET close_cents = ? WHERE id = ?").bind(closeCents, bet.id));
+  }
+
   // --- sell paper bets on a stop, a trailing stop or a take profit ---
   let sold = 0;
   for (const bet of betRows) {
@@ -1027,11 +1046,9 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
       let best = null;
       for (const row of rows) {
         if (row.model_prob === null || row.model_prob === undefined) continue;
-        // Pre-match: one bet per match. Live: a new live bet can open on a
-        // match that already has a position, to hedge or to trade a price
-        // swing. The bet market ticker stays unique, so the other player's
-        // market is the new side.
-        if (eventHasBet && !row.live) continue;
+        // One bet per match. A second bet on the other side only locks in the
+        // spread and the fee, and high-conviction bets hold to settlement.
+        if (eventHasBet) continue;
         const candidate = evaluate(row, row.model_prob, equity, {
           live: Boolean(row.live),
           depths: row.live ? { yes: row.ask_depth, no: row.bid_depth } : null,

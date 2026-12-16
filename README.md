@@ -82,20 +82,28 @@ the secret it falls back to its D1 binding.
    zero with a normal prior, so a small or noisy sample cannot create a large made-up
    edge. The model probability stays within 12c of the market price. Until 60 outcomes
    have resolved, the weight is 0 (the model equals the market).
-3. **Edge** = model probability − ask price − Kalshi fee (0.07 × p × (1−p) per
-   contract). The bot buys YES or NO only when the **net** edge is at least
-   `MIN_EDGE` (5c), the price is between 10c and 85c, and the market has volume. The
-   calibration is close to the market, so the bot can bet on favorites and underdogs
-   and it only bets when the price differs enough from the calibrated model.
-4. **Stake** is quarter Kelly, capped at 5% of equity per bet. At most 25 open bets.
+3. **Edge and conviction.** Edge = model probability − ask price − Kalshi fee
+   (0.07 × p × (1−p) per contract). The bot buys YES or NO only when the model
+   gives that side at least **65%** (`MIN_MODEL_PROB`), the **net** edge is at least
+   `MIN_EDGE` (5c), the price is between 10c and 85c, and the market has volume. It
+   skips coin-flip prices from 40c to 55c, because low-conviction bets lost money in
+   the ledger and 65%+ bets won.
+4. **Stake** is half Kelly, capped at 8% of equity per bet. At most 25 open bets and
+   one bet per match. `CLV` (closing line value) is recorded for each pre-match bet:
+   the side mid price when the match goes live minus the entry price. Raise the stake
+   cap only after 30 to 50 bets show positive CLV.
 5. **Live betting.** Kalshi keeps a tennis match market active during play. The bot
    also bets in the live window: from 3.5 h before the expected end until 30 min
-   after it. Live bets need a net edge of at least 6c, use a 4% stake cap and have
-   their own limit of 12 open bets. See **Live (in-play) betting** below.
+   after it. Live bets use the same 65% conviction filter and price skip, need a net
+   edge of at least 6c, keep the 4% stake cap and have their own limit of 12 open
+   bets. See **Live (in-play) betting** below.
 6. **Settlement** uses the market result from Kalshi. Every prediction is stored with
    the market price, so the model Brier score, the market Brier score and the
    calibration can be compared later.
-7. **Exits.** An open bet is sold before the result in four cases:
+7. **Exits.** A **high-conviction** bet (model 65% or more when placed) holds to
+   settlement; early take profits cut winners in the ledger. It still sells on a
+   **stop loss** at −60% of the money at risk. Older low-conviction bets sell early in
+   four cases:
    - **Stop loss** at −60% of the money at risk.
    - **Hard trailing stop**: once the position has been up +20%, sell when the return
      falls 10 points from its peak (the peak is tracked on every step).
@@ -122,25 +130,25 @@ moves with the score. The bot bets in that window too.
   expiration is close to the real end of a match (on recent settled tennis markets
   the median was 17 min before settlement), so this covers most of the in-play
   phase. Pre-match bets open at any time before the match starts.
-- **Live rules.** Live bets need a larger net edge (`LIVE_MIN_EDGE`, 6c), a smaller
-  stake cap (`LIVE_MAX_STAKE_FRACTION`, 4% of equity) and at least
+- **Live rules.** Live bets use the same 65% conviction filter and 40c to 55c price
+  skip as pre-match bets. They need a larger net edge (`LIVE_MIN_EDGE`, 6c), a
+  smaller stake cap (`LIVE_MAX_STAKE_FRACTION`, 4% of equity) and at least
   `LIVE_MIN_VOLUME_CONTRACTS` (5) contracts of volume. At most `LIVE_MAX_OPEN`
   (12) live bets are open at once. The model is the same: de-vigged market price
-  plus the fitted, shrunk skill tilt (at most 12c). When the stronger player falls
-  behind, the price drops and the model can show a live edge.
-- **Fresh live prices.** A series with a match in the live window is cached for
-  `LIVE_SERIES_TTL` (45 s) instead of 180 s and is refreshed first, so live prices
-  stay close to the exchange. Live bets keep the stop loss and the momentum take
-  profit, and use closer exit levels: take profit at +15% when the edge is gone
-  (`LIVE_TAKE_PROFIT_RETURN`) and a hard trail from +12% that gives back 7 points
-  (`LIVE_TRAILING_START`, `LIVE_TRAILING_GIVEBACK`).
-- **Live swings.** In-play tennis prices swing hard on a break of serve or a set.
-  A trader can take profit on the move, or buy the other side at the better price;
-  published work on exchange tennis markets reports a fast price reaction to set
-  events and large moves on breaks. So a live bet can open on a match that already
-  has a position (a hedge or a new side after a swing). Pre-match bets still open
-  one per match. The Kalshi bet market ticker stays unique, so the new live side is
-  the other player's market.
+  plus the fitted, shrunk skill tilt (at most 12c). In the ledger, high-conviction
+  live bets won and low-conviction live bets lost. Resolved live predictions show
+  no model edge over the market (Brier 0.0470 for the model vs 0.0468 for the
+  market), so live stake stays small.
+- **Hold to settlement.** High-conviction live bets hold to settlement and only stop
+  out at −60%. The old +15% take profit and +12% trail stay in the code only for
+  older low-conviction open bets. Journal work on exchange tennis shows that
+  fast courtside traders take 60% to 70% of the price reaction to a set, so a
+  one-minute bot should not trade quick swings or cash out winners early.
+- **Live swings and one bet per match.** In-play tennis prices swing hard on a
+  break of serve or a set. Earlier live bets could open on a match that already
+  had a position; pairs of opposite bets on the same match only profit from early
+  exits and lose the spread and fee when held. Now the bot opens one bet per
+  match, pre-match or live.
 - **Live scores from Kalshi.** Kalshi milestones and live data give the real match
   status and score, with no extra key. `GET /events?with_milestones=true` gives one
   milestone per match (start time, round, tournament, status).
@@ -337,9 +345,11 @@ request, at most once a minute:
 5. Sell an open bet on a stop loss, a hard trailing stop, a take profit whose edge has
    gone, or a momentum take profit. Track each bet's last and peak exit price.
 6. Fit the skill weight on resolved predictions and price every open match with the
-   same `quote()` and model as the board, then place paper bets: net edge of 5c or
-   more after the Kalshi fee, 10c to 85c, quarter Kelly, at most 25 open
-   bets, one per match, any time before the match starts or while it is live.
+   same `quote()` and model as the board, then place paper bets: model probability
+   of 65% or more, net edge of 5c or more after the Kalshi fee, 10c to 85c (skip
+   40c to 55c), half Kelly capped at 8% (4% live), at most 25 open bets, one per
+   match, any time before the match starts or while it is live. Record the closing
+   line value of each pre-match bet.
 7. Write a bankroll snapshot and the activity log.
 8. Read the extra data when it is due: the tennis news every 30 minutes, one archive
    file per step. Each archive file is applied once.
@@ -438,8 +448,10 @@ All are environment variables; defaults in `app/config.py` and `site/config.js`.
 | `POLL_SECONDS` | 60 | Cycle interval |
 | `MIN_EDGE` | 0.05 | Minimum net edge (after fee) to bet |
 | `MIN_PRICE` / `MAX_PRICE` | 0.10 / 0.85 | Allowed price range |
-| `KELLY_FRACTION` | 0.25 | Fraction of full Kelly |
-| `MAX_STAKE_FRACTION` | 0.05 | Max equity share per bet |
+| `MIN_MODEL_PROB` | 0.65 | Minimum model probability on the chosen side |
+| `SKIP_PRICE_MIN` / `SKIP_PRICE_MAX` | 0.40 / 0.55 | Skipped coin-flip price range |
+| `KELLY_FRACTION` | 0.50 | Fraction of full Kelly |
+| `MAX_STAKE_FRACTION` | 0.08 | Max equity share per pre-match bet |
 | `MAX_OPEN_BETS` | 25 | Concurrent open bets |
 | `LIVE_MIN_EDGE` | 0.06 | Minimum net edge (after fee) for a live bet |
 | `LIVE_MAX_STAKE_FRACTION` | 0.04 | Max equity share per live bet |
