@@ -213,6 +213,12 @@ const freshDb = (file) => {
     oneLive.length === 5 && oneLive[0].ticker === "L1" && oneLive.some((entry) => entry.ticker === "R8"),
     JSON.stringify(oneLive.map((entry) => entry.ticker))
   );
+  const withQuiet = planSeriesRefresh([...rest, ...liveStale], 4, true);
+  check(
+    "one quiet series also refreshes when live series fill the slots",
+    withQuiet.length === 8 && withQuiet.slice(0, 7).every((entry) => entry.liveSeries) && withQuiet[7].ticker === "R8",
+    JSON.stringify(withQuiet.map((entry) => entry.ticker))
+  );
 }
 
 // --------------------------------------------------------- stale live guard

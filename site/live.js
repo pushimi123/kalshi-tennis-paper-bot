@@ -88,12 +88,13 @@ export function advanceSettlementCursor(start, tried, total) {
 
 // Pick series to refresh in one step. Every stale live series goes first, so
 // live prices do not wait behind empty or quiet series.
-export function planSeriesRefresh(stale = [], refreshLimit = MAX_FEED_REFRESH) {
+export function planSeriesRefresh(stale = [], refreshLimit = MAX_FEED_REFRESH, includeQuiet = false) {
   const live = stale.filter((entry) => entry.liveSeries);
-  return [...live, ...stale.filter((entry) => !entry.liveSeries)].slice(
-    0,
-    Math.max(refreshLimit + (live.length ? 1 : 0), live.length)
-  );
+  const quiet = stale.filter((entry) => !entry.liveSeries);
+  const slots = Math.max(refreshLimit + (live.length ? 1 : 0), live.length);
+  const picks = [...live, ...quiet].slice(0, slots);
+  if (includeQuiet && live.length >= slots && quiet.length) picks.push(quiet[0]);
+  return picks;
 }
 
 // Pick settlement series for one step. Open-bet series always go first and
@@ -1533,8 +1534,9 @@ export async function buildLive(env, options = {}) {
     })
     .filter((entry) => entry.age === null || entry.age >= entry.ttl)
     .sort((a, b) => Number(b.liveSeries) - Number(a.liveSeries) || (b.age ?? 1e9) - (a.age ?? 1e9));
-  const refreshPicks = planSeriesRefresh(stale, refreshLimit);
+  const refreshPicks = planSeriesRefresh(stale, refreshLimit, !futuresRefreshed);
   let refreshed = 0;
+  let quietRefreshed = false;
   for (const entry of refreshPicks) {
     // Leave calls for the live score, settlement reserve and the seed.
     if (callsAboveReserve() <= 2) break;
@@ -1550,6 +1552,7 @@ export async function buildLive(env, options = {}) {
       const markets = eventMarkets(page);
       saveCache(`series/${ticker}`, markets);
       refreshed += 1;
+      if (!entry.liveSeries) quietRefreshed = true;
     } catch (err) {
       if (err.message.includes("Too many subrequests")) {
         errors.push(`${ticker}: ${err.message}`);
@@ -1563,6 +1566,7 @@ export async function buildLive(env, options = {}) {
         }));
         saveCache(`series/${ticker}`, markets);
         refreshed += 1;
+        if (!entry.liveSeries) quietRefreshed = true;
       } catch (fallbackErr) {
         errors.push(`${ticker}: ${err.message} / ${fallbackErr.message}`);
         if (fallbackErr.message.includes("Too many subrequests")) break;
@@ -1900,9 +1904,10 @@ export async function buildLive(env, options = {}) {
       now,
       cacheWrites,
       errors,
-      // Futures take two calls; settle one series on that step so Kalshi calls
-      // plus database sends stay inside the platform limit.
-      settleLimit: futuresRefreshed ? 1 : SETTLE_SERIES_PER_STEP,
+      // Futures take two calls and a quiet-series refresh takes one; trim
+      // settlement on those steps so Kalshi calls plus database sends stay
+      // inside the platform limit.
+      settleLimit: futuresRefreshed ? 1 : quietRefreshed ? 2 : SETTLE_SERIES_PER_STEP,
     });
     finalBot = outcome.bot;
     if (outcome.summary) data.counts.cycle = outcome.summary;
