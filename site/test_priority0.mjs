@@ -12,7 +12,7 @@ import {
   releaseCycleLock,
   run,
 } from "./db.js";
-import { advanceSettlementCursor, planSettlementSeries } from "./live.js";
+import { advanceSettlementCursor, planSeriesRefresh, planSettlementSeries } from "./live.js";
 import { liveBetReady } from "./livefeed.js";
 
 const problems = [];
@@ -194,6 +194,24 @@ const freshDb = (file) => {
       advanceSettlementCursor(2, 0, 5),
       advanceSettlementCursor(4, 1, 5),
     ])
+  );
+}
+
+// --------------------------------------------------------- fresh feed order
+{
+  const liveStale = [1, 2, 3, 4, 5, 6, 7].map((n) => ({ ticker: `L${n}`, liveSeries: true }));
+  const rest = [8, 9, 10, 11].map((n) => ({ ticker: `R${n}`, liveSeries: false }));
+  const picks = planSeriesRefresh([...rest, ...liveStale], 4);
+  check(
+    "every stale live series is refreshed before quiet series",
+    picks.length === 7 && picks.every((entry) => entry.liveSeries),
+    JSON.stringify(picks.map((entry) => entry.ticker))
+  );
+  const oneLive = planSeriesRefresh([{ ticker: "L1", liveSeries: true }, ...rest], 4);
+  check(
+    "quiet series still use the spare refresh slots",
+    oneLive.length === 5 && oneLive[0].ticker === "L1" && oneLive.some((entry) => entry.ticker === "R8"),
+    JSON.stringify(oneLive.map((entry) => entry.ticker))
   );
 }
 

@@ -57,6 +57,7 @@ import { CONTEXT_QUERIES, contextFor, contextStoreFromRows, h2hFor, skillAdjustm
 import { exitCents, exitDecision } from "./trading.js";
 
 const SERIES_TTL = 180;
+const EMPTY_SERIES_TTL = 900; // keep empty series visible, but do not spend refresh calls on them every cycle
 const FUTURES_TTL = 300;
 const SERIES_LIST_TTL = 6 * 3600;
 const MODEL_CACHE_MS = 30000;
@@ -83,6 +84,16 @@ export function advanceSettlementCursor(start, tried, total) {
   if (!(total > 0)) return 0;
   const count = Math.max(0, Math.min(Number(tried) || 0, total));
   return (modIndex(start, total) + count) % total;
+}
+
+// Pick series to refresh in one step. Every stale live series goes first, so
+// live prices do not wait behind empty or quiet series.
+export function planSeriesRefresh(stale = [], refreshLimit = MAX_FEED_REFRESH) {
+  const live = stale.filter((entry) => entry.liveSeries);
+  return [...live, ...stale.filter((entry) => !entry.liveSeries)].slice(
+    0,
+    Math.max(refreshLimit + (live.length ? 1 : 0), live.length)
+  );
 }
 
 // Pick settlement series for one step. Open-bet series always go first and
@@ -1504,18 +1515,18 @@ export async function buildLive(env, options = {}) {
   const stale = series
     .map((item) => {
       const hit = snapshots.get(`series/${item.ticker}`);
+      const empty = Boolean(hit && Array.isArray(hit.value) && hit.value.length === 0);
       const liveSeries = hit ? seriesHasLiveWindow(hit.value, now) : false;
-      const ttl = liveSeries ? LIVE_SERIES_TTL : SERIES_TTL;
+      const ttl = liveSeries ? LIVE_SERIES_TTL : empty ? EMPTY_SERIES_TTL : SERIES_TTL;
       return { item, age: hit ? now - hit.ts : null, liveSeries, ttl };
     })
     .filter((entry) => entry.age === null || entry.age >= entry.ttl)
     .sort((a, b) => Number(b.liveSeries) - Number(a.liveSeries) || (b.age ?? 1e9) - (a.age ?? 1e9));
-  const liveStale = stale.some((entry) => entry.liveSeries);
-  const refreshPicks = stale.slice(0, refreshLimit + (liveStale ? 1 : 0));
+  const refreshPicks = planSeriesRefresh(stale, refreshLimit);
   let refreshed = 0;
   for (const entry of refreshPicks) {
-    // Leave calls for live extras, settlement and the seed.
-    if (callsAboveReserve() <= 5) break;
+    // Leave calls for the live score, settlement reserve and the seed.
+    if (callsAboveReserve() <= 2) break;
     const ticker = entry.item.ticker;
     try {
       const page = await getJson("/events", {
@@ -1558,7 +1569,8 @@ export async function buildLive(env, options = {}) {
       continue;
     }
     const age = Math.max(0, now - hit.ts);
-    if (age < SERIES_TTL) fresh += 1;
+    const empty = Array.isArray(hit.value) && hit.value.length === 0;
+    if (age < (empty ? EMPTY_SERIES_TTL : SERIES_TTL)) fresh += 1;
     for (const market of hit.value) {
       markets.push({ ...market, _tour: tourForSeries(item), _series: item.ticker, _age: age });
     }
@@ -1633,7 +1645,7 @@ export async function buildLive(env, options = {}) {
   if (kalshiLiveHit && now - kalshiLiveHit.ts < liveTtl && kalshiLiveHit.value && Array.isArray(kalshiLiveHit.value.rows)) {
     kalshiLiveRows = kalshiLiveHit.value.rows;
     kalshiLiveStatus = "cached";
-  } else if (milestoneIds.length && callsAboveReserve() >= 5) {
+  } else if (milestoneIds.length && callsAboveReserve() >= 1) {
     try {
       const page = await getJson("/live_data/batch", { milestone_ids: milestoneIds });
       kalshiLiveRows = [];

@@ -409,7 +409,7 @@ const forceCycle = async () => {
   } catch {}
   return (await get("/api/live")).json();
 };
-for (let i = 0; i < 4; i += 1) await forceCycle();
+for (let i = 0; i < 5; i += 1) await forceCycle();
 
 const liveRes = await get("/api/live");
 const live = await liveRes.json();
@@ -458,7 +458,12 @@ if (sample) {
   check("quote() returns the same mid as the feed", fromRaw.mid === sample.mid, `${fromRaw.mid} vs ${sample.mid}`);
 }
 
+// Compare the dashboard with the same feed snapshot just returned above, not a
+// second live fetch whose series cache may have moved on.
+const savedFeedTtl = env.FEED_CACHE_MS;
+env.FEED_CACHE_MS = 30000;
 const stateRes = await get("/api/state");
+env.FEED_CACHE_MS = savedFeedTtl;
 const state = await stateRes.json();
 check("/api/state answers 200", stateRes.status === 200, String(stateRes.status));
 check("/api/state has a bankroll", Boolean(state.bankroll) && typeof state.bankroll.equity === "number", JSON.stringify(state.bankroll));
