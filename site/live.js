@@ -457,6 +457,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   // the request that loses it returns without touching bets or the ledger.
   const lockToken = await acquireCycleLock(env, now, CYCLE_LOCK_SECONDS);
   if (lockToken === null) return { bot, summary: null };
+  let lockReleased = false;
   try {
   // Re-read the minute gate while holding the lock. A request that started
   // just before the last cycle finished must not run a second cycle.
@@ -1320,19 +1321,27 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   next.last_error = errors.length ? errors.slice(0, 3).join(" · ") : "";
   if (errors.length) next.last_error_ts = stamp;
   writes.push(settingStatement(env, "bot_state", JSON.stringify(next)));
+  // Release the lease in the same transaction as the step writes. This saves
+  // one outbound request and guarantees the lock clears when the step commits.
+  writes.push(
+    env.DB.prepare("UPDATE settings SET value = '0' WHERE key = 'cycle_lock' AND value = ?").bind(String(lockToken))
+  );
   // Postgres takes the whole step as one transaction (the shim splits it by
   // size); D1 takes small batches.
   const chunk = env.DB.kind === "postgres" ? writes.length : 50;
   for (let start = 0; start < writes.length; start += chunk) {
     await env.DB.batch(writes.slice(start, start + chunk));
   }
+  lockReleased = true;
 
   return { bot: next, summary: { placed, live_placed: livePlaced, settled, sold, legacy_closed: legacyClosed, enrich: null } };
   } finally {
-    try {
-      await releaseCycleLock(env, lockToken);
-    } catch {
-      // The lease expires on its own if the release write fails.
+    if (!lockReleased) {
+      try {
+        await releaseCycleLock(env, lockToken);
+      } catch {
+        // The lease expires on its own if the release write fails.
+      }
     }
   }
 }
@@ -1891,9 +1900,9 @@ export async function buildLive(env, options = {}) {
       now,
       cacheWrites,
       errors,
-      // Futures take two calls; settle two series instead of three on that step
-      // so Kalshi calls plus database sends stay inside the platform limit.
-      settleLimit: futuresRefreshed ? 2 : SETTLE_SERIES_PER_STEP,
+      // Futures take two calls; settle one series on that step so Kalshi calls
+      // plus database sends stay inside the platform limit.
+      settleLimit: futuresRefreshed ? 1 : SETTLE_SERIES_PER_STEP,
     });
     finalBot = outcome.bot;
     if (outcome.summary) data.counts.cycle = outcome.summary;
