@@ -71,7 +71,11 @@ export function fitSkillWeight(rows) {
     if (!(price > 0.5 && price < 99.5)) continue;
     const x = Number(row.side_skill_diff);
     if (!Number.isFinite(x)) continue;
-    data.push([x, logit(price / 100), Number(row.outcome) ? 1 : 0]);
+    // A scalar settlement pays part of a contract, so its outcome is a
+    // fraction between 0 and 1, not only a win or a loss.
+    const outcome = Number(row.outcome);
+    if (!Number.isFinite(outcome)) continue;
+    data.push([x, logit(price / 100), Math.min(Math.max(outcome, 0), 1)]);
   }
   const n = data.length;
   if (n < SKILL_MIN_SAMPLES) return { weight: 0, raw: 0, t: 0, se: null, n };

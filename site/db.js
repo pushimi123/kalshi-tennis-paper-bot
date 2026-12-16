@@ -13,7 +13,7 @@ export const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, kind TEXT NOT NULL, amount REAL NOT NULL, balance REAL NOT NULL, note TEXT)",
   "CREATE TABLE IF NOT EXISTS bets (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, event_ticker TEXT NOT NULL, market_ticker TEXT NOT NULL UNIQUE, tour TEXT, event_title TEXT, player TEXT, side TEXT NOT NULL, price REAL NOT NULL, contracts REAL NOT NULL, cost REAL NOT NULL, fee REAL NOT NULL DEFAULT 0, model_prob REAL, edge REAL, status TEXT NOT NULL DEFAULT 'open', payout REAL, pnl REAL, settled_at TEXT, last_cents REAL, peak_cents REAL, model_version TEXT, is_live INTEGER NOT NULL DEFAULT 0, close_cents REAL)",
-  "CREATE TABLE IF NOT EXISTS predictions (market_ticker TEXT PRIMARY KEY, event_ticker TEXT NOT NULL, tour TEXT, event_title TEXT, player TEXT, opponent TEXT, side_skill_diff REAL, model_prob REAL, market_price REAL, market_prob REAL, is_live INTEGER NOT NULL DEFAULT 0, close_time TEXT, updated_at TEXT, outcome INTEGER, resolved_at TEXT)",
+  "CREATE TABLE IF NOT EXISTS predictions (market_ticker TEXT PRIMARY KEY, event_ticker TEXT NOT NULL, tour TEXT, event_title TEXT, player TEXT, opponent TEXT, side_skill_diff REAL, model_prob REAL, market_price REAL, market_prob REAL, is_live INTEGER NOT NULL DEFAULT 0, close_time TEXT, updated_at TEXT, outcome REAL, resolved_at TEXT)",
   "CREATE TABLE IF NOT EXISTS elo (player_key TEXT NOT NULL, player TEXT NOT NULL, tour TEXT NOT NULL, rating REAL NOT NULL, matches INTEGER NOT NULL DEFAULT 0, updated_at TEXT, PRIMARY KEY (player_key, tour))",
   "CREATE TABLE IF NOT EXISTS settled_events (event_ticker TEXT PRIMARY KEY, winner TEXT, loser TEXT, settled_at TEXT)",
   "CREATE TABLE IF NOT EXISTS seed_series (ticker TEXT PRIMARY KEY, ts INTEGER NOT NULL, since TEXT)",
@@ -274,6 +274,9 @@ export async function ensureSchema(env) {
     statements.push(env.DB.prepare("ALTER TABLE bets ADD COLUMN IF NOT EXISTS is_live INTEGER NOT NULL DEFAULT 0"));
     statements.push(env.DB.prepare("ALTER TABLE bets ADD COLUMN IF NOT EXISTS close_cents REAL"));
     statements.push(env.DB.prepare("ALTER TABLE predictions ADD COLUMN IF NOT EXISTS is_live INTEGER NOT NULL DEFAULT 0"));
+    // A partial (scalar) settlement gives a fractional outcome from 0 to 1, so
+    // the old integer column must become a decimal one.
+    statements.push(env.DB.prepare("ALTER TABLE predictions ALTER COLUMN outcome TYPE DOUBLE PRECISION"));
   }
   await env.DB.batch(statements);
   if (!isPg) {

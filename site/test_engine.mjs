@@ -11,6 +11,7 @@ import { normalizeTournament, surfaceFor, tournamentFromRules } from "./context.
 import { skillAdjustment } from "./signals.js";
 import { applySeason, parseCsv, seasonJobs } from "./archive.js";
 import { newsFlags } from "./external.js";
+import { settlementOf, settlementPayout } from "./live.js";
 
 const DB_FILE = "/tmp/site-engine-test.db";
 try {
@@ -105,6 +106,41 @@ for (let i = 0; i < 80; i += 1) {
 }
 const fitted = fitSkillWeight(syntheticFit);
 check("fitSkillWeight shrinks the skill weight toward zero", fitted.n === 80 && fitted.weight > 0 && fitted.weight < fitted.raw, JSON.stringify(fitted));
+const scalarFit = [];
+for (let i = 0; i < 80; i += 1) {
+  scalarFit.push({ side_skill_diff: i % 2 ? 0.8 : -0.8, market_price: 50, outcome: 0.5 });
+}
+const scalarFitted = fitSkillWeight(scalarFit);
+check(
+  "fitSkillWeight counts a partial outcome as a fraction, not a win",
+  scalarFitted.n === 80 && Math.abs(scalarFitted.weight) < 1e-6,
+  JSON.stringify(scalarFitted)
+);
+const fullYes = settlementOf({ result: "yes" });
+const fullNo = settlementOf({ result: "no" });
+check(
+  "a yes or no result pays a full contract or nothing",
+  fullYes && fullYes.yesValue === 1 && fullNo && fullNo.yesValue === 0,
+  JSON.stringify({ fullYes, fullNo })
+);
+const scalarPartial = settlementOf({ result: "scalar", settlement_value_dollars: "0.86" });
+check(
+  "a scalar result pays the reported Yes value per contract",
+  Boolean(scalarPartial) && scalarPartial.yesValue === 0.86,
+  JSON.stringify(scalarPartial)
+);
+check(
+  "a scalar bet pays Yes the value and No the rest",
+  settlementPayout({ side: "yes", contracts: 10 }, scalarPartial) === 8.6 &&
+    settlementPayout({ side: "no", contracts: 10 }, scalarPartial) === 1.4,
+  `${settlementPayout({ side: "yes", contracts: 10 }, scalarPartial)} / ${settlementPayout({ side: "no", contracts: 10 }, scalarPartial)}`
+);
+check(
+  "a scalar result with no valid value is not settled yet",
+  settlementOf({ result: "scalar" }) === null &&
+    settlementOf({ result: "scalar", settlement_value_dollars: "1.5" }) === null &&
+    settlementOf({ result: "" }) === null
+);
 const soon = evaluate({ ...synthetic, close_time: new Date(Date.now() + 3600 * 1000).toISOString() }, 0.7, 20);
 check("evaluate allows a pre-match bet under 4h before the match", Boolean(soon) && soon.live === false, JSON.stringify(soon));
 const past = evaluate({ ...synthetic, close_time: new Date(Date.now() - 2 * 3600 * 1000).toISOString() }, 0.7, 20);

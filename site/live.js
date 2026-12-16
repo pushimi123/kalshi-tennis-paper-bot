@@ -62,6 +62,26 @@ const PROP_WORDS = [
 const CORE_SERIES = ["KXATPMATCH", "KXWTAMATCH"];
 const SERIES_TAG = "Tennis";
 
+// Kalshi settles a market as yes, no or scalar. A scalar market pays part of
+// a contract: settlement_value_dollars is the Yes payout per contract (for
+// example 0.86), and No pays the rest (0.14).
+export function settlementOf(market) {
+  const result = (market.result || "").toLowerCase();
+  if (result === "yes") return { result, yesValue: 1, label: "YES" };
+  if (result === "no") return { result, yesValue: 0, label: "NO" };
+  if (result !== "scalar") return null;
+  const raw = market.settlement_value_dollars;
+  if (raw === null || raw === undefined || raw === "") return null;
+  const yesValue = Number(raw);
+  if (!Number.isFinite(yesValue) || yesValue < 0 || yesValue > 1) return null;
+  return { result, yesValue, label: `SCALAR ${yesValue}` };
+}
+
+export function settlementPayout(bet, settled) {
+  const share = bet.side === "yes" ? settled.yesValue : 1 - settled.yesValue;
+  return round(Number(bet.contracts) * share, 4);
+}
+
 const near = (a, b, tolerance) => {
   if (a === null || a === undefined) return b === null || b === undefined;
   if (b === null || b === undefined) return false;
@@ -479,11 +499,11 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     const tour = /wta|women/i.test(`${seriesTicker} ${seriesTitles.get(seriesTicker) || ""}`) ? "WTA" : "ATP";
     const byEvent = new Map();
     for (const market of markets) {
-      const result = (market.result || "").toLowerCase();
-      if (result !== "yes" && result !== "no") continue;
+      const settledMarket = settlementOf(market);
+      if (!settledMarket) continue;
       const pred = predByTicker.get(market.ticker);
       if (pred && (pred.outcome === null || pred.outcome === undefined)) {
-        pred.outcome = result === "yes" ? 1 : 0;
+        pred.outcome = round(settledMarket.yesValue, 6);
         resolvedPredictions += 1;
         writes.push(
           env.DB.prepare(
@@ -493,13 +513,14 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
       }
       for (const bet of openBets) {
         if (bet.status !== "open" || bet.market_ticker !== market.ticker) continue;
-        const payout = result === bet.side ? Number(bet.contracts) : 0;
+        const payout = settlementPayout(bet, settledMarket);
         const pnl = round(payout - bet.cost - bet.fee, 4);
         balance = round(balance + payout, 4);
         bet.status = "settled";
         bet.payout = payout;
         bet.pnl = pnl;
         bet.settled_at = stamp;
+        const outcomeText = payout <= 0 ? "lost" : payout >= Number(bet.contracts) ? "won" : "partial";
         writes.push(
           env.DB.prepare("UPDATE bets SET status = 'settled', payout = ?, pnl = ?, settled_at = ? WHERE id = ?").bind(
             payout,
@@ -513,12 +534,12 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
             stamp,
             payout,
             balance,
-            `Bet #${bet.id} ${result.toUpperCase()} ${payout ? "won" : "lost"} ${bet.player}`
+            `Bet #${bet.id} ${settledMarket.label} ${outcomeText} ${bet.player}`
           )
         );
         addLog(
           "settle",
-          `SETTLED ${bet.event_title} | ${bet.side.toUpperCase()} ${bet.player} -> ${result.toUpperCase()} | P&L ${
+          `SETTLED ${bet.event_title} | ${bet.side.toUpperCase()} ${bet.player} -> ${settledMarket.label} | P&L ${
             pnl >= 0 ? "+" : ""
           }${pnl.toFixed(2)} | balance $${balance.toFixed(2)}`
         );
