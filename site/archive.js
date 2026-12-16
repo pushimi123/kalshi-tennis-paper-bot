@@ -211,7 +211,7 @@ export async function applySeason(env, tour, year, text, stamp = nowIso(), optio
         rank_points: number(row[`${side}_rank_points`]),
         country: row[`${side}_ioc`] || null,
         hand: row[`${side}_hand`] || null,
-        height: number(row[`${side}_ht`]),
+        height: number(row[`${side}_ht`]) === null ? null : Math.round(number(row[`${side}_ht`])),
         age: number(row[`${side}_age`]),
       };
     }

@@ -477,7 +477,7 @@ const freshDb = (file) => {
   const head = [
     "tourney_date,tourney_name,surface,best_of,score,minutes,winner_name,loser_name,winner_rank,winner_rank_points,winner_ioc,winner_hand,winner_ht,winner_age,loser_rank,loser_rank_points,loser_ioc,loser_hand,loser_ht,loser_age,w_ace,w_df,w_svpt,w_1stIn,w_1stWon,w_2ndWon,w_SvGms,w_bpSaved,w_bpFaced,l_ace,l_df,l_svpt,l_1stIn,l_1stWon,l_2ndWon,l_SvGms,l_bpSaved,l_bpFaced",
   ].join("\n");
-  const csv = `${head}\n20260105,Test Open,Hard,3,6-2 6-3,80,Player One,Player Two,10,5000,USA,R,185,24.5,20,1000,ESP,L,180,30.1,8,1,60,40,32,18,10,4,5,2,2,50,30,20,12,9,1,4\n20260106,Test Open,Hard,3,6-4 5-7 7-6(4),130,Player One,Player Two,10,5000,USA,R,185,24.5,20,1000,ESP,L,180,30.1,6,2,70,45,32,20,12,3,6,3,1,64,38,24,15,11,2,5`;
+  const csv = `${head}\n20260105,Test Open,Hard,3,6-2 6-3,80,Player One,Player Two,10,5000,USA,R,175.5,24.5,20,1000,ESP,L,180,30.1,8,1,60,40,32,18,10,4,5,2,2,50,30,20,12,9,1,4\n20260106,Test Open,Hard,3,6-4 5-7 7-6(4),130,Player One,Player Two,10,5000,USA,R,175.5,24.5,20,1000,ESP,L,180,30.1,6,2,70,45,32,20,12,3,6,3,1,64,38,24,15,11,2,5`;
   await applySeason(env, "ATP", 2026, csv, "2026-12-16T00:00:00Z");
   await applySeason(env, "ATP", 2026, csv, "2026-12-16T00:00:00Z");
   const statsRows = await all(env, "SELECT * FROM player_stats ORDER BY player_key");
@@ -509,8 +509,8 @@ const freshDb = (file) => {
     JSON.stringify(seasonJobs(new Date("2026-12-16T00:00:00Z")).map((job) => job.name))
   );
   check(
-    "player profile keeps country and ranking points",
-    metaRow.length === 1 && metaRow[0].country === "USA" && Number(metaRow[0].rank_points) === 5000,
+    "player profile keeps country, ranking points and a rounded integer height",
+    metaRow.length === 1 && metaRow[0].country === "USA" && Number(metaRow[0].rank_points) === 5000 && Number(metaRow[0].height) === 176,
     JSON.stringify(metaRow)
   );
 
