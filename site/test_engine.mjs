@@ -513,16 +513,22 @@ check(
   new Set(state.open_bets.map((bet) => bet.event_ticker)).size === state.open_bets.length,
   JSON.stringify(state.open_bets.map((bet) => `${bet.event_ticker}:${bet.live ? "live" : "pre"}`))
 );
-// Extra data can move a price between cycles, so compare against the feed the
-// dashboard was built from, not the first snapshot of the run.
-const freshLive = await (await get("/api/live")).json();
+// Kalshi prices can move between cycles, so check the dashboard row against
+// the stored prediction it was built from and the 2c market anchor.
 const pricedWatch = state.watchlist[0];
 if (pricedWatch) {
-  const row = (freshLive.matches || []).find((match) => match.ticker === pricedWatch.market_ticker);
+  const storedWatch = env.DB.db
+    .prepare("SELECT model_prob, market_price, market_prob FROM predictions WHERE market_ticker = ?")
+    .get(pricedWatch.market_ticker);
   check(
-    "the model price in the dashboard equals the live feed price",
-    row && Math.abs(row.model_prob - pricedWatch.model_prob) < 0.02,
-    row ? `${row.model_prob} vs ${pricedWatch.model_prob}` : "market left the feed"
+    "the dashboard watchlist price matches the stored prediction and stays within 2c of the de-vigged market",
+    Boolean(storedWatch) &&
+      Math.abs(Number(storedWatch.model_prob) - pricedWatch.model_prob) < 1e-6 &&
+      storedWatch.market_prob !== null &&
+      Math.abs(pricedWatch.model_prob - Number(storedWatch.market_prob)) <= 0.02 + 1e-6,
+    storedWatch
+      ? `${storedWatch.model_prob} vs ${pricedWatch.model_prob}, de-vig ${storedWatch.market_prob}`
+      : "prediction row missing"
   );
 }
 check("the dashboard has an equity curve", state.equity_curve.length > 0, String(state.equity_curve.length));
