@@ -9,6 +9,7 @@ import {
   LIVE_GRACE_MINUTES,
   LIVE_MAX_MINUTES_AFTER,
   LIVE_MAX_PRICE_AGE_SECONDS,
+  LIVE_STARTED_MIN_MINUTES,
   LIVE_WINDOW_MINUTES,
 } from "./config.js";
 import { round } from "./db.js";
@@ -30,13 +31,16 @@ export function liveWindow(closeTime, nowSeconds, feedLive = false, startTime = 
   const start = Date.parse(startTime || "");
   const startsIn = Number.isFinite(start) ? (start - nowSeconds * 1000) / 60000 : null;
   const started = startsIn === null || startsIn <= 5;
+  const startedEnough = startsIn !== null && startsIn <= -Number(LIVE_STARTED_MIN_MINUTES || 5);
   const clock = minutes <= LIVE_WINDOW_MINUTES && minutes >= -LIVE_GRACE_MINUTES && started;
   const score = Boolean(feedLive) && minutes >= -LIVE_MAX_MINUTES_AFTER;
   return {
     live: clock || score,
     minutes: round(minutes, 1),
     starts_in: startsIn === null ? null : round(startsIn, 1),
-    source: score ? "score" : clock ? "window" : null,
+    // A known start time that passed at least 5 min ago plus an active match
+    // market is the fallback live proof when no score feed is available.
+    source: score ? "score" : clock ? (startedEnough ? "started" : "window") : null,
   };
 }
 
@@ -291,9 +295,10 @@ export function annotateLive(rows, feedRows, nowSeconds, kalshiByEvent = null) {
   };
 }
 
-// Confirmed live sources come from a real score or Kalshi match status. The
-// clock window alone only means the match is probably in play.
-const LIVE_CONFIRMED_SOURCES = new Set(["kalshi", "score", "milestone"]);
+// Confirmed live sources come from a real score, Kalshi match status, or a
+// start time that passed at least 5 minutes ago while the market is active.
+// The clock window alone (no start time) only means the match may be in play.
+const LIVE_CONFIRMED_SOURCES = new Set(["kalshi", "score", "milestone", "started"]);
 
 // A live bet needs two things: a confirmed live source (not the clock window)
 // and a series price that is fresh. A missing age is never treated as fresh.

@@ -163,7 +163,7 @@ check("evaluate allows a pre-match bet under 4h before the match", Boolean(soon)
 const past = evaluate({ ...synthetic, close_time: new Date(Date.now() - 2 * 3600 * 1000).toISOString() }, 0.82, 20);
 check("evaluate rejects a market past its expected end when it is not live", past === null);
 const liveNear = new Date(Date.now() + 30 * 60 * 1000).toISOString();
-const liveHigh = { ...synthetic, close_time: liveNear, mid: 92, ask: 93, bid: 91, no_ask: 8 };
+const liveHigh = { ...synthetic, close_time: liveNear, mid: 91.5, ask: 92, bid: 91, no_ask: 8 };
 const liveBet = evaluate(liveHigh, 0.93, 20, { live: true });
 check(
   "live high-favorite test buys YES at 90c+ mid for 1 contract",
@@ -171,12 +171,27 @@ check(
   JSON.stringify(liveBet)
 );
 check("live high-favorite test rejects a mid below 90c", evaluate({ ...liveHigh, mid: 89, ask: 90, bid: 88 }, 0.9, 20, { live: true }) === null);
-check("live high-favorite test rejects an ask above 95c", evaluate({ ...liveHigh, ask: 96, bid: 94, mid: 95 }, 0.96, 20, { live: true }) === null);
-check("live high-favorite test rejects a wide spread", evaluate({ ...liveHigh, bid: 70, ask: 94, mid: 91 }, 0.91, 20, { live: true }) === null);
+check("live high-favorite test rejects an ask above 92c", evaluate({ ...liveHigh, ask: 93, bid: 92, mid: 92.5 }, 0.93, 20, { live: true }) === null);
+check("live high-favorite test rejects a negative edge after fee", evaluate(liveHigh, 0.92, 20, { live: true }) === null);
+check("live high-favorite test rejects a wide spread", evaluate({ ...liveHigh, bid: 78, ask: 92, mid: 85 }, 0.9, 20, { live: true }) === null);
 check("live high-favorite test allows ITF singles", Boolean(evaluate({ ...liveHigh, series: "KXITFMATCH" }, 0.93, 20, { live: true })));
 const nowSec = Math.floor(Date.now() / 1000);
 const windowLive = liveWindow(new Date(Date.now() + 60 * 60 * 1000).toISOString(), nowSec);
 check("the clock window marks a match near its expected end live", windowLive.live === true && windowLive.source === "window", JSON.stringify(windowLive));
+const startedLive = liveWindow(
+  new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+  nowSec,
+  false,
+  new Date(Date.now() - 20 * 60 * 1000).toISOString()
+);
+check("a known start time that passed marks the match live as started", startedLive.live === true && startedLive.source === "started", JSON.stringify(startedLive));
+const justStartedLive = liveWindow(
+  new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+  nowSec,
+  false,
+  new Date(Date.now() - 2 * 60 * 1000).toISOString()
+);
+check("a match only 2 min past its start time waits for confirmation", justStartedLive.live === true && justStartedLive.source === "window", JSON.stringify(justStartedLive));
 check("a match days away is not live", liveWindow(new Date(Date.now() + 48 * 3600 * 1000).toISOString(), nowSec).live === false);
 check("a match long past its expected end is not live", liveWindow(new Date(Date.now() - 2 * 3600 * 1000).toISOString(), nowSec).live === false);
 const liveRowsTest = [
@@ -494,7 +509,9 @@ check(
     state.params.kelly_fraction === 0 &&
     state.params.max_stake_fraction === 0 &&
     state.params.live_high_fav_mid === 90 &&
-    state.params.live_high_fav_max_ask === 95,
+    state.params.live_high_fav_max_ask === 92 &&
+    state.params.live_high_fav_max_spread === 10 &&
+    state.params.live_started_min_minutes === 5,
   JSON.stringify(state.params)
 );
 check(

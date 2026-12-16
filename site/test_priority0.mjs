@@ -371,9 +371,10 @@ const freshDb = (file) => {
       liveBetReady({ live: true, live_source: "kalshi", series_age: null }) === false
   );
   check(
-    "a score feed or Kalshi milestone status can confirm a live match",
+    "a score feed, Kalshi milestone status or a passed start time can confirm a live match",
     liveBetReady({ live: true, live_source: "score", series_age: 30 }) === true &&
-      liveBetReady({ live: true, live_source: "milestone", series_age: 60 }) === true
+      liveBetReady({ live: true, live_source: "milestone", series_age: 60 }) === true &&
+      liveBetReady({ live: true, live_source: "started", series_age: 30 }) === true
   );
   check("a non-live row is never a live-bet candidate", liveBetReady({ ...base, live: false }) === false);
 }

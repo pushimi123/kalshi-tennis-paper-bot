@@ -45,7 +45,7 @@ export const MAX_MODEL_SHIFT = 0.02; // model stays within 2c of the market
 export const MARKET_TOLERANCE = 0.001; // model may not oppose the market side
 // Bets placed with this model version follow the market-anchored rules. Only
 // open bets with no version at all are closed as legacy fake-edge bets.
-export const MODEL_VERSION = "market-anchored-itf-v3";
+export const MODEL_VERSION = "market-anchored-live-v4";
 
 export const BETA_DEFAULT = 1.0;
 export const ELO_K = 24;
@@ -86,11 +86,15 @@ export const CONTEXT_SURFACE_SERVE_WEIGHT = 0.8;
 export const CONTEXT_SURFACE_SERVE_CAP = 0.3;
 export const CONTEXT_SURFACE_RETURN_WEIGHT = 0.6;
 export const CONTEXT_SURFACE_RETURN_CAP = 0.3;
-// Live forward test: buy YES when a live favorite first reaches 90c mid, with
-// ask at or below 95c and a spread no wider than 15c, at 1 contract only.
+// Live forward test: buy YES when a live favorite reaches 90c mid, with ask at
+// or below 92c, spread no wider than 10c, a non-negative net edge after fee,
+// at 1 contract only. Wide or negative-edge quotes are skipped.
 export const LIVE_HIGH_FAV_MID = 90;
-export const LIVE_HIGH_FAV_MAX_ASK = 95;
-export const LIVE_HIGH_FAV_MAX_SPREAD = 15;
+export const LIVE_HIGH_FAV_MAX_ASK = 92;
+export const LIVE_HIGH_FAV_MAX_SPREAD = 10;
+// A match counts as started when Kalshi start_time passed at least this long.
+// This is the fallback when Kalshi live_data or a score feed has no score.
+export const LIVE_STARTED_MIN_MINUTES = 5;
 
 // Extra-data refresh. One season file per step, so the Worker call budget holds.
 export const ENRICH_ARCHIVE_YEARS = 3; // current year and the two before it
@@ -102,14 +106,13 @@ export const ENRICH_NEWS_DAYS = 21;
 // Live (in-play) betting. Kalshi keeps a tennis match market active while the
 // match is played, and the price moves with the score. The match is in the
 // live window from LIVE_WINDOW_MINUTES before its expected end until
-// LIVE_GRACE_MINUTES after it. Live bets use the same conviction filter (model
-// probability 65% or more, no 40c to 55c coin flips), need a larger edge, keep
-// a smaller stake cap and have their own open-bet limit. Live prices move fast
-// and fast traders take most of each move, so live stake stays at 4%.
+// LIVE_GRACE_MINUTES after it. Live bets use only the high-favorite rule above,
+// flat 1 contract, a non-negative edge after fee, and a fresh price (<=120 s).
+// Research: in-play tennis prices are hard to beat, so live stake stays tiny.
 export const LIVE_WINDOW_MINUTES = 210;
 export const LIVE_GRACE_MINUTES = 30;
 export const LIVE_MAX_MINUTES_AFTER = 360;
-export const LIVE_MIN_EDGE = 0.0;
+export const LIVE_MIN_EDGE = 0.0; // minimum net edge after fee for a live bet
 export const LIVE_MAX_STAKE_FRACTION = 0.0;
 export const LIVE_MAX_OPEN = 12;
 export const LIVE_MIN_VOLUME_CONTRACTS = 5;

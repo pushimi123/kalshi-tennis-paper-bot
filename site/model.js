@@ -10,6 +10,7 @@ import {
   LIVE_HIGH_FAV_MAX_SPREAD,
   LIVE_HIGH_FAV_MID,
   LIVE_MAX_MINUTES_AFTER,
+  LIVE_MIN_EDGE,
   LIVE_MIN_VOLUME_CONTRACTS,
   MARKET_TOLERANCE,
   MAX_MODEL_SHIFT,
@@ -157,6 +158,7 @@ export function evaluate(row, modelProb, equity, rules = {}) {
     const prob = Number(modelProb);
     const feeRate = 0.07 * price * (1 - price);
     option = { side: "yes", prob, ask, price, edge: prob - price - feeRate, strategy: "live_high_favorite" };
+    if (option.edge < LIVE_MIN_EDGE) return null;
   } else {
     const marketHome =
       row.market_prob === null || row.market_prob === undefined ? null : Number(row.market_prob);

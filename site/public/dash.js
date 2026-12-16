@@ -82,7 +82,7 @@ function render(state) {
     `hold every bet to settlement (no stop loss, take profit or early sale) · ` +
     `max ${p.max_open_bets} open bets (${p.live_max_open || 12} live) · ` +
     `one bet per match · pre-match bets open until the match starts · ` +
-    `live test: YES at ${p.live_high_fav_mid || 90}c+ mid, ask ≤ ${p.live_high_fav_max_ask || 95}c, flat 1 contract.`;
+    `live test: started singles only, YES at ${p.live_high_fav_mid || 90}c+ mid, ask ≤ ${p.live_high_fav_max_ask || 92}c, spread ≤ ${p.live_high_fav_max_spread || 10}c, edge ≥ 0 after fee, flat 1 contract.`;
 
   const notice = $("notice");
   notice.textContent = `Simulated ${fmtMoney(bank.starting)} bankroll. The bot reads live Kalshi prices and records paper bets — no real orders are sent.`;
