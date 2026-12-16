@@ -448,7 +448,7 @@ function datedRows(played, tour) {
   return rows;
 }
 
-async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, cacheWrites, errors }) {
+async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, cacheWrites, errors, settleLimit = SETTLE_SERIES_PER_STEP }) {
   if (settings.paused === "1") return { bot, summary: null };
   const last = Number(bot.last_cycle_ts || settings.last_cycle_ts || 0) || 0;
   if (now - last < CYCLE_SECONDS) return { bot, summary: null };
@@ -567,7 +567,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     stats,
     openCursor: next.open_settle_cursor,
     cursor: next.settle_cursor,
-    limit: SETTLE_SERIES_PER_STEP,
+    limit: settleLimit,
   });
 
   let settled = 0;
@@ -1470,6 +1470,7 @@ export async function buildLive(env, options = {}) {
   // Futures (5 min cache, two calls when due). Nested markets come with events.
   let futuresRows = [];
   let futuresAge = null;
+  let futuresRefreshed = false;
   const futuresHit = snapshots.get("futures");
   if (futuresHit && now - futuresHit.ts < FUTURES_TTL) {
     futuresRows = futuresHit.value;
@@ -1500,6 +1501,7 @@ export async function buildLive(env, options = {}) {
       saveCache("futures", rows);
       futuresRows = rows;
       futuresAge = 0;
+      futuresRefreshed = true;
     } else if (futuresHit) {
       futuresRows = futuresHit.value;
       futuresAge = now - futuresHit.ts;
@@ -1879,7 +1881,20 @@ export async function buildLive(env, options = {}) {
 
   let finalBot = bot;
   if (wantCycle && env.DB) {
-    const outcome = await runCycleStep(env, { data, settings, bot, elo, store, stamp, now, cacheWrites, errors });
+    const outcome = await runCycleStep(env, {
+      data,
+      settings,
+      bot,
+      elo,
+      store,
+      stamp,
+      now,
+      cacheWrites,
+      errors,
+      // Futures take two calls; settle two series instead of three on that step
+      // so Kalshi calls plus database sends stay inside the platform limit.
+      settleLimit: futuresRefreshed ? 2 : SETTLE_SERIES_PER_STEP,
+    });
     finalBot = outcome.bot;
     if (outcome.summary) data.counts.cycle = outcome.summary;
     else if (cacheWrites.length) {
