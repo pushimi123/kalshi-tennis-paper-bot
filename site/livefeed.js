@@ -12,7 +12,7 @@ import {
   LIVE_WINDOW_MINUTES,
 } from "./config.js";
 import { round } from "./db.js";
-import { noteOutbound } from "./kalshi.js";
+import { noteOutbound, outboundLeft } from "./kalshi.js";
 import { playerKey } from "./pricing.js";
 
 export const LIVE_API_BASE = "https://api.livetennisapi.com/api/public/v1";
@@ -95,6 +95,7 @@ export function compactLiveMatch(row) {
 }
 
 export async function fetchLiveMatches(apiKey) {
+  if (outboundLeft() < 1) throw new Error("Too many subrequests: live tennis skipped");
   noteOutbound(1);
   const res = await fetch(`${LIVE_API_BASE}/matches?status=live&limit=200`, {
     headers: {

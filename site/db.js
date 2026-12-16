@@ -6,7 +6,7 @@
 // package is needed. Without the secret the code falls back to the D1 binding
 // (env.DB), which the local engine test uses as a node:sqlite stand-in.
 import { LOG_KEEP, STARTING_BANKROLL } from "./config.js";
-import { noteOutbound } from "./kalshi.js";
+import { noteOutbound, outboundLeft } from "./kalshi.js";
 
 // One statement per entry: D1 runs these as a batch, and D1 exec() does not take
 // a schema that spans several lines.
@@ -138,6 +138,7 @@ class PgDatabase {
   }
 
   async send(body) {
+    if (outboundLeft() < 1) throw new Error("Too many subrequests: database send skipped");
     pgSends += 1;
     noteOutbound(1);
     const size = JSON.stringify(body).length;
@@ -210,6 +211,29 @@ class PgDatabase {
     await flush();
     return output;
   }
+}
+
+// Count the Postgres HTTP sends for one batch under the same split rules as
+// PgDatabase.batch. Callers use it to check the outbound budget before they
+// start a multi-batch write.
+export function postgresBatchSendCount(env, statements = []) {
+  if (!env || !env.DB || env.DB.kind !== "postgres") return 0;
+  let sends = 0;
+  let count = 0;
+  let bytes = 0;
+  for (const statement of statements) {
+    const entry = { query: toPostgres(statement.text), params: cleanParams(statement.args) };
+    const size = JSON.stringify(entry).length;
+    if (count && (count >= PG_BATCH_STATEMENTS || bytes + size > PG_BATCH_BYTES)) {
+      sends += 1;
+      count = 0;
+      bytes = 0;
+    }
+    count += 1;
+    bytes += size;
+  }
+  if (count) sends += 1;
+  return sends;
 }
 
 const pgInstances = new Map();

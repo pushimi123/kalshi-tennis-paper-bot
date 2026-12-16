@@ -4,7 +4,7 @@
 // Origin header is present), so this Worker makes every read-only call and
 // serves the result from the database: Neon Postgres when the site has a
 // DATABASE_URL secret, otherwise the D1 binding.
-import { kalshiCalls, kalshiTrace } from "./kalshi.js";
+import { kalshiCalls, kalshiTrace, outboundLeft } from "./kalshi.js";
 import { pgSendCount, pgSendTrace, resetPgSends, withDatabase } from "./db.js";
 import { enrichStep } from "./external.js";
 import { buildLive } from "./live.js";
@@ -47,16 +47,17 @@ async function route(url, request, ctx, env) {
   // feed comes from the cache when it is warm, futures are skipped and the
   // shared outbound reserve keeps room for the extra-data reads and writes.
   if (url.pathname === "/api/enrich") {
-    // reserveAfter covers the extra-data reads and writes that follow the feed.
+    // reserveAfter covers the extra-data settings read, news fetch and write,
+    // one archive fetch and its chunked writes, and the final summary write.
     const result = await getFeed(ctx, {
       cycle: false,
       cache: false,
       model: false,
       futures: false,
       refreshLimit: 3,
-      reserveAfter: 6,
+      reserveAfter: 9,
     });
-    const summary = await enrichStep(ctx, result.data, { budgetLeft: () => 99 });
+    const summary = await enrichStep(ctx, result.data, { budgetLeft: outboundLeft });
     return json({ ...result.health, enrich: summary });
   }
   if (url.pathname === "/api/state") {

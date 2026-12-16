@@ -10,6 +10,7 @@ import { ENRICH_CALLS_PER_STEP, ENRICH_MIN_BUDGET, ENRICH_NEWS_DAYS, ENRICH_NEWS
 import { key } from "./context.js";
 import { all, logStatement, nowIso, setSetting, settingStatement } from "./db.js";
 import { applySeason, ARCHIVE, fetchText, seasonJobs } from "./archive.js";
+import { outboundLeft } from "./kalshi.js";
 
 const NEWS_URL = "https://feeds.bbci.co.uk/sport/tennis/rss.xml";
 
@@ -134,8 +135,11 @@ export async function enrichStep(env, data, kalshi) {
   if (!env || !env.DB) return null;
   const stamp = nowIso();
   const now = Math.floor(Date.now() / 1000);
-  const budget = kalshi && typeof kalshi.budgetLeft === "function" ? kalshi.budgetLeft() : 40;
-  if (budget < ENRICH_MIN_BUDGET) return null;
+  const remaining = () =>
+    kalshi && typeof kalshi.budgetLeft === "function"
+      ? Math.max(0, Math.floor(Number(kalshi.budgetLeft()) || 0))
+      : outboundLeft();
+  if (remaining() < ENRICH_MIN_BUDGET) return null;
   const summary = { calls: 0, news: 0, season: null, errors: [] };
   const errors = data?.errors || summary.errors;
 
@@ -143,7 +147,8 @@ export async function enrichStep(env, data, kalshi) {
   const settings = {};
   for (const row of await all(env, "SELECT key, value FROM settings")) settings[row.key] = row.value;
 
-  if (now - Number(settings.news_ts || "0") >= ENRICH_NEWS_TTL) {
+  // News needs a fetch, a write batch and one request kept for the summary.
+  if (now - Number(settings.news_ts || "0") >= ENRICH_NEWS_TTL && remaining() >= 3) {
     summary.news = await refreshNews(env, data, stamp);
     summary.calls += 1;
   }
@@ -157,13 +162,18 @@ export async function enrichStep(env, data, kalshi) {
     const doneKey = `season_${job.name}_done`;
     if (settings[doneKey]) continue;
     if (settings[setting]) {
+      if (remaining() < 2) break;
       await setSetting(env, doneKey, "1");
       continue;
     }
+    // Keep room for the file fetch, the write batches, the done row and the summary.
+    if (remaining() < 4) break;
     try {
       const text = await fetchText(`${ARCHIVE}/${job.file}`);
       summary.calls += 1;
-      const result = await applySeason(env, job.tour, Number(job.name.split("_")[1]), text, stamp);
+      const result = await applySeason(env, job.tour, Number(job.name.split("_")[1]), text, stamp, {
+        budgetLeft: () => Math.max(0, remaining() - 2),
+      });
       await env.DB.batch([
         settingStatement(env, doneKey, "1"),
         settingStatement(env, setting, String(now)),
@@ -184,7 +194,7 @@ export async function enrichStep(env, data, kalshi) {
     }
   }
 
-  if (summary.calls) {
+  if (summary.calls && remaining() >= 1) {
     await env.DB.batch([
       settingStatement(env, "enrich_last", stamp),
       settingStatement(

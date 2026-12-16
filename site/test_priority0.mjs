@@ -7,11 +7,13 @@ import {
   all,
   ensureSchema,
   ledgerStatement,
+  postgresBatchSendCount,
   rebuildLedger,
   reconcileDatabase,
   releaseCycleLock,
   run,
 } from "./db.js";
+import { applySeason, fetchText } from "./archive.js";
 import {
   MAX_CALLS,
   MAX_SUBREQUESTS,
@@ -19,6 +21,7 @@ import {
   getJson,
   kalshiCalls,
   noteOutbound,
+  outboundLeft,
   resetCalls,
   setOutboundReserve,
 } from "./kalshi.js";
@@ -128,7 +131,17 @@ const freshDb = (file) => {
     withReserve === MAX_SUBREQUESTS - 3 - 12 && withReserve < MAX_CALLS,
     JSON.stringify({ withReserve, max: MAX_SUBREQUESTS })
   );
+  check(
+    "outboundLeft reports all requests left under the hard cap",
+    outboundLeft() === MAX_SUBREQUESTS - 12,
+    JSON.stringify({ left: outboundLeft(), max: MAX_SUBREQUESTS })
+  );
   noteOutbound(4);
+  check(
+    "outboundLeft drops after more non-Kalshi requests",
+    outboundLeft() === MAX_SUBREQUESTS - 16,
+    JSON.stringify({ left: outboundLeft() })
+  );
   let refused = false;
   try {
     await getJson("/series");
@@ -143,6 +156,56 @@ const freshDb = (file) => {
   resetCalls();
   setOutboundReserve(0);
   check("resetCalls restores the budget for the next request", budgetLeft() === MAX_CALLS);
+}
+
+// ------------------------------------------------- extra-data outbound cap
+{
+  resetCalls();
+  noteOutbound(MAX_SUBREQUESTS);
+  let fetchRefused = false;
+  try {
+    await fetchText("https://example.test/archive.csv");
+  } catch (err) {
+    fetchRefused = String(err.message).includes("Too many subrequests");
+  }
+  check("archive reads stop at the hard outbound cap", fetchRefused && outboundLeft() === 0, String(fetchRefused));
+  resetCalls();
+
+  const csv = [
+    "tourney_date,tourney_name,surface,winner_name,loser_name,winner_rank,winner_hand,winner_ht,winner_age,loser_rank,loser_hand,loser_ht,loser_age",
+    "20260101,Test Open,Hard,Player One,Player Two,10,R,185,24.5,20,L,180,30.1",
+    "20260102,Test Open,Hard,Player One,Player Two,10,R,185,24.5,20,L,180,30.1",
+  ].join("\n");
+  let batches = 0;
+  const fake = {
+    DB: {
+      kind: "postgres",
+      prepare(text) {
+        return { text, args: [], bind(...args) { return { text, args }; } };
+      },
+      async batch() {
+        batches += 1;
+        return [];
+      },
+    },
+  };
+  let skipped = false;
+  try {
+    await applySeason(fake, "ATP", 2026, csv, "2026-12-16T00:00:00Z", { budgetLeft: () => 0 });
+  } catch (err) {
+    skipped = err.code === "OUTBOUND_LIMIT";
+  }
+  check(
+    "an archive write waits when the outbound budget is too small",
+    skipped && batches === 0,
+    JSON.stringify({ skipped, batches })
+  );
+  const statement = fake.DB.prepare("INSERT INTO t VALUES (?, ?)").bind(1, 2);
+  check(
+    "Postgres batch send count follows the 800 statement split",
+    postgresBatchSendCount(fake, Array(801).fill(statement)) === 2,
+    String(postgresBatchSendCount(fake, Array(801).fill(statement)))
+  );
 }
 
 // ------------------------------------------------------------ ledger keys

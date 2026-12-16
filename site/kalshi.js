@@ -44,11 +44,18 @@ export function kalshiCalls() {
   return callsMade;
 }
 
+// Outbound requests left under the hard cap, including the reserve kept for
+// writes that must still happen. Non-Kalshi callers use this for their own
+// budget checks; Kalshi calls use budgetLeft(), which also keeps the reserve.
+export function outboundLeft() {
+  return Math.max(0, MAX_SUBREQUESTS - nonKalshi - callsMade);
+}
+
 // Kalshi calls still allowed. Both the per-step cap and the shared outbound
 // budget apply.
 export function budgetLeft() {
   const callCap = MAX_CALLS - callsMade;
-  const totalCap = MAX_SUBREQUESTS - outboundReserve - nonKalshi - callsMade;
+  const totalCap = outboundLeft() - outboundReserve;
   return Math.max(0, Math.min(callCap, totalCap));
 }
 

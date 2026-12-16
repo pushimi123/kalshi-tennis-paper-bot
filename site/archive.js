@@ -5,13 +5,14 @@
 // Paper trading is non-commercial use. The mirror ends in May 2026, so these
 // are long-run records, not this season's matches.
 import { key } from "./context.js";
-import { nowIso } from "./db.js";
-import { noteOutbound } from "./kalshi.js";
+import { nowIso, postgresBatchSendCount } from "./db.js";
+import { noteOutbound, outboundLeft } from "./kalshi.js";
 
 export const ARCHIVE = "https://raw.githubusercontent.com/Aneeshers/tennis-sackmann-archive/main";
 const FETCH_TIMEOUT_MS = 20000;
 
 export async function fetchText(url) {
+  if (outboundLeft() < 1) throw new Error("Too many subrequests: fetch skipped");
   noteOutbound(1);
   const res = await fetch(url, {
     headers: {
@@ -95,9 +96,9 @@ const dayOf = (value) => {
 };
 
 async function writeAll(env, statements) {
-  // D1 takes small batches; the Postgres shim sends each batch as one HTTP
-  // transaction, so larger chunks keep the request count low.
-  const chunk = env.DB.kind === "postgres" ? 1000 : 40;
+  // D1 takes small batches. The Postgres shim splits one batch into HTTP
+  // transactions by size, so send the whole list through one call.
+  const chunk = env.DB.kind === "postgres" ? statements.length : 40;
   for (let start = 0; start < statements.length; start += chunk) {
     await env.DB.batch(statements.slice(start, start + chunk));
   }
@@ -106,7 +107,7 @@ async function writeAll(env, statements) {
 // One season file -> per-surface records, player profiles, head-to-head and
 // the tournament surface table. Writes are additive, so the caller applies
 // each file only once.
-export async function applySeason(env, tour, year, text, stamp = nowIso()) {
+export async function applySeason(env, tour, year, text, stamp = nowIso(), options = {}) {
   const rows = toObjects(parseCsv(text));
   if (!rows.length) return { matches: 0, players: 0, pairs: 0, tournaments: 0 };
 
@@ -215,6 +216,12 @@ export async function applySeason(env, tour, year, text, stamp = nowIso()) {
          ON CONFLICT(name, tour) DO UPDATE SET surface = excluded.surface, updated_at = excluded.updated_at`
       ).bind(name.toLowerCase().trim(), tour, surface, stamp)
     );
+  }
+  const sends = postgresBatchSendCount(env, statements);
+  if (sends && typeof options.budgetLeft === "function" && options.budgetLeft() < sends) {
+    const err = new Error("Too many subrequests: archive write skipped");
+    err.code = "OUTBOUND_LIMIT";
+    throw err;
   }
   await writeAll(env, statements);
   return { matches: rows.length, players: players.size, pairs: pairs.size, tournaments: tournaments.size, tour, year };

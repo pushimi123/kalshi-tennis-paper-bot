@@ -219,7 +219,9 @@ Sources, shown on the dashboard too:
 The engine reads one archive file per step (`/api/enrich`), so the Worker's outbound
 call budget holds. Four files cover both tours for this year and last year. Each file
 is applied once; a later step skips it, because a second read would add the same
-matches to the counts again.
+matches to the counts again. `/api/enrich` reserves enough of the 19 outbound requests
+for the extra-data reads and writes; if a step runs out of room, it defers the news or
+archive work to the next step instead of going over the cap.
 
 ## Honest limits
 
@@ -386,7 +388,8 @@ different on the site, and why:
   requests: at most 14 Kalshi calls (futures, live series price refreshes,
   settlement, seed) with the rest reserved for the Neon reads and writes of the
   step and the route. Stale live series refresh first and use the remaining call
-  budget; quiet series rotate inside the refresh limit. A cycle locks with a database lease and releases the lock
+  budget; quiet series rotate inside the refresh limit. Database sends, score and archive
+  reads also stop at the same 19-request cap. A cycle locks with a database lease and releases the lock
   in its final write transaction, so a retried or overlapping request cannot
   double-write bets or ledger rows. The `/api/state` and `/api/tick` responses
   carry `x-db-sends` and `x-kalshi-calls` headers, and a 502 body carries both
