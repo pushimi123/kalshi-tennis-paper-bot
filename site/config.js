@@ -66,8 +66,20 @@ export const CONTEXT_H2H_CAP = 0.2;
 export const CONTEXT_FATIGUE_DAYS = 14;
 export const CONTEXT_FORM_LIMIT = 10;
 export const CONTEXT_HISTORY_DAYS = 120; // recent results kept for form and fatigue
+// Form signal: last-10 win rate (dated results) against the player's long-run
+// win rate. Needs a few recent results before it counts.
+export const CONTEXT_FORM_SIGNAL_MIN = 5;
+export const CONTEXT_FORM_SIGNAL_WEIGHT = 0.3;
+export const CONTEXT_FORM_SIGNAL_CAP = 0.15;
+// Serve signal: serve points won on this surface against the player's overall
+// serve points won. Needs a real surface sample before it counts.
+export const CONTEXT_SERVE_MIN_MATCHES = 8;
+export const CONTEXT_SERVE_MIN_POINTS = 100;
+export const CONTEXT_SERVE_WEIGHT = 0.25;
+export const CONTEXT_SERVE_CAP = 0.15;
 
 // Extra-data refresh. One season file per step, so the Worker call budget holds.
+export const ENRICH_ARCHIVE_YEARS = 3; // current year and the two before it
 export const ENRICH_CALLS_PER_STEP = 2;
 export const ENRICH_MIN_BUDGET = 6;
 export const ENRICH_NEWS_TTL = 1800; // seconds between tennis news reads

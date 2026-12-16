@@ -191,15 +191,29 @@ FIX session. Signed portfolio endpoints (`/portfolio/balance`, `/portfolio/posit
 
 ## Extra data beyond Kalshi
 
-The Kalshi price is the market. The bot also reads free public data and turns it into
-four small, capped adjustments to player strength:
+The Kalshi price is the market. The bot also reads free public data for every match.
+Six small, capped signals adjust player strength, and the dashboard compares both
+players side by side from the same data:
 
 | Signal | Where it comes from | How the model uses it |
 | --- | --- | --- |
 | Court surface | Tournament name in the Kalshi rules text, then a known-tournament list and the imported tournament table | A player's win rate on this surface against his overall win rate, shrunk by sample size, at most ±0.35 logit |
-| Form and fatigue | Dated results in the database, from the Kalshi history seed and every settlement | Last 10 results (shown only) and matches in the last 14 days: each match above 4 costs 0.12 logit, up to 0.36 |
-| Injury or withdrawal | BBC Sport tennis headlines | A named player in an injury or withdrawal story loses 0.35 logit for 21 days |
-| Head-to-head | Match archive plus settled Kalshi events | Three meetings or more move strength toward the better record, at most ±0.2 logit |
+| Form and fatigue | Dated results in the database, from the Kalshi history seed and every settlement | Last 10 results give a small form shift (form rate against career rate, at most ±0.15 logit, needs 5 results). Matches in the last 14 days: each match above 4 costs 0.12 logit, up to 0.36 |
+| Surface serve | Match archive serve statistics for this surface against the player's career rate | Serve points won on this surface against the career rate, shrunk, at most ±0.15 logit (needs 8 matches and 100 serve points on the surface) |
+| Injury or withdrawal | BBC Sport and Google News tennis headlines | A named player in an injury or withdrawal story loses 0.35 logit for 21 days |
+| Head-to-head | Match archive (season keyed, summed) | Three meetings or more move strength toward the better record, at most ±0.2 logit |
+| Ranking and profile | Match archive player profiles | Rank, ranking points, country, height, hand and age are shown in the match comparison |
+
+Each priced match also carries a **match data** comparison for both players:
+ranking, ranking points, country, age, height, hand, career and surface win-loss
+records, last 10 results and streak, rest days, matches in the last 14 days, serve
+numbers (serve points won, first serve in, first serve won, second serve won, ace and
+double-fault rate, break points saved, games and minutes per match, straight-set win
+rate, deciding-set rate), injury and news headlines, the head-to-head record, and the
+live score when the match is in play. The archive stores these numbers in
+`player_stats` per player, tour, season and surface, and head-to-head in
+`h2h_season`; the season is part of the key, so a file can be read again without
+doubling any count.
 
 A player with no extra data is priced by Elo alone, exactly as before. The dashboard
 shows the real coverage: how many live singles markets have a known surface, and how
@@ -213,15 +227,18 @@ Sources, shown on the dashboard too:
   is a long-run record, not a count of this season's matches.
 - [BBC Sport tennis feed](https://feeds.bbci.co.uk/sport/tennis/rss.xml), headlines and
   links only.
+- Google News tennis RSS searches (injury and withdrawal search, plus ATP/WTA headlines
+  from the last 3 days), headline links only.
 - [Live Tennis API](https://livetennisapi.com) (optional), live match status and score
   line when `LIVETENNIS_API_KEY` is set.
 
 The engine reads one archive file per step (`/api/enrich`), so the Worker's outbound
-call budget holds. Four files cover both tours for this year and last year. Each file
-is applied once; a later step skips it, because a second read would add the same
-matches to the counts again. `/api/enrich` reserves enough of the 19 outbound requests
-for the extra-data reads and writes; if a step runs out of room, it defers the news or
-archive work to the next step instead of going over the cap.
+call budget holds. Six files cover both tours for this year and the two before it.
+Each file is applied once per version (`season2_*` settings); the keyed upserts make
+a repeated read safe: counts are replaced, not added. `/api/enrich` reserves enough of
+the 19 outbound requests for the extra-data reads and writes; if a step runs out of
+room, it defers the news or archive work to the next step instead of going over the
+cap.
 
 ## Honest limits
 
@@ -261,10 +278,16 @@ the live price board is `site/public/board.html`.
 - Rating coverage: how many live singles match markets are priced, how many still wait
   for a rating, how many doubles are left out, and how many series the Elo seed finished.
 - "Model vs market" table for every tennis market the bot prices.
+- **Match data** card: both players for every priced match, live matches first, with
+  ranking, ranking points, country, age, height, hand, surface and career win-loss,
+  last 10 results, rest days, 14-day match count, serve numbers, head-to-head, live
+  score, model price and the signals that moved the model.
+- **Player news** card: newest headlines that name a player in the data, with the
+  source link and an injury or withdrawal tag.
 - **Extra data** card: tournaments with a known surface, player profiles, surface
-  records, head-to-head pairs, injury flags, and the priced markets an extra signal
-  moved, with the size and direction of each shift. Sources and licences are printed
-  under the table.
+  records, player-season stat lines, head-to-head pairs, injury flags, and the priced
+  markets an extra signal moved, with the size and direction of each shift. Sources
+  and licences are printed under the table.
 - Calibration bars (model probability vs observed rate, with the market price in the
   tooltip), model Brier score, market Brier score and the fitted skill weight (raw,
   t-stat and sample size).
@@ -360,8 +383,9 @@ so a retry cannot add a duplicate ledger row.
    match, any time before the match starts or while it is live. Record the closing
    line value of each pre-match bet.
 7. Write a bankroll snapshot and the activity log.
-8. Read the extra data when it is due: the tennis news every 30 minutes, one archive
-   file per step. Each archive file is applied once.
+8. Read the extra data when it is due: the tennis news feeds every 30 minutes, one
+   archive file per step. Each archive file is applied once per version, with
+   season-keyed upserts that replace the old rows instead of adding to them.
 
 Same rules, same prices, same $20 paper bankroll as the local bot. What is
 different on the site, and why:

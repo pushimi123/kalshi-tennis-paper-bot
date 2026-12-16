@@ -13,7 +13,9 @@ import {
   releaseCycleLock,
   run,
 } from "./db.js";
-import { applySeason, fetchText } from "./archive.js";
+import { applySeason, fetchText, parseScore } from "./archive.js";
+import { newsFlags } from "./external.js";
+import { contextFor, contextStoreFromRows, matchupFor, skillAdjustment } from "./signals.js";
 import {
   MAX_CALLS,
   MAX_SUBREQUESTS,
@@ -456,6 +458,95 @@ const freshDb = (file) => {
       setting[0] &&
       setting[0].value === "2026-12-16T01:00:00Z",
     JSON.stringify({ cash: applied.finalCash, rows: ledger.length, snapshots: snapshots[0].n })
+  );
+}
+
+// ------------------------------------------------- match data and extra signals
+{
+  const straight = parseScore("6-2 6-3", 3);
+  const decider = parseScore("6-4 5-7 7-6(4)", 3);
+  const retired = parseScore("6-4 3-1 RET", 3);
+  check(
+    "score parsing counts sets and games and flags straight and deciding sets",
+    straight.straight && !straight.decider && straight.games === 17 && decider.decider && !decider.straight && decider.games === 35 && !retired.straight && !retired.decider,
+    JSON.stringify({ straight, decider, retired })
+  );
+
+  const env = freshDb("/tmp/site-priority0-archive.db");
+  await ensureSchema(env);
+  const head = [
+    "tourney_date,tourney_name,surface,best_of,score,minutes,winner_name,loser_name,winner_rank,winner_rank_points,winner_ioc,winner_hand,winner_ht,winner_age,loser_rank,loser_rank_points,loser_ioc,loser_hand,loser_ht,loser_age,w_ace,w_df,w_svpt,w_1stIn,w_1stWon,w_2ndWon,w_SvGms,w_bpSaved,w_bpFaced,l_ace,l_df,l_svpt,l_1stIn,l_1stWon,l_2ndWon,l_SvGms,l_bpSaved,l_bpFaced",
+  ].join("\n");
+  const csv = `${head}\n20260105,Test Open,Hard,3,6-2 6-3,80,Player One,Player Two,10,5000,USA,R,185,24.5,20,1000,ESP,L,180,30.1,8,1,60,40,32,18,10,4,5,2,2,50,30,20,12,9,1,4\n20260106,Test Open,Hard,3,6-4 5-7 7-6(4),130,Player One,Player Two,10,5000,USA,R,185,24.5,20,1000,ESP,L,180,30.1,6,2,70,45,32,20,12,3,6,3,1,64,38,24,15,11,2,5`;
+  await applySeason(env, "ATP", 2026, csv, "2026-12-16T00:00:00Z");
+  await applySeason(env, "ATP", 2026, csv, "2026-12-16T00:00:00Z");
+  const statsRows = await all(env, "SELECT * FROM player_stats ORDER BY player_key");
+  const pairRows = await all(env, "SELECT * FROM h2h_season");
+  const metaRow = await all(env, "SELECT * FROM player_meta WHERE player_key = 'player one'");
+  const one = statsRows.find((row) => row.player_key === "player one");
+  check(
+    "archive stats are stored once and a repeated read does not double them",
+    statsRows.length === 2 && Number(one.matches) === 2 && Number(one.aces) === 14 && Number(one.svpt) === 130 &&
+      Number(one.timed) === 2 && Number(one.games) === 52 && Number(one.straight) === 1 && Number(one.deciders) === 1 &&
+      Number(one.bp_saved) === 7 && Number(one.bp_faced) === 11,
+    JSON.stringify(statsRows.map((row) => ({ p: row.player_key, m: row.matches, a: row.aces, g: row.games })))
+  );
+  check(
+    "archive head-to-head is season keyed and not doubled on a reread",
+    pairRows.length === 1 && Number(pairRows[0].a_wins) === 2 && Number(pairRows[0].b_wins) === 0 && Number(pairRows[0].season) === 2026,
+    JSON.stringify(pairRows)
+  );
+  check(
+    "player profile keeps country and ranking points",
+    metaRow.length === 1 && metaRow[0].country === "USA" && Number(metaRow[0].rank_points) === 5000,
+    JSON.stringify(metaRow)
+  );
+
+  // Form and surface-serve signals from the stored rows.
+  const store = contextStoreFromRows([
+    [
+      { player_key: "player one", tour: "ATP", season: 2026, surface: "Hard", matches: 10, wins: 9, aces: 60, df: 10, svpt: 600, first_in: 380, first_won: 290, second_won: 120, sv_games: 100, bp_saved: 30, bp_faced: 40, minutes: 700, timed: 10, sets_played: 22, games: 200, straight: 4, deciders: 2 },
+      { player_key: "player one", tour: "ATP", season: 2025, surface: "Clay", matches: 10, wins: 4, aces: 10, df: 20, svpt: 500, first_in: 280, first_won: 200, second_won: 80, sv_games: 90, bp_saved: 15, bp_faced: 40, minutes: 800, timed: 10, sets_played: 24, games: 220, straight: 1, deciders: 4 },
+    ],
+    [{ player_key: "player one", tour: "ATP", player: "Player One", rank: 10, hand: "R", height: 185, age: 24.5, country: "USA", rank_points: 5000 }],
+    Array.from({ length: 8 }, (_, i) => ({ player_key: "player one", tour: "ATP", day: `2026-11-0${i + 1}`, result: "W" })),
+    [{ player_key: "player one", tour: "ATP", player: "Player One", kind: "injury", headline: "Player One withdraws with a wrist injury", link: "https://example.test/1", ts: "2026-12-15T10:00:00Z" }],
+    [{ a_key: "player one", b_key: "player two", tour: "ATP", season: 2026, a_wins: 2, b_wins: 1 }],
+    [{ name: "test open", surface: "Hard" }],
+  ]);
+  const ctx = contextFor(store, "Player One", "ATP", "Hard");
+  const adj = skillAdjustment(ctx, { a: 2, b: 1 });
+  check(
+    "form and surface-serve signals move the player strength and stay capped",
+    adj.signals.includes("form") && adj.signals.includes("serve") && adj.signals.includes("injury") && adj.adjust > 0 && adj.adjust <= 1,
+    JSON.stringify(adj)
+  );
+  store.meta.set("player two|ATP", { player_key: "player two", tour: "ATP", player: "Player Two", rank: 20, hand: "L", height: 180, age: 30.1, country: "ESP", rank_points: 1000 });
+  const matchup = matchupFor(store, "Player One", "Player Two", "ATP", "Hard");
+  check(
+    "matchup comparison holds both players, serve numbers, form, news and head-to-head",
+    matchup &&
+      matchup.me.name === "Player One" &&
+      matchup.opp.rank === 20 &&
+      matchup.me.serve.surface.serve_points_pct > 60 &&
+      matchup.me.form.string === "WWWWWWWW" &&
+      matchup.me.news.length === 1 &&
+      matchup.h2h.me === 2 &&
+      matchup.h2h.opp === 1,
+    JSON.stringify({ me: matchup && matchup.me.serve, h2h: matchup && matchup.h2h })
+  );
+
+  const rss = `<?xml version="1.0"?><rss><channel>
+    <item><title>John Smith withdraws from Sydney with a wrist injury</title><description>Smith is out.</description><link>https://example.test/a</link></item>
+    <item><title>Carlos Alcaraz wins the Sydney title</title><description>Carlos Alcaraz beat Daniil Medvedev.</description><link>https://example.test/b</link></item>
+  </channel></rss>`;
+  const flags = newsFlags(rss, [{ name: "John Smith", tour: "ATP" }, { name: "Carlos Alcaraz", tour: "ATP" }]);
+  check(
+    "news flags separate injury stories from general player headlines",
+    flags.some((flag) => flag.player.name === "John Smith" && flag.kind === "injury") &&
+      flags.some((flag) => flag.player.name === "Carlos Alcaraz" && flag.kind === "news") &&
+      !flags.some((flag) => flag.player.name === "Carlos Alcaraz" && flag.kind === "injury"),
+    JSON.stringify(flags.map((flag) => [flag.player.name, flag.kind]))
   );
 }
 

@@ -30,6 +30,11 @@ export const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS player_recent (player_key TEXT NOT NULL, tour TEXT NOT NULL, day TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY (player_key, tour, day))",
   "CREATE TABLE IF NOT EXISTS h2h (a_key TEXT NOT NULL, b_key TEXT NOT NULL, tour TEXT NOT NULL, a_wins INTEGER NOT NULL DEFAULT 0, b_wins INTEGER NOT NULL DEFAULT 0, updated_at TEXT, PRIMARY KEY (a_key, b_key, tour))",
   "CREATE TABLE IF NOT EXISTS player_news (player_key TEXT NOT NULL, tour TEXT NOT NULL, kind TEXT NOT NULL, headline TEXT NOT NULL, link TEXT, ts TEXT NOT NULL, PRIMARY KEY (player_key, tour, headline))",
+  // Per-season, per-surface match statistics from the archive, and per-season
+  // head-to-head. The primary key includes the season (and surface), so a file
+  // can be read again without doubling the counts.
+  "CREATE TABLE IF NOT EXISTS player_stats (player_key TEXT NOT NULL, tour TEXT NOT NULL, season INTEGER NOT NULL, surface TEXT NOT NULL, matches INTEGER NOT NULL DEFAULT 0, wins INTEGER NOT NULL DEFAULT 0, aces INTEGER NOT NULL DEFAULT 0, df INTEGER NOT NULL DEFAULT 0, svpt INTEGER NOT NULL DEFAULT 0, first_in INTEGER NOT NULL DEFAULT 0, first_won INTEGER NOT NULL DEFAULT 0, second_won INTEGER NOT NULL DEFAULT 0, sv_games INTEGER NOT NULL DEFAULT 0, bp_saved INTEGER NOT NULL DEFAULT 0, bp_faced INTEGER NOT NULL DEFAULT 0, minutes INTEGER NOT NULL DEFAULT 0, timed INTEGER NOT NULL DEFAULT 0, sets_played INTEGER NOT NULL DEFAULT 0, games INTEGER NOT NULL DEFAULT 0, straight INTEGER NOT NULL DEFAULT 0, deciders INTEGER NOT NULL DEFAULT 0, updated_at TEXT, PRIMARY KEY (player_key, tour, season, surface))",
+  "CREATE TABLE IF NOT EXISTS h2h_season (a_key TEXT NOT NULL, b_key TEXT NOT NULL, tour TEXT NOT NULL, season INTEGER NOT NULL, a_wins INTEGER NOT NULL DEFAULT 0, b_wins INTEGER NOT NULL DEFAULT 0, updated_at TEXT, PRIMARY KEY (a_key, b_key, tour, season))",
 ];
 
 export const round = (value, digits = 4) => Math.round(value * 10 ** digits) / 10 ** digits;
@@ -307,6 +312,9 @@ export async function ensureSchema(env) {
     // stable key, so a retried or overlapping write cannot add a second row.
     statements.push(env.DB.prepare("ALTER TABLE ledger ADD COLUMN IF NOT EXISTS event_key TEXT"));
     statements.push(env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_event_key ON ledger(event_key)"));
+    statements.push(env.DB.prepare("ALTER TABLE player_meta ADD COLUMN IF NOT EXISTS country TEXT"));
+    statements.push(env.DB.prepare("ALTER TABLE player_meta ADD COLUMN IF NOT EXISTS rank_points INTEGER"));
+    statements.push(env.DB.prepare("ALTER TABLE player_news ADD COLUMN IF NOT EXISTS player TEXT"));
   }
   await env.DB.batch(statements);
   if (!isPg) {
@@ -320,6 +328,9 @@ export async function ensureSchema(env) {
       "ALTER TABLE bets ADD COLUMN close_cents REAL",
       "ALTER TABLE predictions ADD COLUMN is_live INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE ledger ADD COLUMN event_key TEXT",
+      "ALTER TABLE player_meta ADD COLUMN country TEXT",
+      "ALTER TABLE player_meta ADD COLUMN rank_points INTEGER",
+      "ALTER TABLE player_news ADD COLUMN player TEXT",
     ]) {
       try {
         await env.DB.prepare(text).run();

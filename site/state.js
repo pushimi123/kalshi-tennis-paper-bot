@@ -52,6 +52,7 @@ export async function buildState(env, data) {
     h2hCount,
     newsCount,
     recentCount,
+    statsCount,
   ] = await many(env, [
     ["SELECT key, value FROM settings", []],
     ["SELECT * FROM bets ORDER BY id DESC", []],
@@ -78,12 +79,13 @@ export async function buildState(env, data) {
     ["SELECT COUNT(*) AS n FROM surface_names", []],
     ["SELECT COUNT(*) AS n FROM player_meta", []],
     [
-      "SELECT COUNT(*) AS n FROM (SELECT player_key FROM player_surface GROUP BY player_key, tour HAVING SUM(matches) >= 8) AS surface_players",
+      "SELECT COUNT(*) AS n FROM (SELECT player_key FROM player_stats GROUP BY player_key, tour HAVING SUM(matches) >= 8) AS surface_players",
       [],
     ],
-    ["SELECT COUNT(*) AS n FROM h2h", []],
+    ["SELECT COUNT(*) AS n FROM (SELECT 1 FROM h2h_season GROUP BY a_key, b_key, tour) AS h2h_pairs", []],
     ["SELECT COUNT(*) AS n FROM player_news", []],
     ["SELECT COUNT(DISTINCT player_key) AS n FROM player_recent", []],
+    ["SELECT COUNT(*) AS n FROM player_stats", []],
   ]);
   const raw = {};
   for (const row of settingRows) raw[row.key] = row.value;
@@ -222,6 +224,42 @@ export async function buildState(env, data) {
   } catch {
     enrichSummaryValue = null;
   }
+  // One comparison row per priced match, live matches first, then by start.
+  const seenMatchups = new Set();
+  const matchups = (data.matches || [])
+    .filter((row) => row.matchup && row.model_prob !== null && row.model_prob !== undefined)
+    .slice()
+    .sort(
+      (a, b) =>
+        Number(Boolean(b.live)) - Number(Boolean(a.live)) ||
+        String(a.close_time || "").localeCompare(String(b.close_time || ""))
+    )
+    .filter((row) => {
+      const id = row.event_ticker || row.ticker;
+      if (seenMatchups.has(id)) return false;
+      seenMatchups.add(id);
+      return true;
+    })
+    .slice(0, 24)
+    .map((row) => ({
+      market_ticker: row.ticker,
+      event_ticker: row.event_ticker,
+      event_title: row.event_title,
+      tour: row.tour,
+      tournament: row.tournament || null,
+      surface: row.matchup.surface || null,
+      start_time: row.start_time || null,
+      close_time: row.close_time || null,
+      live: Boolean(row.live),
+      live_score: row.live_score || null,
+      model_prob: row.model_prob,
+      market_prob: row.market_prob,
+      mid: row.mid === undefined ? null : row.mid,
+      signals: row.signals || "",
+      adj: Number(row.adj) || 0,
+      matchup: row.matchup,
+    }));
+
   const enrich = {
     available: true,
     tournaments: Number((nameCount[0] || {}).n || 0),
@@ -230,6 +268,7 @@ export async function buildState(env, data) {
     h2h_pairs: Number((h2hCount[0] || {}).n || 0),
     news_flags: Number((newsCount[0] || {}).n || 0),
     players_with_results: Number((recentCount[0] || {}).n || 0),
+    stats_rows: Number((statsCount[0] || {}).n || 0),
     last_update: settings.enrich_last || null,
     summary: enrichSummaryValue,
     sources: SOURCES,
@@ -266,6 +305,9 @@ export async function buildState(env, data) {
       surface_known: surfaceKnown,
       signal_markets: signalMarkets,
       form_known: pickCount("form_known"),
+      form_signals: pickCount("form_signals"),
+      serve_signals: pickCount("serve_signals"),
+      matchup_ready: pickCount("matchup_ready"),
       seed_done: Number(settings.seed_done || 0),
       seed_total: Number(settings.seed_total || 0),
       series_checked: Number(settings.series_checked || 0),
@@ -294,6 +336,8 @@ export async function buildState(env, data) {
     },
     open_bets: openRows,
     context_markets: contextMarkets,
+    matchups,
+    news: data.news || [],
     enrich,
     history: settledBets.map((bet) => ({
       id: bet.id,

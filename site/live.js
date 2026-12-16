@@ -54,7 +54,7 @@ import { budgetLeft, getJson, MAX_CALLS, resetCalls, setOutboundReserve } from "
 import { annotateLive, fetchLiveMatches, kalshiLiveRow, liveBetReady, seriesHasLiveWindow } from "./livefeed.js";
 import { calibratedProb, evaluate, fitSkillWeight, skillFor } from "./model.js";
 import { feeCents, playerKey, playerName, quote, skillFromFutures } from "./pricing.js";
-import { CONTEXT_QUERIES, contextFor, contextStoreFromRows, h2hFor, skillAdjustment } from "./signals.js";
+import { CONTEXT_QUERIES, contextFor, contextStoreFromRows, h2hFor, matchupFor, recentNews, skillAdjustment } from "./signals.js";
 import { exitCents, exitDecision } from "./trading.js";
 
 const SERIES_TTL = 180;
@@ -336,6 +336,9 @@ function priceMatches(data, futures, elo, store, skillWeight) {
       row.rest_days = ctxA.rest_days;
       row.rank = ctxA.rank;
       row.injury = Boolean(ctxA.injury);
+      // Full two-player comparison for the dashboard: stats, form, serve,
+      // surface record, news and head-to-head.
+      row.matchup = matchupFor(store, row.player, opponent, row.tour, surface);
     }
   }
   const eloRated = [...elo.values()].filter((entry) => entry.matches >= ELO_MIN_MATCHES).length;
@@ -359,6 +362,9 @@ function priceMatches(data, futures, elo, store, skillWeight) {
   data.counts.fatigue_signals = pricedRows.filter((row) => (row.signals || "").includes("fatigue")).length;
   data.counts.injury_signals = pricedRows.filter((row) => (row.signals || "").includes("injury")).length;
   data.counts.h2h_signals = pricedRows.filter((row) => (row.signals || "").includes("h2h")).length;
+  data.counts.form_signals = pricedRows.filter((row) => (row.signals || "").includes("form")).length;
+  data.counts.serve_signals = pricedRows.filter((row) => (row.signals || "").includes("serve")).length;
+  data.counts.matchup_ready = pricedRows.filter((row) => row.matchup).length;
   data.counts.form_known = pricedRows.filter((row) => row.form).length;
   data.counts.rated_players = futuresSkills.players + eloRated;
   data.counts.provisional_players = provisional;
@@ -1894,6 +1900,7 @@ export async function buildLive(env, options = {}) {
   if (wantModel) {
     const skillWeight = Number(bot.skill_weight ?? 0) || 0;
     priceMatches(data, data.futures, elo, store, skillWeight);
+    data.news = recentNews(store, 30);
   }
 
   let finalBot = bot;

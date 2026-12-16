@@ -47,6 +47,107 @@ const signalText = (row) => {
   return parts.length ? escapeHtml(parts.join(" · ")) : "Elo only";
 };
 
+const statPct = (value) => (value === null || value === undefined ? "—" : `${Number(value).toFixed(1)}%`);
+const recordText = (record) =>
+  record && record.matches ? `${record.wins}-${record.matches - record.wins} (${statPct(record.win_pct)})` : "—";
+const num = (value) =>
+  value === null || value === undefined ? "<span class=\"muted\">—</span>" : escapeHtml(String(value));
+const newsBadge = (side) => {
+  if (!side) return "";
+  if (side.injury) return ' <span class="pill no">injury news</span>';
+  if (side.news && side.news.length) return ' <span class="pill tour">news</span>';
+  return "";
+};
+
+// Match data card: both players side by side, with surface record, form, serve
+// numbers, rest, head-to-head, live score, model price and signals.
+export function renderMatchups(rows) {
+  const table = $("matchups");
+  const empty = $("matchupEmpty");
+  $("matchupMeta").textContent = rows.length
+    ? `${rows.length} priced matches · live first`
+    : "live and upcoming priced matches";
+  if (!rows.length) {
+    table.innerHTML = "";
+    empty.hidden = false;
+    return;
+  }
+  empty.hidden = true;
+  const sideRow = (side, signals) => {
+    const serve = (side.serve && side.serve.overall) || {};
+    const form = side.form || {};
+    const rank = side.rank ? `#${side.rank}${side.rank_points ? ` · ${side.rank_points} pts` : ""}` : "—";
+    const profile = [side.age ? `${Number(side.age).toFixed(1)}y` : null, side.height ? `${side.height}cm` : null, side.hand || null]
+      .filter(Boolean)
+      .join(" · ") || "—";
+    return `<tr>
+      <td class="title-cell">${escapeHtml(side.name)}${side.country ? ` <span class="muted">${escapeHtml(side.country)}</span>` : ""}${newsBadge(side)}</td>
+      <td class="right num">${escapeHtml(rank)}</td>
+      <td class="right num">${escapeHtml(profile)}</td>
+      <td class="right num">${escapeHtml(recordText(side.surface_record))}</td>
+      <td class="right num">${escapeHtml(recordText(side.overall))}</td>
+      <td class="right num mono">${form.string ? escapeHtml(form.string) : "—"}</td>
+      <td class="right num">${num(side.rest_days === null || side.rest_days === undefined ? null : `${side.rest_days}d`)}</td>
+      <td class="right num">${num(side.matches_14d || 0)}</td>
+      <td class="right num">${serve.serve_points_pct === null || serve.serve_points_pct === undefined ? "—" : statPct(serve.serve_points_pct)}</td>
+      <td class="right num">${serve.first_in_pct === null || serve.first_in_pct === undefined ? "—" : statPct(serve.first_in_pct)}</td>
+      <td class="right num">${serve.bp_saved_pct === null || serve.bp_saved_pct === undefined ? "—" : statPct(serve.bp_saved_pct)}</td>
+      <td class="right num">${num(serve.games_per_match)}</td>
+      <td class="muted">${signals ? escapeHtml(signals) : "Elo only"}</td>
+    </tr>`;
+  };
+  table.innerHTML = `
+    <thead><tr>
+      <th>Player</th><th class="right">Rank</th><th class="right">Age · ht · hand</th><th class="right">Surface W-L</th>
+      <th class="right">Career W-L</th><th class="right">Last 10</th><th class="right">Rest</th><th class="right">14-day matches</th>
+      <th class="right">Serve pts won</th><th class="right">1st serve in</th><th class="right">BP saved</th><th class="right">Games / match</th><th>Signals</th>
+    </tr></thead>
+    <tbody>${rows
+      .map((r) => {
+        const m = r.matchup || {};
+        const me = m.me || {};
+        const opp = m.opp || {};
+        const h2h = m.h2h && m.h2h.total ? `H2H ${m.h2h.me}-${m.h2h.opp}` : "first meeting";
+        const live = r.live ? ` · LIVE${r.live_score ? ` ${r.live_score}` : ""}` : "";
+        const price = r.mid === null || r.mid === undefined ? "—" : `${Math.round(r.mid)}¢`;
+        const signalText = (side) => {
+          const parts = (side.signals || []).slice();
+          if (side.adjust) parts.push(`${side.adjust > 0 ? "+" : ""}${Number(side.adjust).toFixed(2)}`);
+          return parts.join(" ");
+        };
+        return (
+          `<tr class="group"><td colspan="13">${escapeHtml(r.event_title)} · ${escapeHtml(r.tour)}` +
+          `${r.tournament ? ` · ${escapeHtml(r.tournament)}` : ""}${r.surface ? ` · ${escapeHtml(r.surface)}` : ""}${live}` +
+          ` · ${h2h} · model ${fmtPct(r.model_prob, 1)} vs mid ${price}</td></tr>` +
+          sideRow(me, signalText(me)) +
+          sideRow(opp, signalText(opp))
+        );
+      })
+      .join("")}</tbody>`;
+}
+
+// Player news card: the newest headlines that name a player in the data.
+export function renderNews(rows) {
+  const list = $("newsList");
+  const empty = $("newsEmpty");
+  $("newsMeta").textContent = rows.length ? `${rows.length} headlines` : "no headlines yet";
+  if (!rows.length) {
+    list.innerHTML = "";
+    empty.hidden = false;
+    return;
+  }
+  empty.hidden = true;
+  list.innerHTML = rows
+    .map((row) => {
+      const tag = `${fmtDate(row.ts)}${row.player ? ` · ${row.player}` : ""}${row.kind === "injury" ? " · injury or withdrawal" : ""}`;
+      const headline = row.link
+        ? `<a href="${escapeHtml(row.link)}" target="_blank" rel="noopener">${escapeHtml(row.headline)}</a>`
+        : escapeHtml(row.headline);
+      return `<li class="${row.kind === "injury" ? "warn" : "bet"}"><time>${escapeHtml(tag)}</time>${headline}</li>`;
+    })
+    .join("");
+}
+
 // The extra-data card: what was read, and which matches it moved.
 export function renderContext(rows, enrich, bot) {
   const table = $("contextMarkets");
@@ -59,10 +160,11 @@ export function renderContext(rows, enrich, bot) {
   $("extraLine").textContent =
     `Read from free public sources: ${data.tournaments || 0} tournaments with a known surface, ` +
     `${data.profiled_players || 0} player profiles, ${data.surface_players || 0} players with a surface record, ` +
-    `${data.h2h_pairs || 0} head-to-head pairs, ${data.news_flags || 0} injury or withdrawal flags, ` +
-    `${data.players_with_results || 0} players with dated results. ` +
+    `${data.stats_rows || 0} player-season stat lines, ${data.h2h_pairs || 0} head-to-head pairs, ` +
+    `${data.news_flags || 0} injury or withdrawal flags, ${data.players_with_results || 0} players with dated results. ` +
     `Surface is known for ${bot.surface_known || 0} of ${singles} live singles markets, dated results cover ` +
-    `${bot.form_known || 0} priced markets, and extra data moved ${bot.signal_markets || 0} of them. ` +
+    `${bot.form_known || 0} priced markets, and extra data moved ${bot.signal_markets || 0} of them ` +
+    `(form ${bot.form_signals || 0}, surface-serve ${bot.serve_signals || 0}). ` +
     `A market with no extra data is priced by Elo alone.`;
   const sources = (data.sources || [])
     .map((source) => `${source.name} — ${source.use} (${source.licence})`)

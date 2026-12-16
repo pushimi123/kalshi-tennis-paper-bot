@@ -3,29 +3,53 @@
 // over a few minutes instead of all at once.
 //
 // Sources:
-//  - Tennis match archive (see archive.js): surface, ranking, height, hand,
-//    age, head-to-head. CC BY-NC-SA 4.0, non-commercial use.
-//  - BBC Sport tennis feed: headlines that flag an injury or a withdrawal.
+//  - Tennis match archive (see archive.js): surface, ranking, ranking points,
+//    country, height, hand, age, head-to-head, serve and set statistics.
+//    CC BY-NC-SA 4.0, non-commercial use.
+//  - BBC Sport tennis feed and Google News tennis search feeds: injury,
+//    withdrawal and general player headlines.
 import { ENRICH_CALLS_PER_STEP, ENRICH_MIN_BUDGET, ENRICH_NEWS_DAYS, ENRICH_NEWS_TTL } from "./config.js";
 import { key } from "./context.js";
 import { all, logStatement, nowIso, setSetting, settingStatement } from "./db.js";
 import { applySeason, ARCHIVE, fetchText, seasonJobs } from "./archive.js";
 import { outboundLeft } from "./kalshi.js";
 
-const NEWS_URL = "https://feeds.bbci.co.uk/sport/tennis/rss.xml";
+const NEWS_FEEDS = [
+  {
+    name: "BBC Sport tennis feed",
+    url: "https://feeds.bbci.co.uk/sport/tennis/rss.xml",
+    licence: "BBC terms, headline links only",
+  },
+  {
+    name: "Google News tennis injury search",
+    url: "https://news.google.com/rss/search?q=tennis+injury+OR+withdrawal+OR+retires+OR+illness+OR+%22pulls+out%22&hl=en-US&gl=US&ceid=US:en",
+    licence: "Google News RSS, headline links only",
+  },
+  {
+    name: "Google News tennis player search",
+    url: "https://news.google.com/rss/search?q=ATP+OR+WTA+tennis+when:3d&hl=en-US&gl=US&ceid=US:en",
+    licence: "Google News RSS, headline links only",
+  },
+];
 
 export const SOURCES = [
   {
     name: "Tennis match archive (mirror of Jeff Sackmann's data)",
-    use: "surface, ranking, height, hand, age, head-to-head",
+    use: "surface, ranking, ranking points, country, height, hand, age, head-to-head, serve and set statistics",
     licence: "CC BY-NC-SA 4.0",
     url: "https://github.com/Aneeshers/tennis-sackmann-archive",
   },
   {
     name: "BBC Sport tennis feed",
-    use: "injury and withdrawal flags",
+    use: "injury and withdrawal flags, player headlines",
     licence: "BBC terms, headline links only",
-    url: NEWS_URL,
+    url: NEWS_FEEDS[0].url,
+  },
+  {
+    name: "Google News tennis feeds",
+    use: "injury, withdrawal and general player headlines",
+    licence: "Google News RSS, headline links only",
+    url: "https://news.google.com",
   },
   {
     name: "Live Tennis API (optional)",
@@ -35,7 +59,9 @@ export const SOURCES = [
   },
 ];
 
-// Headlines -> injury and withdrawal flags for players in the live feed.
+// Headlines -> injury, withdrawal and general news flags for players in play.
+// An injury story matches a player by full name or by a surname that is unique
+// in the live player list. A general headline needs the player's full name.
 export function newsFlags(xml, players) {
   const items = [...String(xml).matchAll(/<item>([\s\S]*?)<\/item>/gi)].map((match) => match[1]);
   const text = (block, tag) => {
@@ -55,6 +81,7 @@ export function newsFlags(xml, players) {
   const hurt =
     /\b(injur\w*|withdr\w*|pull(ed|s)? out|ruled out|out of|surgery|retir\w*|illness|fitness|doubt\w*|sidelined|crocked)\b/i;
   const flags = [];
+  const seen = new Set();
   const surnames = new Map();
   for (const player of players) {
     const words = (player.name || "").split(/\s+/).filter(Boolean);
@@ -63,21 +90,32 @@ export function newsFlags(xml, players) {
     const id = surname.toLowerCase();
     surnames.set(id, (surnames.get(id) || 0) + 1);
   }
+  const push = (player, item) => {
+    const id = `${key(player.name)}|${item.kind}|${item.headline}`;
+    if (seen.has(id)) return;
+    seen.add(id);
+    flags.push(item);
+  };
   for (const item of items) {
     const title = text(item, "title");
     const body = text(item, "description");
     const link = text(item, "link");
-    if (!title || !hurt.test(`${title} ${body}`)) continue;
+    if (!title) continue;
     const haystack = `${title} ${body}`.toLowerCase();
+    const injury = hurt.test(haystack);
     for (const player of players) {
       const name = player.name || "";
       const words = name.split(/\s+/).filter(Boolean);
       const surname = (words[words.length - 1] || "").toLowerCase();
-      if (!surname || surname.length < 4) continue;
-      const named = haystack.includes(name.toLowerCase());
-      const unique = (surnames.get(surname) || 0) === 1;
-      if (named || (unique && haystack.includes(surname))) {
-        flags.push({ player, headline: title, link, kind: "injury" });
+      const fullName = name.toLowerCase();
+      if (injury && surname.length >= 4) {
+        const named = haystack.includes(fullName);
+        const unique = (surnames.get(surname) || 0) === 1;
+        if (named || (unique && haystack.includes(surname))) {
+          push(player, { player, headline: title, link, kind: "injury" });
+        }
+      } else if (!injury && words.length >= 2 && title.toLowerCase().includes(fullName)) {
+        push(player, { player, headline: title, link, kind: "news" });
       }
     }
   }
@@ -94,24 +132,37 @@ async function refreshNews(env, data, stamp) {
     seen.add(id);
     players.push({ name: row.player, tour: row.tour });
   }
-  if (!players.length) return 0;
-  let xml;
-  try {
-    xml = await fetchText(NEWS_URL);
-  } catch (err) {
-    data.errors.push(`news: ${err.message}`);
-    return 0;
+  if (!players.length) return { flags: 0, feeds: 0 };
+  const flags = [];
+  let feeds = 0;
+  for (const feed of NEWS_FEEDS) {
+    // Keep room for the write batch and the summary after the last read.
+    if (feeds > 0 && outboundLeft() < 3) break;
+    let xml;
+    try {
+      xml = await fetchText(feed.url);
+      feeds += 1;
+    } catch (err) {
+      data.errors.push(`news: ${err.message}`);
+      continue;
+    }
+    for (const flag of newsFlags(xml, players)) {
+      const id = `${key(flag.player.name)}|${flag.kind}|${flag.headline}`;
+      if (flags.some((item) => `${key(item.player.name)}|${item.kind}|${item.headline}` === id)) continue;
+      // A player gets at most four general headlines per read.
+      if (flag.kind === "news" && flags.filter((item) => item.kind === "news" && item.player.name === flag.player.name).length >= 4) continue;
+      flags.push(flag);
+    }
   }
-  const flags = newsFlags(xml, players);
   const nowSec = Math.floor(Date.now() / 1000);
   // Inserts, the prune of old headlines and the counters in one round trip.
   const writes = [];
   for (const flag of flags) {
     writes.push(
       env.DB.prepare(
-        "INSERT INTO player_news(player_key, tour, kind, headline, link, ts) VALUES (?, ?, ?, ?, ?, ?) " +
-          "ON CONFLICT(player_key, tour, headline) DO UPDATE SET kind = excluded.kind, link = excluded.link, ts = excluded.ts"
-      ).bind(key(flag.player.name), flag.player.tour, flag.kind, flag.headline, flag.link, stamp)
+        "INSERT INTO player_news(player_key, tour, kind, headline, link, ts, player) VALUES (?, ?, ?, ?, ?, ?, ?) " +
+          "ON CONFLICT(player_key, tour, headline) DO UPDATE SET kind = excluded.kind, link = excluded.link, ts = excluded.ts, player = excluded.player"
+      ).bind(key(flag.player.name), flag.player.tour, flag.kind, flag.headline, flag.link, stamp, flag.player.name)
     );
   }
   writes.push(
@@ -120,17 +171,22 @@ async function refreshNews(env, data, stamp) {
     )
   );
   writes.push(settingStatement(env, "news_ts", String(nowSec)));
-  writes.push(settingStatement(env, "news_flags", String(flags.length)));
+  writes.push(settingStatement(env, "news_flags", String(flags.filter((flag) => flag.kind === "injury").length)));
   if (flags.length) {
     writes.push(
-      logStatement(env, "info", `News flags: ${flags.slice(0, 2).map((flag) => flag.headline).join(" · ")}`, stamp)
+      logStatement(
+        env,
+        "info",
+        `News flags: ${flags.slice(0, 2).map((flag) => flag.headline).join(" · ")}`,
+        stamp
+      )
     );
   }
   await env.DB.batch(writes);
-  return flags.length;
+  return { flags: flags.length, feeds };
 }
 
-// One enrichment step: the news feed when it is due, then one archive file.
+// One enrichment step: the news feeds when they are due, then one archive file.
 export async function enrichStep(env, data, kalshi) {
   if (!env || !env.DB) return null;
   const stamp = nowIso();
@@ -147,19 +203,19 @@ export async function enrichStep(env, data, kalshi) {
   const settings = {};
   for (const row of await all(env, "SELECT key, value FROM settings")) settings[row.key] = row.value;
 
-  // News needs a fetch, a write batch and one request kept for the summary.
-  if (now - Number(settings.news_ts || "0") >= ENRICH_NEWS_TTL && remaining() >= 3) {
-    summary.news = await refreshNews(env, data, stamp);
-    summary.calls += 1;
+  // News needs up to three fetches, a write batch and one request kept for the summary.
+  if (now - Number(settings.news_ts || "0") >= ENRICH_NEWS_TTL && remaining() >= 5) {
+    const result = await refreshNews(env, data, stamp);
+    summary.news = result.flags;
+    if (result.feeds) summary.calls += 1;
   }
 
-  // Each archive file is applied once. Re-reading a file adds its counts again,
-  // so a finished file is skipped for good. If an older run already applied a
-  // file (it has a timestamp), mark it done without reading it again.
+  // Each archive file is applied once per version. The season key and the
+  // overwrite upserts make a repeated read safe: the counts do not double.
   for (const job of seasonJobs()) {
     if (summary.calls >= ENRICH_CALLS_PER_STEP) break;
-    const setting = `season_${job.name}_ts`;
-    const doneKey = `season_${job.name}_done`;
+    const setting = `season2_${job.name}_ts`;
+    const doneKey = `season2_${job.name}_done`;
     if (settings[doneKey]) continue;
     if (settings[setting]) {
       if (remaining() < 2) break;

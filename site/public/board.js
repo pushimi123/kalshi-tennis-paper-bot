@@ -66,7 +66,7 @@ function renderMatches(data) {
       const names = group.map((row) => row.player).filter(Boolean).slice(0, 2).join(" vs ");
       return (
         `<tr class="group"><td colspan="10">${escapeHtml(names || "match")} · ${escapeHtml(head.tour)}` +
-        `${head.series ? " · " + escapeHtml(head.series) : ""}${group.some((row) => row.live) ? " · LIVE" : ""}${head.start_time ? " · start " + fmtDate(head.start_time) : ""} · closes ${fmtDate(head.close_time)}</td></tr>` +
+        `${head.series ? " · " + escapeHtml(head.series) : ""}${head.matchup && head.matchup.surface ? " · " + escapeHtml(head.matchup.surface) : ""}${group.some((row) => row.live) ? " · LIVE" : ""}${head.start_time ? " · start " + fmtDate(head.start_time) : ""} · closes ${fmtDate(head.close_time)}</td></tr>` +
         group
           .map(
             (row) => `<tr>

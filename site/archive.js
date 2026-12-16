@@ -1,9 +1,11 @@
 // The tennis match archive: one season CSV per tour per year. It gives court
-// surface, ranking, height, hand, age and head-to-head.
+// surface, ranking, ranking points, country, height, hand, age, head-to-head
+// and per-surface match statistics (serve, break points, set and game counts).
 //
 // Source: an archival mirror of Jeff Sackmann's ATP/WTA data, CC BY-NC-SA 4.0.
 // Paper trading is non-commercial use. The mirror ends in May 2026, so these
-// are long-run records, not this season's matches.
+// are long-run records, not a count of this season's matches.
+import { ENRICH_ARCHIVE_YEARS } from "./config.js";
 import { key } from "./context.js";
 import { nowIso, postgresBatchSendCount } from "./db.js";
 import { noteOutbound, outboundLeft } from "./kalshi.js";
@@ -17,7 +19,7 @@ export async function fetchText(url) {
   const res = await fetch(url, {
     headers: {
       Accept: "text/csv, application/xml, text/xml, */*",
-      "User-Agent": "kalshi-tennis-board/1.3 (+paper trading research)",
+      "User-Agent": "kalshi-tennis-board/1.4 (+paper trading research)",
     },
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   });
@@ -27,10 +29,12 @@ export async function fetchText(url) {
 
 export function seasonJobs(now = new Date()) {
   const year = now.getUTCFullYear();
+  const years = [];
+  for (let offset = 0; offset < ENRICH_ARCHIVE_YEARS; offset += 1) years.push(year - offset);
   const jobs = [];
   for (const tour of ["atp", "wta"]) {
-    for (const value of [year, year - 1]) {
-      jobs.push({ name: `${tour}_${value}`, tour: tour.toUpperCase(), file: `${tour}/${tour}_matches_${value}.csv` });
+    for (const value of years) {
+      jobs.push({ name: `${tour}_${value}`, tour: tour.toUpperCase(), year: value, file: `${tour}/${tour}_matches_${value}.csv` });
     }
   }
   return jobs;
@@ -88,12 +92,47 @@ const number = (value) => {
   return Number.isFinite(parsed) ? parsed : null;
 };
 
+const count = (value) => number(value) || 0;
+
 const dayOf = (value) => {
   const text = String(value || "");
   if (/^\d{8}$/.test(text)) return `${text.slice(0, 4)}-${text.slice(4, 6)}-${text.slice(6, 8)}`;
   if (/^\d{4}-\d{2}-\d{2}/.test(text)) return text.slice(0, 10);
   return null;
 };
+
+// Parse a score like "6-4 5-7 7-6(4)" into set and game counts, a straight-set
+// win flag and a deciding-set flag. A retirement or walkover is not counted as
+// a straight-set win or a decider.
+export function parseScore(score, bestOf) {
+  const tokens = String(score || "").trim().split(/\s+/).filter(Boolean);
+  let games = 0;
+  let sets = 0;
+  let wSets = 0;
+  let lSets = 0;
+  let complete = true;
+  for (const token of tokens) {
+    const found = token.match(/^(\d+)-(\d+)/);
+    if (!found) {
+      if (/ret|w\/o|wo|def|abd|walkover/i.test(token)) complete = false;
+      continue;
+    }
+    const a = Number(found[1]);
+    const b = Number(found[2]);
+    games += a + b;
+    sets += 1;
+    if (a > b) wSets += 1;
+    else if (b > a) lSets += 1;
+  }
+  const target = Number(bestOf) || (sets >= 4 ? 5 : 3);
+  const need = Math.ceil(target / 2);
+  return {
+    games,
+    sets,
+    straight: complete && lSets === 0 && wSets >= need,
+    decider: complete && sets === target,
+  };
+}
 
 async function writeAll(env, statements) {
   // D1 takes small batches. The Postgres shim splits one batch into HTTP
@@ -104,9 +143,10 @@ async function writeAll(env, statements) {
   }
 }
 
-// One season file -> per-surface records, player profiles, head-to-head and
-// the tournament surface table. Writes are additive, so the caller applies
-// each file only once.
+// One season file -> per-surface records and statistics, player profiles,
+// head-to-head and the tournament surface table. Every write is keyed by the
+// season (or overwrites the profile row), so the caller can apply a file more
+// than once without doubling any count.
 export async function applySeason(env, tour, year, text, stamp = nowIso(), options = {}) {
   const rows = toObjects(parseCsv(text));
   if (!rows.length) return { matches: 0, players: 0, pairs: 0, tournaments: 0 };
@@ -115,26 +155,45 @@ export async function applySeason(env, tour, year, text, stamp = nowIso(), optio
   const pairs = new Map();
   const tournaments = new Map();
 
-  const addPlayer = (name, surface, won, row, side) => {
+  const addPlayer = (name, surface, won, row, side, prefix, parsed) => {
     const id = key(name);
     if (!id) return;
-    if (!players.has(id)) {
-      players.set(id, { name, surfaces: new Map(), matches: 0, wins: 0, last: "", meta: {} });
-    }
+    if (!players.has(id)) players.set(id, { name, surfaces: new Map(), meta: {} });
     const player = players.get(id);
-    player.matches += 1;
-    player.wins += won ? 1 : 0;
-    if (surface) {
-      if (!player.surfaces.has(surface)) player.surfaces.set(surface, { n: 0, w: 0 });
-      const record = player.surfaces.get(surface);
-      record.n += 1;
-      record.w += won ? 1 : 0;
+    if (!player.surfaces.has(surface)) {
+      player.surfaces.set(surface, {
+        matches: 0, wins: 0, aces: 0, df: 0, svpt: 0, first_in: 0, first_won: 0, second_won: 0,
+        sv_games: 0, bp_saved: 0, bp_faced: 0, minutes: 0, timed: 0, sets: 0, games: 0, straight: 0, deciders: 0,
+      });
     }
+    const rec = player.surfaces.get(surface);
+    rec.matches += 1;
+    rec.wins += won ? 1 : 0;
+    rec.aces += count(row[`${prefix}_ace`]);
+    rec.df += count(row[`${prefix}_df`]);
+    rec.svpt += count(row[`${prefix}_svpt`]);
+    rec.first_in += count(row[`${prefix}_1stin`]);
+    rec.first_won += count(row[`${prefix}_1stwon`]);
+    rec.second_won += count(row[`${prefix}_2ndwon`]);
+    rec.sv_games += count(row[`${prefix}_svgms`]);
+    rec.bp_saved += count(row[`${prefix}_bpsaved`]);
+    rec.bp_faced += count(row[`${prefix}_bpfaced`]);
+    const minutes = number(row.minutes);
+    if (minutes !== null && minutes > 0) {
+      rec.minutes += minutes;
+      rec.timed += 1;
+    }
+    rec.sets += parsed.sets;
+    rec.games += parsed.games;
+    rec.straight += parsed.straight ? 1 : 0;
+    rec.deciders += parsed.decider ? 1 : 0;
     const day = dayOf(row.tourney_date);
-    if (day && day >= player.last) {
+    if (day && day >= (player.last || "")) {
       player.last = day;
       player.meta = {
         rank: number(row[`${side}_rank`]),
+        rank_points: number(row[`${side}_rank_points`]),
+        country: row[`${side}_ioc`] || null,
         hand: row[`${side}_hand`] || null,
         height: number(row[`${side}_ht`]),
         age: number(row[`${side}_age`]),
@@ -143,13 +202,14 @@ export async function applySeason(env, tour, year, text, stamp = nowIso(), optio
   };
 
   for (const row of rows) {
-    const surface = (row.surface || "").trim() || null;
+    const surface = (row.surface || "").trim() || "Unknown";
     const winner = row.winner_name;
     const loser = row.loser_name;
     if (!winner || !loser) continue;
-    if (row.tourney_name && surface) tournaments.set(row.tourney_name, surface);
-    addPlayer(winner, surface, true, row, "winner");
-    addPlayer(loser, surface, false, row, "loser");
+    if (row.tourney_name && row.surface) tournaments.set(row.tourney_name, surface);
+    const parsed = parseScore(row.score, row.best_of);
+    addPlayer(winner, surface, true, row, "winner", "w", parsed);
+    addPlayer(loser, surface, false, row, "loser", "l", parsed);
     const a = key(winner);
     const b = key(loser);
     if (a && b) {
@@ -168,21 +228,32 @@ export async function applySeason(env, tour, year, text, stamp = nowIso(), optio
     for (const [surface, record] of player.surfaces) {
       statements.push(
         env.DB.prepare(
-          `INSERT INTO player_surface(player_key, tour, surface, matches, wins, updated_at) VALUES (?, ?, ?, ?, ?, ?)
-           ON CONFLICT(player_key, tour, surface) DO UPDATE SET
-             matches = player_surface.matches + excluded.matches,
-             wins = player_surface.wins + excluded.wins,
-             updated_at = excluded.updated_at`
-        ).bind(id, tour, surface, record.n, record.w, stamp)
+          `INSERT INTO player_stats(player_key, tour, season, surface, matches, wins, aces, df, svpt, first_in, first_won,
+             second_won, sv_games, bp_saved, bp_faced, minutes, timed, sets_played, games, straight, deciders, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(player_key, tour, season, surface) DO UPDATE SET
+             matches = excluded.matches, wins = excluded.wins, aces = excluded.aces, df = excluded.df,
+             svpt = excluded.svpt, first_in = excluded.first_in, first_won = excluded.first_won,
+             second_won = excluded.second_won, sv_games = excluded.sv_games, bp_saved = excluded.bp_saved,
+             bp_faced = excluded.bp_faced, minutes = excluded.minutes, timed = excluded.timed,
+             sets_played = excluded.sets_played, games = excluded.games, straight = excluded.straight,
+             deciders = excluded.deciders, updated_at = excluded.updated_at`
+        ).bind(
+          id, tour, year, surface, record.matches, record.wins, record.aces, record.df, record.svpt,
+          record.first_in, record.first_won, record.second_won, record.sv_games, record.bp_saved,
+          record.bp_faced, record.minutes, record.timed, record.sets, record.games, record.straight,
+          record.deciders, stamp
+        )
       );
     }
     statements.push(
       env.DB.prepare(
-        `INSERT INTO player_meta(player_key, tour, player, rank, hand, height, age, last_match, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO player_meta(player_key, tour, player, rank, hand, height, age, last_match, country, rank_points, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(player_key, tour) DO UPDATE SET
            player = excluded.player, rank = excluded.rank, hand = excluded.hand, height = excluded.height,
-           age = excluded.age, last_match = excluded.last_match, updated_at = excluded.updated_at
+           age = excluded.age, last_match = excluded.last_match, country = excluded.country,
+           rank_points = excluded.rank_points, updated_at = excluded.updated_at
          WHERE excluded.last_match >= player_meta.last_match`
       ).bind(
         id,
@@ -193,6 +264,8 @@ export async function applySeason(env, tour, year, text, stamp = nowIso(), optio
         player.meta.height ?? null,
         player.meta.age ?? null,
         player.last || null,
+        player.meta.country ?? null,
+        player.meta.rank_points ?? null,
         stamp
       )
     );
@@ -201,12 +274,10 @@ export async function applySeason(env, tour, year, text, stamp = nowIso(), optio
     if (pair.a_wins + pair.b_wins < 2) continue; // one meeting says little
     statements.push(
       env.DB.prepare(
-        `INSERT INTO h2h(a_key, b_key, tour, a_wins, b_wins, updated_at) VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(a_key, b_key, tour) DO UPDATE SET
-           a_wins = h2h.a_wins + excluded.a_wins,
-           b_wins = h2h.b_wins + excluded.b_wins,
-           updated_at = excluded.updated_at`
-      ).bind(pair.first, pair.second, tour, pair.a_wins, pair.b_wins, stamp)
+        `INSERT INTO h2h_season(a_key, b_key, tour, season, a_wins, b_wins, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(a_key, b_key, tour, season) DO UPDATE SET
+           a_wins = excluded.a_wins, b_wins = excluded.b_wins, updated_at = excluded.updated_at`
+      ).bind(pair.first, pair.second, tour, year, pair.a_wins, pair.b_wins, stamp)
     );
   }
   for (const [name, surface] of tournaments) {
@@ -224,5 +295,5 @@ export async function applySeason(env, tour, year, text, stamp = nowIso(), optio
     throw err;
   }
   await writeAll(env, statements);
-  return { matches: rows.length, players: players.size, pairs: pairs.size, tournaments: tournaments.size, tour, year };
+  return { matches: rows.length, players: players.size, pairs: pairs.size, tournaments: tournaments.size, tour, year, sends };
 }

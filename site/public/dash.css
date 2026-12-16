@@ -182,6 +182,8 @@ tr.group td {
 .log li.settle { border-color: var(--good); }
 .log li.error, .log li.warn { border-color: var(--warn); }
 .log time { display: block; color: var(--muted); font-size: 10.5px; margin-bottom: 2px; }
+.log a { color: #cfdccd; text-decoration: none; border-bottom: 1px dotted rgba(201, 244, 92, 0.35); }
+.log a:hover { color: var(--accent); }
 
 .rules { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 22px; }
 .rules > div { display: flex; gap: 11px; align-items: flex-start; }
