@@ -8,6 +8,7 @@
 import {
   LIVE_GRACE_MINUTES,
   LIVE_MAX_MINUTES_AFTER,
+  LIVE_MAX_PRICE_AGE_SECONDS,
   LIVE_WINDOW_MINUTES,
 } from "./config.js";
 import { round } from "./db.js";
@@ -285,6 +286,23 @@ export function annotateLive(rows, feedRows, nowSeconds, kalshiByEvent = null) {
     kalshi_events: kalshiEvents,
     live_series: new Set(liveRows.map((row) => row.series).filter(Boolean)).size,
   };
+}
+
+// Confirmed live sources come from a real score or Kalshi match status. The
+// clock window alone only means the match is probably in play.
+const LIVE_CONFIRMED_SOURCES = new Set(["kalshi", "score", "milestone"]);
+
+// A live bet needs two things: a confirmed live source (not the clock window)
+// and a series price that is fresh. A missing age is never treated as fresh.
+export function liveBetReady(row, maxAgeSeconds = LIVE_MAX_PRICE_AGE_SECONDS) {
+  if (!row || !row.live) return false;
+  const source = String(row.live_source || "").toLowerCase();
+  if (!LIVE_CONFIRMED_SOURCES.has(source)) return false;
+  const rawAge = row.series_age ?? row._age;
+  if (rawAge === null || rawAge === undefined || rawAge === "") return false;
+  const age = Number(rawAge);
+  if (!Number.isFinite(age) || age < 0) return false;
+  return age <= Number(maxAgeSeconds);
 }
 
 // True when a cached series has a match in the live window, so it should be

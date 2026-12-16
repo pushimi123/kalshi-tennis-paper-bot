@@ -88,6 +88,7 @@ export const LIVE_MAX_STAKE_FRACTION = 0.04;
 export const LIVE_MAX_OPEN = 12;
 export const LIVE_MIN_VOLUME_CONTRACTS = 5;
 export const LIVE_SERIES_TTL = 45; // seconds between refreshes for a live series
+export const LIVE_MAX_PRICE_AGE_SECONDS = 120; // live bets need a confirmed score and a price no older than this
 export const LIVE_PREDICT_SECONDS = 300; // store a live prediction every 5 min
 export const LIVE_FEED_TTL = 900; // score feed cache; free plan allows 100 calls/day
 // Older low-conviction live bets used closer exits: take profit at +15% and a
@@ -110,6 +111,7 @@ export const KALSHI_TARGETS_TTL = 6 * 3600; // seconds between player identity r
 
 export const BOT_POLL_SECONDS = 60;
 export const CYCLE_SECONDS = 55; // one trading step per minute
+export const CYCLE_LOCK_SECONDS = 180; // lease for the atomic cycle lock (released at step end)
 export const PREDICT_SECONDS = 3600; // check the prediction table every 60 min (only changed rows are written)
 export const SNAPSHOT_SECONDS = 600;
 export const LOG_KEEP = 200;

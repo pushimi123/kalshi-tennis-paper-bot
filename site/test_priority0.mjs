@@ -1,0 +1,317 @@
+// Focused tests for the Priority 0 reliability fixes. No Kalshi calls and no
+// production database: node:sqlite stands in for D1.
+import { DatabaseSync } from "node:sqlite";
+import { rmSync } from "node:fs";
+import {
+  acquireCycleLock,
+  all,
+  ensureSchema,
+  ledgerStatement,
+  rebuildLedger,
+  reconcileDatabase,
+  releaseCycleLock,
+  run,
+} from "./db.js";
+import { advanceSettlementCursor, planSettlementSeries } from "./live.js";
+import { liveBetReady } from "./livefeed.js";
+
+const problems = [];
+const check = (label, ok, detail = "") => {
+  if (!ok) problems.push(`${label}${detail ? `: ${detail}` : ""}`);
+  console.log(`${ok ? "PASS" : "FAIL"} ${label}${detail ? ` — ${detail}` : ""}`);
+};
+
+class Stmt {
+  constructor(db, sql, args = []) {
+    this.db = db;
+    this.sql = sql;
+    this.args = args;
+  }
+  bind(...args) {
+    return new Stmt(this.db, this.sql, args);
+  }
+  async all() {
+    const rows = this.db.prepare(this.sql).all(...this.args);
+    return { results: rows.map((row) => ({ ...row })), success: true, meta: {} };
+  }
+  async first() {
+    const row = this.db.prepare(this.sql).get(...this.args);
+    return row ? { ...row } : null;
+  }
+  async run() {
+    const info = this.db.prepare(this.sql).run(...this.args);
+    return { success: true, meta: { changes: Number(info.changes), last_row_id: Number(info.lastInsertRowid) } };
+  }
+}
+
+class D1 {
+  constructor(file) {
+    this.db = new DatabaseSync(file);
+  }
+  prepare(sql) {
+    return new Stmt(this.db, sql);
+  }
+  async exec(text) {
+    this.db.exec(text);
+    return { count: 0, duration: 0 };
+  }
+  async batch(statements) {
+    const out = [];
+    for (const statement of statements) out.push(await statement.run());
+    return out;
+  }
+}
+
+const freshDb = (file) => {
+  try {
+    rmSync(file);
+  } catch {}
+  return { DB: new D1(file) };
+};
+
+// ---------------------------------------------------------------- cycle lock
+{
+  const env = freshDb("/tmp/site-priority0-lock.db");
+  await ensureSchema(env);
+  const [first, second] = await Promise.all([
+    acquireCycleLock(env, 1000, 180),
+    acquireCycleLock(env, 1000, 180),
+  ]);
+  const held = [first, second].filter(Boolean);
+  check("only one concurrent request gets the cycle lock", held.length === 1, JSON.stringify([first, second]));
+  const token = held[0];
+  check("a request cannot take a held cycle lock", (await acquireCycleLock(env, 1100, 180)) === null);
+  check("releasing the lock allows the next cycle", (await releaseCycleLock(env, token)) === true);
+  const nextToken = await acquireCycleLock(env, 1100, 180);
+  check("the released lock can be reacquired", typeof nextToken === "string" && nextToken !== token, String(nextToken));
+  await releaseCycleLock(env, nextToken);
+
+  const expiring = await acquireCycleLock(env, 2000, 10);
+  const beforeExpiry = await acquireCycleLock(env, 2009, 10);
+  const atExpiry = await acquireCycleLock(env, 2010, 10);
+  check(
+    "an expired lease can be taken over",
+    typeof expiring === "string" && beforeExpiry === null && typeof atExpiry === "string",
+    JSON.stringify({ expiring, beforeExpiry, atExpiry })
+  );
+}
+
+// ------------------------------------------------------------ ledger keys
+{
+  const env = freshDb("/tmp/site-priority0-ledger.db");
+  await ensureSchema(env);
+  await run(
+    env,
+    `INSERT INTO bets(created_at, event_ticker, market_ticker, tour, event_title, player, side, price, contracts, cost, fee, model_prob, edge, status, model_version, is_live)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, 0)`,
+    ["2026-12-16T00:00:00Z", "KXTEST-1", "KXTEST-1-A", "ATP", "A vs B", "A", "yes", 0.6, 2, 1.2, 0.04, 0.8, 0.1, "calibrated-market-skill"]
+  );
+  const bet = await all(env, "SELECT id FROM bets WHERE market_ticker = 'KXTEST-1-A'");
+  const betId = Number(bet[0].id);
+  const debit = ledgerStatement(env, {
+    ts: "2026-12-16T00:00:00Z",
+    kind: "bet",
+    amount: -1.24,
+    balance: 18.76,
+    note: "YES 2x A @ 0.60",
+    eventKey: "bet:KXTEST-1-A",
+  });
+  const first = await debit.run();
+  const second = await debit.run();
+  const debits = await all(env, "SELECT * FROM ledger WHERE event_key = 'bet:KXTEST-1-A'");
+  check(
+    "a repeated bet ledger write is ignored by event key",
+    Number(first.meta.changes) === 1 && Number(second.meta.changes) === 0 && debits.length === 1,
+    JSON.stringify({ first: first.meta.changes, second: second.meta.changes, rows: debits.length })
+  );
+  const close = ledgerStatement(env, {
+    ts: "2026-12-16T01:00:00Z",
+    kind: "settle",
+    amount: 2,
+    balance: 20.76,
+    note: `Bet #${betId} YES won A`,
+    eventKey: `close:${betId}`,
+  });
+  const closeFirst = await close.run();
+  const closeSecond = await close.run();
+  const closes = await all(env, "SELECT * FROM ledger WHERE event_key = ?", [`close:${betId}`]);
+  check(
+    "a repeated closing credit is ignored by event key",
+    Number(closeFirst.meta.changes) === 1 && Number(closeSecond.meta.changes) === 0 && closes.length === 1,
+    JSON.stringify({ first: closeFirst.meta.changes, second: closeSecond.meta.changes, rows: closes.length })
+  );
+  const updateSql =
+    "UPDATE bets SET status = 'settled', payout = ?, pnl = ?, settled_at = ? WHERE id = ? AND status = 'open'";
+  const settleOne = await run(env, updateSql, [2, 0.76, "2026-12-16T01:00:00Z", betId]);
+  const settleTwo = await run(env, updateSql, [2, 0.76, "2026-12-16T01:01:00Z", betId]);
+  check(
+    "settlement only updates an open bet once",
+    Number(settleOne.meta.changes) === 1 && Number(settleTwo.meta.changes) === 0,
+    JSON.stringify({ first: settleOne.meta.changes, second: settleTwo.meta.changes })
+  );
+}
+
+// ------------------------------------------------------- settlement order
+{
+  const openBetSeries = new Set(["KXITFWMATCH", "KXATPCHALLENGERMATCH"]);
+  const series = ["KXATPMATCH", "KXWTAMATCH", "KXITFWMATCH", "KXATPCHALLENGERMATCH", "KXITFMATCH"];
+  const stats = new Map([
+    ["KXITFMATCH", { missing: 2, oldest: "2026-12-10", unresolved: 5 }],
+    ["KXATPMATCH", { missing: 0, oldest: "2026-12-15", unresolved: 1 }],
+  ]);
+  const planA = planSettlementSeries({ series, openBetSeries, stats, openCursor: 0, cursor: 0, limit: 3 });
+  const planB = planSettlementSeries({ series, openBetSeries, stats, openCursor: 0, cursor: 3, limit: 3 });
+  check(
+    "open-bet series are always picked before optional series",
+    planA.openPicks.length === 2 &&
+      planA.picks.slice(0, 2).every((ticker) => openBetSeries.has(ticker)) &&
+      planB.picks.slice(0, 2).every((ticker) => openBetSeries.has(ticker)),
+    JSON.stringify({ picksA: planA.picks, picksB: planB.picks })
+  );
+  check(
+    "the optional cursor never pushes an open-bet series out",
+    JSON.stringify(planA.openPicks) === JSON.stringify(planB.openPicks),
+    JSON.stringify({ a: planA.openPicks, b: planB.openPicks })
+  );
+  const moreOpen = new Set(["O4", "O1", "O2", "O3"]);
+  const rotationA = planSettlementSeries({ series: [], openBetSeries: moreOpen, openCursor: 0, limit: 2 });
+  const nextOpen = advanceSettlementCursor(rotationA.openStart, 2, rotationA.openLen);
+  const rotationB = planSettlementSeries({ series: [], openBetSeries: moreOpen, openCursor: nextOpen, limit: 2 });
+  check(
+    "open-bet series rotate fairly when there are more than the step limit",
+    JSON.stringify(rotationA.openPicks) === JSON.stringify(["O1", "O2"]) &&
+      JSON.stringify(rotationB.openPicks) === JSON.stringify(["O3", "O4"]),
+    JSON.stringify({ a: rotationA.openPicks, nextOpen, b: rotationB.openPicks })
+  );
+  check(
+    "a settlement cursor moves only by series actually attempted",
+    advanceSettlementCursor(2, 1, 5) === 3 &&
+      advanceSettlementCursor(2, 0, 5) === 2 &&
+      advanceSettlementCursor(4, 1, 5) === 0 &&
+      advanceSettlementCursor(2, 1, 0) === 0,
+    JSON.stringify([
+      advanceSettlementCursor(2, 1, 5),
+      advanceSettlementCursor(2, 0, 5),
+      advanceSettlementCursor(4, 1, 5),
+    ])
+  );
+}
+
+// --------------------------------------------------------- stale live guard
+{
+  const base = { live: true, live_source: "kalshi", series_age: 0 };
+  check("a confirmed live match with a fresh price is allowed", liveBetReady(base) === true);
+  check(
+    "the clock window alone is not enough for a live bet",
+    liveBetReady({ live: true, live_source: "window", series_age: 0 }) === false
+  );
+  check(
+    "a stale confirmed live price is blocked",
+    liveBetReady({ live: true, live_source: "kalshi", series_age: 121 }) === false &&
+      liveBetReady({ live: true, live_source: "kalshi", series_age: 120 }) === true
+  );
+  check(
+    "a missing price age is blocked instead of treated as fresh",
+    liveBetReady({ live: true, live_source: "kalshi" }) === false &&
+      liveBetReady({ live: true, live_source: "kalshi", series_age: null }) === false
+  );
+  check(
+    "a score feed or Kalshi milestone status can confirm a live match",
+    liveBetReady({ live: true, live_source: "score", series_age: 30 }) === true &&
+      liveBetReady({ live: true, live_source: "milestone", series_age: 60 }) === true
+  );
+  check("a non-live row is never a live-bet candidate", liveBetReady({ ...base, live: false }) === false);
+}
+
+// ------------------------------------------------------- ledger reconcile
+{
+  const ledgerRows = [
+    { id: 1, ts: "2026-12-15T12:24:10Z", kind: "migrate", amount: 7.3, balance: 27.3, note: "Cash carried over" },
+    { id: 2, ts: "2026-12-15T13:31:20Z", kind: "bet", amount: -1.1, balance: 26.2, note: "YES 1x A @ 0.10" },
+    { id: 3, ts: "2026-12-15T13:31:20Z", kind: "bet", amount: -1.1, balance: 25.1, note: "YES 1x A @ 0.10" },
+    { id: 4, ts: "2026-12-15T14:00:00Z", kind: "settle", amount: 1, balance: 26.1, note: "Bet #1 YES won A" },
+    { id: 5, ts: "2026-12-15T14:00:00Z", kind: "settle", amount: 1, balance: 27.1, note: "Bet #1 YES won A" },
+  ];
+  const bets = [
+    { id: 1, created_at: "2026-12-15T13:31:20Z", market_ticker: "M1", player: "A", side: "yes", price: 0.1, contracts: 1, cost: 0.1, fee: 0.0, status: "settled", payout: 1, pnl: 0.9, settled_at: "2026-12-15T14:00:00Z" },
+    { id: 2, created_at: "2026-12-15T13:31:20Z", market_ticker: "M2", player: "B", side: "no", price: 0.2, contracts: 1, cost: 0.2, fee: 0.0, status: "sold", payout: 1.5, pnl: 1.3, settled_at: "2026-12-15T15:00:00Z" },
+    { id: 3, created_at: "2026-12-15T13:31:20Z", market_ticker: "M3", player: "C", side: "yes", price: 0.3, contracts: 1, cost: 0.3, fee: 0.0, status: "open" },
+  ];
+  // Fix the test stake values so the expected cash is easy to check.
+  bets[0].cost = 1.1;
+  bets[1].cost = 2.2;
+  bets[2].cost = 1.1;
+  const plan = rebuildLedger({ ledgerRows, bets });
+  const expectedCash = Math.round((20 + 7.3 - (1.1 + 2.2 + 1.1) + (1 + 1.5)) * 100) / 100;
+  const keys = plan.rows.map((row) => row.event_key);
+  const uniqueKeys = new Set(keys).size === keys.length;
+  check(
+    "reconcile removes duplicate ledger rows and adds missing ones",
+    plan.oldRows === 5 && plan.newRows === 6 && plan.oldBalance === 27.1 && plan.finalCash === expectedCash,
+    JSON.stringify({ oldRows: plan.oldRows, newRows: plan.newRows, oldBalance: plan.oldBalance, cash: plan.finalCash, expectedCash })
+  );
+  check(
+    "reconciled ledger has one debit and one terminal credit per bet",
+    uniqueKeys &&
+      keys.includes("bet:M1") &&
+      keys.includes("bet:M2") &&
+      keys.includes("bet:M3") &&
+      keys.includes("close:1") &&
+      keys.includes("close:2") &&
+      !keys.includes("close:3") &&
+      plan.rows.filter((row) => row.kind === "bet").length === 3 &&
+      plan.rows.filter((row) => row.kind === "settle" || row.kind === "sell").length === 2,
+    JSON.stringify(keys)
+  );
+}
+
+// --------------------------------------------- reconcile database dry/apply
+{
+  const env = freshDb("/tmp/site-priority0-reconcile.db");
+  await ensureSchema(env);
+  const db = env.DB.db;
+  db.prepare(
+    "INSERT INTO ledger(id, ts, kind, amount, balance, note) VALUES (1, '2026-12-15T12:24:10Z', 'migrate', 7.3, 27.3, 'Carry over')"
+  ).run();
+  db.prepare(
+    "INSERT INTO ledger(id, ts, kind, amount, balance, note) VALUES (2, '2026-12-15T13:31:20Z', 'bet', -1.1, 26.2, 'YES 1x A @ 0.10')"
+  ).run();
+  db.prepare(
+    "INSERT INTO ledger(id, ts, kind, amount, balance, note) VALUES (3, '2026-12-15T13:31:20Z', 'bet', -1.1, 25.1, 'YES 1x A @ 0.10')"
+  ).run();
+  db.prepare(
+    "INSERT INTO ledger(id, ts, kind, amount, balance, note) VALUES (4, '2026-12-15T14:00:00Z', 'settle', 1, 26.1, 'Bet #1 YES won A')"
+  ).run();
+  db.prepare(
+    `INSERT INTO bets(id, created_at, event_ticker, market_ticker, tour, event_title, player, side, price, contracts, cost, fee, model_prob, edge, status, payout, pnl, settled_at, model_version, is_live)
+     VALUES (1, '2026-12-15T13:31:20Z', 'E1', 'M1', 'ATP', 'A vs B', 'A', 'yes', 0.1, 1, 1.1, 0.0, 0.8, 0.1, 'settled', 1, -0.1, '2026-12-15T14:00:00Z', 'calibrated-market-skill', 0)`
+  ).run();
+  db.prepare(
+    "INSERT INTO snapshots(ts, cash, equity, open_exposure, realized) VALUES ('2026-12-16T00:00:00Z', 1, 1, 0, 0)"
+  ).run();
+  db.prepare(
+    "INSERT INTO snapshots(ts, cash, equity, open_exposure, realized) VALUES ('2026-12-16T00:00:00Z', 1, 1, 0, 0)"
+  ).run();
+  const dry = await reconcileDatabase(env, { apply: false, stamp: "2026-12-16T01:00:00Z" });
+  const before = await all(env, "SELECT COUNT(*) AS n FROM ledger");
+  check("dry-run reconciliation does not write", dry.finalCash === 27.2 && Number(before[0].n) === 4, JSON.stringify(dry));
+  const applied = await reconcileDatabase(env, { apply: true, stamp: "2026-12-16T01:00:00Z" });
+  const ledger = await all(env, "SELECT * FROM ledger ORDER BY id");
+  const snapshots = await all(env, "SELECT COUNT(*) AS n FROM snapshots");
+  const setting = await all(env, "SELECT value FROM settings WHERE key = 'ledger_reconciled_at'");
+  check(
+    "applied reconciliation fixes the ledger, cash and duplicate snapshots",
+    applied.applied === true &&
+      applied.finalCash === 27.2 &&
+      ledger.length === 3 &&
+      Number(ledger[ledger.length - 1].balance) === 27.2 &&
+      ledger.every((row) => row.event_key) &&
+      Number(snapshots[0].n) === 1 &&
+      setting[0] &&
+      setting[0].value === "2026-12-16T01:00:00Z",
+    JSON.stringify({ cash: applied.finalCash, rows: ledger.length, snapshots: snapshots[0].n })
+  );
+}
+
+console.log(problems.length ? `\n${problems.length} FAILED` : "\nALL PRIORITY 0 CHECKS PASSED");
+process.exit(problems.length ? 1 : 0);

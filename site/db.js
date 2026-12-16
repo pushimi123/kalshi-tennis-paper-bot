@@ -11,7 +11,7 @@ import { LOG_KEEP, STARTING_BANKROLL } from "./config.js";
 // a schema that spans several lines.
 export const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
-  "CREATE TABLE IF NOT EXISTS ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, kind TEXT NOT NULL, amount REAL NOT NULL, balance REAL NOT NULL, note TEXT)",
+  "CREATE TABLE IF NOT EXISTS ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, kind TEXT NOT NULL, amount REAL NOT NULL, balance REAL NOT NULL, note TEXT, event_key TEXT)",
   "CREATE TABLE IF NOT EXISTS bets (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, event_ticker TEXT NOT NULL, market_ticker TEXT NOT NULL UNIQUE, tour TEXT, event_title TEXT, player TEXT, side TEXT NOT NULL, price REAL NOT NULL, contracts REAL NOT NULL, cost REAL NOT NULL, fee REAL NOT NULL DEFAULT 0, model_prob REAL, edge REAL, status TEXT NOT NULL DEFAULT 'open', payout REAL, pnl REAL, settled_at TEXT, last_cents REAL, peak_cents REAL, model_version TEXT, is_live INTEGER NOT NULL DEFAULT 0, close_cents REAL)",
   "CREATE TABLE IF NOT EXISTS predictions (market_ticker TEXT PRIMARY KEY, event_ticker TEXT NOT NULL, tour TEXT, event_title TEXT, player TEXT, opponent TEXT, side_skill_diff REAL, model_prob REAL, market_price REAL, market_prob REAL, is_live INTEGER NOT NULL DEFAULT 0, close_time TEXT, updated_at TEXT, outcome REAL, resolved_at TEXT)",
   "CREATE TABLE IF NOT EXISTS elo (player_key TEXT NOT NULL, player TEXT NOT NULL, tour TEXT NOT NULL, rating REAL NOT NULL, matches INTEGER NOT NULL DEFAULT 0, updated_at TEXT, PRIMARY KEY (player_key, tour))",
@@ -277,6 +277,10 @@ export async function ensureSchema(env) {
     // A partial (scalar) settlement gives a fractional outcome from 0 to 1, so
     // the old integer column must become a decimal one.
     statements.push(env.DB.prepare("ALTER TABLE predictions ALTER COLUMN outcome TYPE DOUBLE PRECISION"));
+    // One ledger row per event: bet placement and each closing credit have a
+    // stable key, so a retried or overlapping write cannot add a second row.
+    statements.push(env.DB.prepare("ALTER TABLE ledger ADD COLUMN IF NOT EXISTS event_key TEXT"));
+    statements.push(env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_event_key ON ledger(event_key)"));
   }
   await env.DB.batch(statements);
   if (!isPg) {
@@ -289,12 +293,20 @@ export async function ensureSchema(env) {
       "ALTER TABLE bets ADD COLUMN is_live INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE bets ADD COLUMN close_cents REAL",
       "ALTER TABLE predictions ADD COLUMN is_live INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE ledger ADD COLUMN event_key TEXT",
     ]) {
       try {
         await env.DB.prepare(text).run();
       } catch {
         // The column is already there.
       }
+    }
+  }
+  if (!isPg) {
+    try {
+      await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_event_key ON ledger(event_key)").run();
+    } catch {
+      // The index is already there.
     }
   }
   schemaDb = env.DB;
@@ -351,6 +363,47 @@ export async function setSetting(env, key, value) {
   await settingStatement(env, key, value).run();
 }
 
+// --- atomic cycle lock ------------------------------------------------------
+// One settings row holds the lease end in Unix seconds. The UPDATE checks the
+// old value in the same statement; the INSERT handles the first run. Both are
+// atomic in SQLite and Postgres, so only one request can hold the cycle.
+export async function acquireCycleLock(env, nowSeconds, leaseSeconds) {
+  const now = Math.floor(Number(nowSeconds) || 0);
+  const until = String(now + Math.max(1, Math.floor(Number(leaseSeconds) || 0)));
+  const updated = await run(
+    env,
+    "UPDATE settings SET value = ? WHERE key = 'cycle_lock' AND CAST(value AS INTEGER) <= ?",
+    [until, now]
+  );
+  if (Number(updated.meta && updated.meta.changes) > 0) return until;
+  const inserted = await run(
+    env,
+    "INSERT OR IGNORE INTO settings(key, value) VALUES ('cycle_lock', ?)",
+    [until]
+  );
+  if (Number(inserted.meta && inserted.meta.changes) > 0) return until;
+  return null;
+}
+
+// Release only our own lease. A stale owner cannot clear a newer lock.
+export async function releaseCycleLock(env, token) {
+  if (token === null || token === undefined) return false;
+  const result = await run(
+    env,
+    "UPDATE settings SET value = '0' WHERE key = 'cycle_lock' AND value = ?",
+    [String(token)]
+  );
+  return Number(result.meta && result.meta.changes) > 0;
+}
+
+// One ledger insert with a stable event key. A duplicate key is ignored, so a
+// retried write cannot change the cash balance a second time.
+export function ledgerStatement(env, { ts, kind, amount, balance, note, eventKey }) {
+  return env.DB.prepare(
+    "INSERT OR IGNORE INTO ledger(ts, kind, amount, balance, note, event_key) VALUES (?, ?, ?, ?, ?, ?)"
+  ).bind(ts, kind, amount, balance, note, eventKey);
+}
+
 // A log line as a prepared statement. On Postgres the insert and the prune are
 // one statement, so it costs one round trip even when it joins a batch.
 export function logStatement(env, level, message, stamp) {
@@ -380,4 +433,129 @@ export async function cashBalance(env) {
 export async function realizedPnl(env) {
   const row = await one(env, "SELECT COALESCE(SUM(pnl), 0) AS s FROM bets WHERE status IN ('settled', 'sold')");
   return row ? Number(row.s) : 0;
+}
+
+// --- paper bankroll reconciliation -----------------------------------------
+// Rebuild the ledger from the bets table. Opening adjustment rows (for
+// example the cash carried over from D1) keep their amounts; every bet gets
+// one debit and every closed bet gets one credit. Duplicate rows disappear and
+// the cash balance matches the actual bets again.
+const CLOSED_STATUSES = new Set(["settled", "sold", "void"]);
+const BET_LEDGER_KINDS = new Set(["bet", "close", "sell", "settle"]);
+
+export function rebuildLedger({ ledgerRows = [], bets = [], startingBankroll = STARTING_BANKROLL } = {}) {
+  const openingRows = ledgerRows
+    .filter((row) => !BET_LEDGER_KINDS.has(String(row.kind || "")))
+    .slice()
+    .sort((a, b) => Number(a.id) - Number(b.id));
+  let balance = round(Number(startingBankroll) || 0, 4);
+  const rows = [];
+  const usedKeys = new Set();
+  for (const row of openingRows) {
+    const id = Number(row.id);
+    let key = row.event_key || `opening:${id}`;
+    while (usedKeys.has(key)) key = `${key}:${id}`;
+    const amount = round(Number(row.amount) || 0, 4);
+    balance = round(balance + amount, 4);
+    rows.push({
+      ts: row.ts || "",
+      kind: row.kind,
+      amount,
+      balance,
+      note: row.note || null,
+      event_key: key,
+    });
+    usedKeys.add(key);
+  }
+
+  const creditNote = new Map();
+  for (const row of ledgerRows) {
+    if (!BET_LEDGER_KINDS.has(String(row.kind || "")) || row.kind === "bet") continue;
+    const match = /#(\d+)/.exec(String(row.note || ""));
+    if (!match) continue;
+    const id = Number(match[1]);
+    if (!creditNote.has(id)) creditNote.set(id, row.note);
+  }
+
+  const events = [];
+  for (const bet of bets) {
+    const id = Number(bet.id);
+    const stake = round(Number(bet.cost || 0) + Number(bet.fee || 0), 4);
+    events.push({
+      ts: bet.created_at || "",
+      betId: id,
+      order: 0,
+      kind: "bet",
+      amount: round(-stake, 4),
+      note: `${String(bet.side || "").toUpperCase()} ${Number(bet.contracts)}x ${bet.player || ""} @ ${Number(bet.price || 0).toFixed(2)}`,
+      event_key: `bet:${bet.market_ticker}`,
+    });
+    if (!CLOSED_STATUSES.has(String(bet.status || ""))) continue;
+    const payout = round(Number(bet.payout || 0), 4);
+    const kind = bet.status === "settled" ? "settle" : bet.status === "sold" ? "sell" : "close";
+    let note = creditNote.get(id);
+    if (!note) {
+      if (bet.status === "sold") note = `Sold #${id} ${String(bet.side || "").toUpperCase()} ${bet.player || ""}`;
+      else if (bet.status === "void") note = `Voided legacy bet #${id}: stake returned`;
+      else note = `Bet #${id} settled ${String(bet.side || "").toUpperCase()} ${bet.player || ""} payout $${payout.toFixed(2)}`;
+    }
+    events.push({
+      ts: bet.settled_at || bet.created_at || "",
+      betId: id,
+      order: 1,
+      kind,
+      amount: payout,
+      note,
+      event_key: `close:${id}`,
+    });
+  }
+  events.sort((a, b) => String(a.ts).localeCompare(String(b.ts)) || a.betId - b.betId || a.order - b.order);
+  for (const event of events) {
+    if (usedKeys.has(event.event_key)) continue;
+    balance = round(balance + event.amount, 4);
+    rows.push({
+      ts: event.ts,
+      kind: event.kind,
+      amount: event.amount,
+      balance,
+      note: event.note,
+      event_key: event.event_key,
+    });
+    usedKeys.add(event.event_key);
+  }
+  const lastOld = ledgerRows.length ? Number(ledgerRows[ledgerRows.length - 1].balance) : null;
+  return {
+    rows,
+    finalCash: balance,
+    oldRows: ledgerRows.length,
+    newRows: rows.length,
+    oldBalance: Number.isFinite(lastOld) ? round(lastOld, 4) : null,
+  };
+}
+
+// Apply the rebuilt ledger and remove duplicate bankroll snapshots. Run it in
+// dry mode first: reconcileDatabase(env) returns the plan without writing.
+export async function reconcileDatabase(env, { apply = false, stamp = nowIso() } = {}) {
+  await ensureSchema(env);
+  const ledgerRows = await all(env, "SELECT id, ts, kind, amount, balance, note, event_key FROM ledger ORDER BY id");
+  const bets = await all(env, "SELECT * FROM bets ORDER BY id");
+  const plan = rebuildLedger({ ledgerRows, bets });
+  if (!apply) return plan;
+  const statements = [env.DB.prepare("DELETE FROM ledger")];
+  for (const row of plan.rows) {
+    statements.push(
+      env.DB.prepare(
+        "INSERT INTO ledger(ts, kind, amount, balance, note, event_key) VALUES (?, ?, ?, ?, ?, ?)"
+      ).bind(row.ts, row.kind, row.amount, row.balance, row.note, row.event_key)
+    );
+  }
+  statements.push(
+    env.DB.prepare("DELETE FROM snapshots WHERE id NOT IN (SELECT MIN(id) FROM snapshots GROUP BY ts)")
+  );
+  statements.push(settingStatement(env, "ledger_reconciled_at", stamp));
+  const chunk = env.DB.kind === "postgres" ? 800 : 100;
+  for (let start = 0; start < statements.length; start += chunk) {
+    await env.DB.batch(statements.slice(start, start + chunk));
+  }
+  return { ...plan, applied: true, reconciled_at: stamp };
 }

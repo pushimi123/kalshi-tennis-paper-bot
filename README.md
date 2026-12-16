@@ -155,10 +155,12 @@ moves with the score. The bot bets in that window too.
   `GET /live_data/batch` then gives the live state: sets, games, tiebreak, server,
   advantage and match status. The Worker marks those matches live and shows the score
   line on the dashboard and board. A match whose start time is still in the future is
-  not live. Without live data, the clock window marks live matches. The optional
-  `LIVETENNIS_API_KEY` secret (Live Tennis API, free plan: 100 calls a day) stays as
-  a fallback score source; the Worker reads it once every `LIVE_FEED_TTL` (900 s)
-  seconds only when it is set.
+  not live. Without live data, the clock window marks live matches on the board. A new
+  live bet needs a confirmed live source (Kalshi live data or milestone, or the score
+  feed) and a series price no older than `LIVE_MAX_PRICE_AGE_SECONDS` (120 s); the
+  clock window alone does not open live bets. The optional `LIVETENNIS_API_KEY` secret
+  (Live Tennis API, free plan: 100 calls a day) stays as a fallback score source; the
+  Worker reads it once every `LIVE_FEED_TTL` (900 s) seconds only when it is set.
 - **Live predictions.** The prediction table has an `is_live` flag and refreshes live
   match rows every 5 minutes (`LIVE_PREDICT_SECONDS`). The dashboard reports the live
   Brier score and the live sample count. Each live bet has `is_live = 1` and shows a
@@ -223,11 +225,12 @@ matches to the counts again.
 
 - **No result is guaranteed.** The model can be wrong; the bot is built to record and
   measure that, not to promise wins.
-- **Live status comes from Kalshi live data, with a clock fallback.** Kalshi
-  milestones give the start time, and `GET /live_data/batch` gives the real match
-  status and score. If live data is missing for a match, the bot falls back to the
-  clock window, so a delayed or very long match can be outside that window. The
-  optional `LIVETENNIS_API_KEY` is a last fallback score source.
+- **Live status comes from Kalshi live data, with a clock fallback for display.**
+  Kalshi milestones give the start time, and `GET /live_data/batch` gives the real
+  match status and score. If live data is missing, the clock window still marks a
+  match live on the board, but the bot does not open a new live bet without a
+  confirmed source and a fresh price. The optional `LIVETENNIS_API_KEY` is a last
+  fallback score source.
 - **Kalshi lists no tennis match markets in some weeks.** When that happens the live
   card says zero and the bot places no bets. It polls every 60 s until markets appear.
 - **Surface is unknown for many lower-tier events.** The archive and the known list do
@@ -319,6 +322,7 @@ uses `node:sqlite` in place of D1, so it needs Node 22 or newer and no install:
 
 ```bash
 node site/test_engine.mjs
+node site/test_priority0.mjs
 ```
 
 ## The engine on the site
@@ -327,15 +331,18 @@ The Python bot needs a process and a file. A Site has neither: it runs a Worker 
 a request and nothing in between. So the `site/` modules are a port of
 `app/engine.py`, `app/pricing.py`, `app/strategy.py` and `app/ratings.py` that keep
 their state in Neon Postgres (or D1 without the secret) and run one **step** per
-request, at most once a minute:
+request, at most once a minute. One request holds an atomic database lease for the
+step. Each bet debit and each closing credit has a unique event key in the ledger,
+so a retry cannot add a duplicate ledger row.
 
 1. Read futures markets (KXATP, KXWTA) and turn the prices into player strength.
 2. Settle open paper bets and stored predictions. An active market carries the outer
    deadline in `close_time` (often a week out) and the expected match end in
    `expected_expiration_time`; the price reader uses the expected end for the live
    window. Settlement does not wait for that time: each step reads the newest
-   settled markets of three series (rotating through the list, series with open bets
-   first) and settles every result it finds, including matches that ended early.
+   settled markets of three series. Series with open bets have their own rotation and
+   go first, with Kalshi calls reserved for them, and every result found settles,
+   including matches that ended early.
 3. Seed Elo from settled tennis results: two series per step, three pages of 1,000
    settled markets each, taken from the calls the price refresh leaves free. Series
    with unrated open matches go first, and each series keeps its page cursor so the

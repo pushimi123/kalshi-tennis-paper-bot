@@ -6,6 +6,7 @@
 // write of the step as one transaction.
 import {
   CONTEXT_HISTORY_DAYS,
+  CYCLE_LOCK_SECONDS,
   CYCLE_SECONDS,
   ELO_K,
   ELO_MIN_MATCHES,
@@ -33,11 +34,23 @@ import {
   SNAPSHOT_SECONDS,
   STARTING_BANKROLL,
 } from "./config.js";
-import { botSettings, ensureSchema, logStatement, many, nowIso, round, settingStatement } from "./db.js";
+import {
+  acquireCycleLock,
+  all,
+  botSettings,
+  ensureSchema,
+  ledgerStatement,
+  logStatement,
+  many,
+  nowIso,
+  releaseCycleLock,
+  round,
+  settingStatement,
+} from "./db.js";
 import { surfaceFor } from "./context.js";
 import { groupEvents } from "./feed.js";
 import { budgetLeft, getJson, MAX_CALLS, resetCalls } from "./kalshi.js";
-import { annotateLive, fetchLiveMatches, kalshiLiveRow, seriesHasLiveWindow } from "./livefeed.js";
+import { annotateLive, fetchLiveMatches, kalshiLiveRow, liveBetReady, seriesHasLiveWindow } from "./livefeed.js";
 import { calibratedProb, evaluate, fitSkillWeight, skillFor } from "./model.js";
 import { feeCents, playerKey, playerName, quote, skillFromFutures } from "./pricing.js";
 import { CONTEXT_QUERIES, contextFor, contextStoreFromRows, h2hFor, skillAdjustment } from "./signals.js";
@@ -61,6 +74,59 @@ const PROP_WORDS = [
 ];
 const CORE_SERIES = ["KXATPMATCH", "KXWTAMATCH"];
 const SERIES_TAG = "Tennis";
+
+const modIndex = (value, total) => (total > 0 ? ((Number(value) || 0) % total + total) % total : 0);
+
+// Move a rotation cursor only by the number of series actually attempted. A
+// step that runs out of Kalshi calls must not skip the next series forever.
+export function advanceSettlementCursor(start, tried, total) {
+  if (!(total > 0)) return 0;
+  const count = Math.max(0, Math.min(Number(tried) || 0, total));
+  return (modIndex(start, total) + count) % total;
+}
+
+// Pick settlement series for one step. Open-bet series always go first and
+// have their own cursor, so they never rotate behind optional series.
+export function planSettlementSeries({
+  series = [],
+  openBetSeries = new Set(),
+  stats = new Map(),
+  openCursor = 0,
+  cursor = 0,
+  limit = SETTLE_SERIES_PER_STEP,
+} = {}) {
+  const openSet = new Set([...openBetSeries].filter(Boolean));
+  const universe = new Set([...series, ...stats.keys(), ...openSet].filter(Boolean));
+  const openList = [...openSet].sort((a, b) => a.localeCompare(b));
+  const openStart = modIndex(openCursor, openList.length);
+  const openPicks = [];
+  const openSlots = Math.min(Math.max(0, Number(limit) || 0), openList.length);
+  for (let i = 0; i < openSlots; i += 1) openPicks.push(openList[(openStart + i) % openList.length]);
+  const rest = [...universe]
+    .filter((ticker) => !openSet.has(ticker))
+    .sort((a, b) => {
+      const sa = stats.get(a) || { missing: 0, oldest: "", unresolved: 0 };
+      const sb = stats.get(b) || { missing: 0, oldest: "", unresolved: 0 };
+      const missingDiff = Number(sb.missing > 0) - Number(sa.missing > 0);
+      if (missingDiff) return missingDiff;
+      if (sa.oldest && sb.oldest && sa.oldest !== sb.oldest) return sa.oldest < sb.oldest ? -1 : 1;
+      if (sb.unresolved !== sa.unresolved) return sb.unresolved - sa.unresolved;
+      return a.localeCompare(b);
+    });
+  const restStart = modIndex(cursor, rest.length);
+  const restPicks = [];
+  const restSlots = Math.min(Math.max(0, Number(limit) - openPicks.length), rest.length);
+  for (let i = 0; i < restSlots; i += 1) restPicks.push(rest[(restStart + i) % rest.length]);
+  return {
+    openPicks,
+    restPicks,
+    picks: [...openPicks, ...restPicks],
+    openStart,
+    restStart,
+    openLen: openList.length,
+    restLen: rest.length,
+  };
+}
 
 // Kalshi settles a market as yes, no or scalar. A scalar market pays part of
 // a contract: settlement_value_dollars is the Yes payout per contract (for
@@ -376,6 +442,25 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   const last = Number(bot.last_cycle_ts || settings.last_cycle_ts || 0) || 0;
   if (now - last < CYCLE_SECONDS) return { bot, summary: null };
 
+  // Only one request runs the cycle. The lock is an atomic conditional update;
+  // the request that loses it returns without touching bets or the ledger.
+  const lockToken = await acquireCycleLock(env, now, CYCLE_LOCK_SECONDS);
+  if (lockToken === null) return { bot, summary: null };
+  try {
+  // Re-read the minute gate while holding the lock. A request that started
+  // just before the last cycle finished must not run a second cycle.
+  const freshRows = await all(
+    env,
+    "SELECT key, value FROM settings WHERE key IN ('paused', 'bot_state', 'last_cycle_ts')"
+  );
+  const fresh = {};
+  for (const row of freshRows) fresh[row.key] = row.value;
+  const freshBot = parseBot(fresh);
+  if (fresh.paused === "1") return { bot: freshBot, summary: null };
+  const freshLast = Number(freshBot.last_cycle_ts || fresh.last_cycle_ts || 0) || 0;
+  if (now - freshLast < CYCLE_SECONDS) return { bot: freshBot, summary: null };
+  bot = freshBot;
+
   const next = { ...bot };
   next.last_cycle_ts = now;
   next.last_cycle = stamp;
@@ -463,31 +548,27 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     if (row.event_ticker && !activeEvents.has(row.event_ticker)) entry.missing += 1;
   }
   const knownSeries = new Set((data.series || []).map((item) => item.ticker));
-  // Series with open bets first, then series with events missing from the live
-  // feed (likely finished), oldest event first, then the rest.
-  const settleOrder = [...knownSeries, ...[...stats.keys()].filter((ticker) => !knownSeries.has(ticker))].sort((a, b) => {
-    const betDiff = Number(openBetSeries.has(b)) - Number(openBetSeries.has(a));
-    if (betDiff) return betDiff;
-    const sa = stats.get(a) || { missing: 0, oldest: "", unresolved: 0 };
-    const sb = stats.get(b) || { missing: 0, oldest: "", unresolved: 0 };
-    const missingDiff = Number(sb.missing > 0) - Number(sa.missing > 0);
-    if (missingDiff) return missingDiff;
-    if (sa.oldest && sb.oldest && sa.oldest !== sb.oldest) return sa.oldest < sb.oldest ? -1 : 1;
-    if (sb.unresolved !== sa.unresolved) return sb.unresolved - sa.unresolved;
-    return a.localeCompare(b);
+  // Open-bet series go first and use their own rotation. The rest rotate
+  // separately, so an open bet can never fall behind optional series.
+  const plan = planSettlementSeries({
+    series: [...knownSeries, ...stats.keys()],
+    openBetSeries,
+    stats,
+    openCursor: next.open_settle_cursor,
+    cursor: next.settle_cursor,
+    limit: SETTLE_SERIES_PER_STEP,
   });
-  const settleStart = settleOrder.length ? (Number(next.settle_cursor) || 0) % settleOrder.length : 0;
-  const settlePicks = [];
-  for (let i = 0; i < Math.min(SETTLE_SERIES_PER_STEP, settleOrder.length); i += 1) {
-    settlePicks.push(settleOrder[(settleStart + i) % settleOrder.length]);
-  }
-  next.settle_cursor = settleOrder.length ? (settleStart + settlePicks.length) % settleOrder.length : 0;
 
   let settled = 0;
   let resolvedPredictions = 0;
   let learned = 0;
-  for (const seriesTicker of settlePicks) {
-    if (budgetLeft() <= 1) break;
+  let openTried = 0;
+  let restTried = 0;
+  for (let pickIndex = 0; pickIndex < plan.picks.length; pickIndex += 1) {
+    const seriesTicker = plan.picks[pickIndex];
+    if (budgetLeft() < 1) break;
+    if (pickIndex < plan.openPicks.length) openTried += 1;
+    else restTried += 1;
     let markets;
     try {
       const page = await getJson("/markets", { series_ticker: seriesTicker, status: "settled", limit: 1000 });
@@ -522,20 +603,19 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
         bet.settled_at = stamp;
         const outcomeText = payout <= 0 ? "lost" : payout >= Number(bet.contracts) ? "won" : "partial";
         writes.push(
-          env.DB.prepare("UPDATE bets SET status = 'settled', payout = ?, pnl = ?, settled_at = ? WHERE id = ?").bind(
-            payout,
-            pnl,
-            stamp,
-            bet.id
-          )
+          env.DB.prepare(
+            "UPDATE bets SET status = 'settled', payout = ?, pnl = ?, settled_at = ? WHERE id = ? AND status = 'open'"
+          ).bind(payout, pnl, stamp, bet.id)
         );
         writes.push(
-          env.DB.prepare("INSERT INTO ledger(ts, kind, amount, balance, note) VALUES (?, 'settle', ?, ?, ?)").bind(
-            stamp,
-            payout,
+          ledgerStatement(env, {
+            ts: stamp,
+            kind: "settle",
+            amount: payout,
             balance,
-            `Bet #${bet.id} ${settledMarket.label} ${outcomeText} ${bet.player}`
-          )
+            note: `Bet #${bet.id} ${settledMarket.label} ${outcomeText} ${bet.player}`,
+            eventKey: `close:${bet.id}`,
+          })
         );
         addLog(
           "settle",
@@ -587,6 +667,8 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
       addLog("info", `Elo updated: ${winners[0]} beat ${losers[0]} (${tour})`);
     }
   }
+  next.open_settle_cursor = advanceSettlementCursor(plan.openStart, openTried, plan.openLen);
+  next.settle_cursor = advanceSettlementCursor(plan.restStart, restTried, plan.restLen);
   next.settled_total = (Number(next.settled_total) || 0) + settled;
 
   // --- close legacy fake-edge bets ---
@@ -630,12 +712,14 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
       )
     );
     writes.push(
-      env.DB.prepare("INSERT INTO ledger(ts, kind, amount, balance, note) VALUES (?, 'close', ?, ?, ?)").bind(
-        stamp,
-        proceeds,
+      ledgerStatement(env, {
+        ts: stamp,
+        kind: "close",
+        amount: proceeds,
         balance,
-        note
-      )
+        note,
+        eventKey: `close:${bet.id}`,
+      })
     );
     addLog(
       "settle",
@@ -885,12 +969,14 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
       ).bind(proceeds, pnl, stamp, bet.id)
     );
     writes.push(
-      env.DB.prepare("INSERT INTO ledger(ts, kind, amount, balance, note) VALUES (?, 'sell', ?, ?, ?)").bind(
-        stamp,
-        proceeds,
+      ledgerStatement(env, {
+        ts: stamp,
+        kind: "sell",
+        amount: proceeds,
         balance,
-        `Sold #${bet.id} ${bet.side.toUpperCase()} ${bet.player} at ${Math.round(decision.cents)}c (${decision.reason})`
-      )
+        note: `Sold #${bet.id} ${bet.side.toUpperCase()} ${bet.player} at ${Math.round(decision.cents)}c (${decision.reason})`,
+        eventKey: `close:${bet.id}`,
+      })
     );
     addLog(
       "settle",
@@ -1070,6 +1156,9 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
         // One bet per match. A second bet on the other side only locks in the
         // spread and the fee, and high-conviction bets hold to settlement.
         if (eventHasBet) continue;
+        // Live bets need a confirmed score/status and a fresh series price.
+        // The clock window alone is not enough to trade.
+        if (row.live && !liveBetReady(row)) continue;
         const candidate = evaluate(row, row.model_prob, equity, {
           live: Boolean(row.live),
           depths: row.live ? { yes: row.ask_depth, no: row.bid_depth } : null,
@@ -1110,12 +1199,14 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
       cash = round(cash - debit, 4);
       balance = cash;
       writes.push(
-        env.DB.prepare("INSERT INTO ledger(ts, kind, amount, balance, note) VALUES (?, 'bet', ?, ?, ?)").bind(
-          stamp,
-          -debit,
-          cash,
-          `${best.side.toUpperCase()} ${best.contracts}x ${best.row.player} @ ${best.price.toFixed(2)}`
-        )
+        ledgerStatement(env, {
+          ts: stamp,
+          kind: "bet",
+          amount: -debit,
+          balance: cash,
+          note: `${best.side.toUpperCase()} ${best.contracts}x ${best.row.player} @ ${best.price.toFixed(2)}`,
+          eventKey: `bet:${best.row.ticker}`,
+        })
       );
       const edgeText = `${best.edge >= 0 ? "+" : ""}${(best.edge * 100).toFixed(1)}%`;
       addLog(
@@ -1226,6 +1317,13 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   }
 
   return { bot: next, summary: { placed, live_placed: livePlaced, settled, sold, legacy_closed: legacyClosed, enrich: null } };
+  } finally {
+    try {
+      await releaseCycleLock(env, lockToken);
+    } catch {
+      // The lease expires on its own if the release write fails.
+    }
+  }
 }
 
 // Build the live feed, price every market and (when the minute is due) run one
@@ -1247,16 +1345,29 @@ export async function buildLive(env, options = {}) {
   const reads = [
     ["SELECT key, ts, body FROM series_cache", []],
     ["SELECT key, value FROM settings", []],
+    ["SELECT event_ticker FROM bets WHERE status = 'open'", []],
   ];
   if (wantModel && staleModel) {
     reads.push(["SELECT player_key, tour, rating, matches FROM elo", []]);
     reads.push(...CONTEXT_QUERIES);
   }
   const results = await many(env, reads);
-  const [cacheRows, settingRows, ...modelRows] = results;
+  const [cacheRows, settingRows, openBetRows, ...modelRows] = results;
   const rawSettings = {};
   for (const row of settingRows) rawSettings[row.key] = row.value;
   const settings = botSettings(rawSettings);
+  const bot = parseBot(rawSettings);
+  const lastCycle = Number(bot.last_cycle_ts || settings.last_cycle_ts || 0) || 0;
+  const cycleDue = wantCycle && settings.paused !== "1" && now - lastCycle >= CYCLE_SECONDS;
+  const openBetSeries = new Set(
+    (openBetRows || [])
+      .map((row) => String(row.event_ticker || "").split("-")[0])
+      .filter(Boolean)
+  );
+  // Reserve one Kalshi call for each open-bet series that settlement may read
+  // this step. Optional extras cannot spend those calls.
+  const settleReserve = cycleDue ? Math.min(openBetSeries.size, SETTLE_SERIES_PER_STEP) : 0;
+  const callsAboveReserve = () => Math.max(0, budgetLeft() - settleReserve);
   let elo = new Map();
   let store = null;
   if (wantModel) {
@@ -1352,7 +1463,7 @@ export async function buildLive(env, options = {}) {
   if (futuresHit && now - futuresHit.ts < FUTURES_TTL) {
     futuresRows = futuresHit.value;
     futuresAge = now - futuresHit.ts;
-  } else if (wantFutures && budgetLeft() >= 2 && (budgetLeft() >= 6 || !futuresHit)) {
+  } else if (wantFutures && callsAboveReserve() >= 2 && (callsAboveReserve() >= 6 || !futuresHit)) {
     const rows = [];
     for (const [seriesTicker, tour] of [["KXATP", "ATP"], ["KXWTA", "WTA"]]) {
       try {
@@ -1404,7 +1515,7 @@ export async function buildLive(env, options = {}) {
   let refreshed = 0;
   for (const entry of refreshPicks) {
     // Leave calls for live extras, settlement and the seed.
-    if (budgetLeft() <= 5) break;
+    if (callsAboveReserve() <= 5) break;
     const ticker = entry.item.ticker;
     try {
       const page = await getJson("/events", {
@@ -1522,7 +1633,7 @@ export async function buildLive(env, options = {}) {
   if (kalshiLiveHit && now - kalshiLiveHit.ts < liveTtl && kalshiLiveHit.value && Array.isArray(kalshiLiveHit.value.rows)) {
     kalshiLiveRows = kalshiLiveHit.value.rows;
     kalshiLiveStatus = "cached";
-  } else if (milestoneIds.length && budgetLeft() >= 5) {
+  } else if (milestoneIds.length && callsAboveReserve() >= 5) {
     try {
       const page = await getJson("/live_data/batch", { milestone_ids: milestoneIds });
       kalshiLiveRows = [];
@@ -1551,7 +1662,7 @@ export async function buildLive(env, options = {}) {
   // Order books: visible depth within KALSHI_DEPTH_CENTS of the best price.
   const bookHit = snapshots.get("kalshi-books");
   let bookMap = bookHit && bookHit.value ? bookHit.value : {};
-  if (liveTickers.length && (!bookHit || now - bookHit.ts >= KALSHI_BOOK_TTL) && budgetLeft() >= 5) {
+  if (liveTickers.length && (!bookHit || now - bookHit.ts >= KALSHI_BOOK_TTL) && callsAboveReserve() >= 5) {
     try {
       const page = await getJson("/markets/orderbooks", { tickers: liveTickers });
       const depthOf = (levels) => {
@@ -1592,7 +1703,7 @@ export async function buildLive(env, options = {}) {
   // Candlesticks: the price swing over the last KALSHI_CANDLE_MINUTES minutes.
   const candleHit = snapshots.get("kalshi-candles");
   let candleMap = candleHit && candleHit.value ? candleHit.value : {};
-  if (liveTickers.length && (!candleHit || now - candleHit.ts >= KALSHI_CANDLE_TTL) && budgetLeft() >= 5) {
+  if (liveTickers.length && (!candleHit || now - candleHit.ts >= KALSHI_CANDLE_TTL) && callsAboveReserve() >= 5) {
     try {
       const page = await getJson("/markets/candlesticks", {
         market_tickers: liveTickers.join(","),
@@ -1647,7 +1758,7 @@ export async function buildLive(env, options = {}) {
   const targetHit = snapshots.get("kalshi-targets");
   let targetMap = targetHit && targetHit.value ? targetHit.value : {};
   const targetIds = [...new Set(data.matches.filter((row) => liveEventTickers.has(row.event_ticker)).map((row) => row.competitor_id).filter(Boolean))].slice(0, 100);
-  if (targetIds.length && (!targetHit || now - targetHit.ts >= KALSHI_TARGETS_TTL) && budgetLeft() >= 4) {
+  if (targetIds.length && (!targetHit || now - targetHit.ts >= KALSHI_TARGETS_TTL) && callsAboveReserve() >= 4) {
     try {
       const page = await getJson("/structured_targets", { ids: targetIds });
       const nextMap = { ...targetMap };
@@ -1675,7 +1786,7 @@ export async function buildLive(env, options = {}) {
   // Public trades: the recent tape of one live market, rotated every minute.
   const tradeHit = snapshots.get("kalshi-trades");
   let tradeMap = tradeHit && tradeHit.value ? tradeHit.value : {};
-  if (liveTickers.length && (!tradeHit || now - tradeHit.ts >= KALSHI_TRADES_TTL) && budgetLeft() >= 4) {
+  if (liveTickers.length && (!tradeHit || now - tradeHit.ts >= KALSHI_TRADES_TTL) && callsAboveReserve() >= 4) {
     const ticker = liveTickers[Math.floor(now / KALSHI_TRADES_TTL) % liveTickers.length];
     try {
       const page = await getJson("/markets/trades", { ticker, min_ts: now - 300, limit: 200 });
@@ -1749,7 +1860,6 @@ export async function buildLive(env, options = {}) {
   data.counts.call_budget = budgetLeft();
   data.counts.max_calls = MAX_CALLS;
 
-  const bot = parseBot(rawSettings);
   if (wantModel) {
     const skillWeight = Number(bot.skill_weight ?? 0) || 0;
     priceMatches(data, data.futures, elo, store, skillWeight);
@@ -1760,6 +1870,13 @@ export async function buildLive(env, options = {}) {
     const outcome = await runCycleStep(env, { data, settings, bot, elo, store, stamp, now, cacheWrites, errors });
     finalBot = outcome.bot;
     if (outcome.summary) data.counts.cycle = outcome.summary;
+    else if (cacheWrites.length) {
+      try {
+        await env.DB.batch(cacheWrites);
+      } catch {
+        // A failed cache write only means the next call fetches those series again.
+      }
+    }
     resetLiveCache();
   } else if (cacheWrites.length) {
     try {
