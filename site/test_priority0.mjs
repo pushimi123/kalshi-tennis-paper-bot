@@ -16,6 +16,13 @@ import {
 import { applySeason, fetchText, parseScore, seasonJobs, seasonKey } from "./archive.js";
 import { newsFlags } from "./external.js";
 import { contextFor, contextStoreFromRows, matchupFor, skillAdjustment } from "./signals.js";
+import { itfDataReady } from "./model.js";
+import {
+  buildItfArchive,
+  buildWriteQueries,
+  parseValuebetennisCsv,
+  surfaceFromValuebetennis,
+} from "../scripts/import_itf.mjs";
 import {
   MAX_CALLS,
   MAX_SUBREQUESTS,
@@ -567,6 +574,64 @@ const freshDb = (file) => {
       flags.some((flag) => flag.player.name === "Carlos Alcaraz" && flag.kind === "news") &&
       !flags.some((flag) => flag.player.name === "Carlos Alcaraz" && flag.kind === "injury"),
     JSON.stringify(flags.map((flag) => [flag.player.name, flag.kind]))
+  );
+
+  // ITF archive tier and Valuebetennis importer.
+  const itfRow = {
+    player_key: "itf one", tour: "ATP", season: 20263, surface: "Hard", matches: 12, wins: 9,
+    aces: 0, df: 0, svpt: 0, first_in: 0, first_won: 0, second_won: 0, ret_won: 0, ret_pt: 0,
+    sv_games: 0, bp_saved: 0, bp_faced: 0, minutes: 0, timed: 0, sets_played: 0, games: 0, straight: 0, deciders: 0,
+  };
+  const itfStore = contextStoreFromRows([[itfRow], [], [], [], [], []]);
+  const itfCtx = contextFor(itfStore, "ITF One", "ATP", "Hard");
+  check(
+    "ITF archive tier is counted separately and gates the model",
+    itfCtx.itf_matches === 12 && itfCtx.itf_wins === 9 && itfDataReady(itfCtx) && !itfDataReady({ itf_matches: 7 }),
+    JSON.stringify({ itf_matches: itfCtx.itf_matches, ready: itfDataReady(itfCtx) })
+  );
+  check(
+    "Valuebetennis surfaces map to our surface names",
+    surfaceFromValuebetennis("dur") === "Hard" && surfaceFromValuebetennis("terre battue") === "Clay" &&
+      surfaceFromValuebetennis("gazon") === "Grass" && surfaceFromValuebetennis("moquette intérieur") === "Carpet" &&
+      surfaceFromValuebetennis("unknown") === null
+  );
+  const itfCsv = [
+    "match_id;date;tournoi;categorie;genre;surface;joueur1;joueur1_id;joueur2;joueur2_id;cote1_ouverture;cote2_ouverture;cote1_cloture;cote2_cloture;vainqueur_id;score;duree_min",
+    '1;"2026-01-05 10:00:00";"M15 Antalya";ITF;atp;terre battue;"Alpha One";"101";"Beta Two";"102";;;;;"101";"6-4 6-2";"80"',
+    '2;"2026-01-06 10:00:00";"M15 Antalya";ITF;atp;terre battue;"Beta Two";"102";"Alpha One";"101";;;;;"102";"7-5 6-4";"90"',
+    '3;"2026-01-07 10:00:00";"W15 Test";ITF;wta;dur;"Gamma Three";"103";"Delta Four";"104";;;;;"103";"6-1 6-2";"60"',
+    '4;"2026-01-08 10:00:00";"Challenger Test";Challenger;atp;dur;"Alpha One";"101";"Gamma Three";"103";;;;;"101";"6-3 6-3";"70"',
+  ].join("\n");
+  const parsedRows = parseValuebetennisCsv(itfCsv);
+  check("Valuebetennis CSV parser keeps quoted fields and the exact header", parsedRows.length === 4 && parsedRows[0].joueur1 === "Alpha One" && parsedRows[0].tournoi === "M15 Antalya");
+  const archive = buildItfArchive([{ year: 2026, text: itfCsv }], {
+    livePlayers: [{ name: "Alpha One", tour: "ATP" }, { name: "Gamma Three", tour: "WTA" }],
+    minEloMatches: 1,
+    now: "2026-12-16T00:00:00Z",
+  });
+  const alphaElo = archive.eloRows.find((row) => row.playerKey === "alpha one");
+  check(
+    "ITF importer keeps ITF singles, filters Challenger and updates Elo",
+    archive.summary.matches === 3 && archive.eloRows.length === 4 && Math.abs(alphaElo.rating - 1499.17) < 0.5,
+    JSON.stringify({ summary: archive.summary, alphaElo })
+  );
+  check(
+    "ITF importer writes season tier 3 stats, h2h, surfaces and recent form for live players",
+    archive.statRows.length === 4 && archive.statRows.every((row) => row.season === 20263) &&
+      archive.h2hRows.length === 1 && archive.h2hRows[0].aWins === 1 && archive.h2hRows[0].bWins === 1 &&
+      archive.surfaceRows.some((row) => row.name === "m15 antalya" && row.surface === "Clay") &&
+      archive.recentRows.length === 3 && archive.recentRows.filter((row) => row.playerKey === "alpha one").length === 2,
+    JSON.stringify({ stats: archive.statRows, h2h: archive.h2hRows, surfaces: archive.surfaceRows, recent: archive.recentRows })
+  );
+  const writeQueries = buildWriteQueries(archive, "2026-12-16T00:00:00Z");
+  check(
+    "ITF importer builds parameterised Neon upserts for every table",
+    writeQueries.length >= 6 && writeQueries.some((q) => q.query.includes("INSERT INTO elo")) &&
+      writeQueries.some((q) => q.query.includes("INSERT INTO player_stats")) &&
+      writeQueries.some((q) => q.query.includes("INSERT INTO h2h_season")) &&
+      writeQueries.some((q) => q.query.includes("INSERT INTO player_recent")) &&
+      writeQueries.some((q) => q.query.includes("itf_archive_summary")),
+    String(writeQueries.length)
   );
 }
 

@@ -52,7 +52,7 @@ import { surfaceFor } from "./context.js";
 import { groupEvents } from "./feed.js";
 import { budgetLeft, getJson, MAX_CALLS, resetCalls, setOutboundReserve } from "./kalshi.js";
 import { annotateLive, fetchLiveMatches, kalshiLiveRow, liveBetReady, seriesHasLiveWindow } from "./livefeed.js";
-import { calibratedProb, evaluate, fitSkillWeight, isDoublesRow, skillFor } from "./model.js";
+import { calibratedProb, evaluate, fitSkillWeight, isDoublesRow, isItfRow, itfDataReady, skillFor } from "./model.js";
 import { feeCents, playerKey, playerName, quote, skillFromFutures } from "./pricing.js";
 import { CONTEXT_QUERIES, contextFor, contextStoreFromRows, h2hFor, matchupFor, recentNews, skillAdjustment } from "./signals.js";
 import { exitCents, exitDecision } from "./trading.js";
@@ -324,6 +324,8 @@ function priceMatches(data, futures, elo, store, skillWeight) {
       if (marketProb === null) continue;
       const ctxA = contextFor(store, row.player, row.tour, surface);
       const ctxB = contextFor(store, opponent, row.tour, surface);
+      // ITF matches need archive history for both players before pricing/betting.
+      if (isItfRow(row) && (!itfDataReady(ctxA) || !itfDataReady(ctxB))) continue;
       const adjustA = skillAdjustment(ctxA, h2hFor(store, row.player, opponent, row.tour));
       const adjustB = skillAdjustment(ctxB, h2hFor(store, opponent, row.player, row.tour));
       const strengthA = skillA + adjustA.adjust;

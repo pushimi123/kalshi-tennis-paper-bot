@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { rmSync } from "node:fs";
 import worker from "./worker.js";
 import { quote, skillFromFutures } from "./pricing.js";
-import { calibratedProb, evaluate, fitSkillWeight } from "./model.js";
+import { calibratedProb, evaluate, fitSkillWeight, itfDataReady } from "./model.js";
 import { annotateLive, kalshiLiveRow, liveScoreText, liveWindow } from "./livefeed.js";
 import { exitDecision } from "./trading.js";
 import { normalizeTournament, surfaceFor, tournamentFromRules } from "./context.js";
@@ -93,7 +93,8 @@ check("evaluate uses no Kelly sizing", Boolean(bet) && bet.kelly === 0);
 check("evaluate rejects prices below 75c", evaluate({ ...synthetic, ask: 74, mid: 73, no_ask: 28 }, 0.8, 20) === null);
 check("evaluate rejects prices above 85c", evaluate({ ...synthetic, ask: 86, mid: 85, no_ask: 16 }, 0.9, 20) === null);
 check("evaluate rejects a low-conviction bet", evaluate({ ...synthetic, ask: 80, no_ask: 22 }, 0.6, 20) === null);
-check("evaluate rejects an ITF match", evaluate({ ...synthetic, series: "KXITFMATCH", event_title: "A vs B" }, 0.82, 20) === null);
+check("evaluate allows an ITF single when the archive gate has priced it", Boolean(evaluate({ ...synthetic, series: "KXITFMATCH", event_title: "A vs B" }, 0.82, 20)));
+check("itfDataReady needs enough ITF archive matches", itfDataReady({ itf_matches: 8 }) && !itfDataReady({ itf_matches: 7 }));
 check("evaluate rejects a doubles match", evaluate({ ...synthetic, series: "KXITFDOUBLES", event_title: "A / B vs C / D" }, 0.82, 20) === null);
 check(
   "evaluate rejects a model that opposes the market side",
@@ -172,7 +173,7 @@ check(
 check("live high-favorite test rejects a mid below 90c", evaluate({ ...liveHigh, mid: 89, ask: 90, bid: 88 }, 0.9, 20, { live: true }) === null);
 check("live high-favorite test rejects an ask above 95c", evaluate({ ...liveHigh, ask: 96, bid: 94, mid: 95 }, 0.96, 20, { live: true }) === null);
 check("live high-favorite test rejects a wide spread", evaluate({ ...liveHigh, bid: 70, ask: 94, mid: 91 }, 0.91, 20, { live: true }) === null);
-check("live high-favorite test skips ITF matches", evaluate({ ...liveHigh, series: "KXITFMATCH" }, 0.93, 20, { live: true }) === null);
+check("live high-favorite test allows ITF singles", Boolean(evaluate({ ...liveHigh, series: "KXITFMATCH" }, 0.93, 20, { live: true })));
 const nowSec = Math.floor(Date.now() / 1000);
 const windowLive = liveWindow(new Date(Date.now() + 60 * 60 * 1000).toISOString(), nowSec);
 check("the clock window marks a match near its expected end live", windowLive.live === true && windowLive.source === "window", JSON.stringify(windowLive));
@@ -475,9 +476,9 @@ check(
   JSON.stringify(state.open_bets.map((bet) => bet.contracts))
 );
 check(
-  "every pre-match open bet is a 75-85c non-ITF favorite",
+  "every pre-match open bet is a 75-85c single favorite",
   state.open_bets.every(
-    (bet) => bet.live || (bet.price >= 0.75 - 1e-6 && bet.price <= 0.85 + 1e-6 && !/itf/i.test(bet.event_title || "") && !/\s\/\s/.test(bet.event_title || ""))
+    (bet) => bet.live || (bet.price >= 0.75 - 1e-6 && bet.price <= 0.85 + 1e-6 && !/\s\/\s/.test(bet.event_title || ""))
   ),
   JSON.stringify(state.open_bets.map((bet) => [bet.event_title, bet.price, bet.live]))
 );
@@ -489,6 +490,7 @@ check(
     state.params.flat_contracts === 1 &&
     state.params.max_model_shift === 0.02 &&
     state.params.hold_to_settlement === true &&
+    state.params.itf_min_archive_matches === 8 &&
     state.params.kelly_fraction === 0 &&
     state.params.max_stake_fraction === 0 &&
     state.params.live_high_fav_mid === 90 &&

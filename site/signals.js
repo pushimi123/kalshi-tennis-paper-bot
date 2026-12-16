@@ -87,6 +87,8 @@ export function contextFor(store, name, tour, surface) {
     surface_matches: 0,
     matches: 0,
     wins: 0,
+    itf_matches: 0,
+    itf_wins: 0,
     surface_stats: null,
     total_stats: null,
     form: "",
@@ -112,6 +114,8 @@ export function contextFor(store, name, tour, surface) {
     ctx.total_stats = all.total;
     ctx.matches = all.total.matches;
     ctx.wins = all.total.wins;
+    ctx.itf_matches = all.itf ? all.itf.matches : 0;
+    ctx.itf_wins = all.itf ? all.itf.wins : 0;
     if (surface && all.surfaces.has(surface)) {
       const record = all.surfaces.get(surface);
       ctx.surface_stats = record;
@@ -368,11 +372,12 @@ export function contextStoreFromRows([stats = [], meta = [], recent = [], news =
   const store = emptyContextStore();
   for (const row of stats) {
     const id = `${row.player_key}|${row.tour}`;
-    if (!store.stats.has(id)) store.stats.set(id, { surfaces: new Map(), total: emptyStats() });
+    if (!store.stats.has(id)) store.stats.set(id, { surfaces: new Map(), total: emptyStats(), itf: emptyStats() });
     const entry = store.stats.get(id);
     if (!entry.surfaces.has(row.surface)) entry.surfaces.set(row.surface, emptyStats());
     addStats(entry.surfaces.get(row.surface), row);
     addStats(entry.total, row);
+    if (Number(row.season) % 10 === 3) addStats(entry.itf, row);
     // Keep the older surface map too, for callers that only need the record.
     if (!store.surface.has(id)) store.surface.set(id, new Map());
     const record = store.surface.get(id).get(row.surface) || { surface: row.surface, n: 0, w: 0 };

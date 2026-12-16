@@ -76,7 +76,8 @@ function render(state) {
   const p = state.params;
   $("paramsLine").textContent =
     `Rules: market-anchored model (max ${fmtPct(p.max_model_shift ?? 0.02, 0)} shift) · ` +
-    `pre-match favorites only, price ${fmtPct(p.min_price)}–${fmtPct(p.max_price)}, no ITF or doubles · ` +
+    `pre-match favorites only, price ${fmtPct(p.min_price)}–${fmtPct(p.max_price)}, no doubles · ` +
+    `ITF singles need ${p.itf_min_archive_matches ?? 8}+ archive matches for both players · ` +
     `flat ${p.flat_contracts || 1} contract per bet · edge shows net of the Kalshi fee · ` +
     `hold every bet to settlement (no stop loss, take profit or early sale) · ` +
     `max ${p.max_open_bets} open bets (${p.live_max_open || 12} live) · ` +

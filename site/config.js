@@ -3,8 +3,10 @@
 export const STARTING_BANKROLL = 20.0;
 
 // Market-anchored rules (backtest 2026): no proven edge over closing odds.
-// Only bet clear favorites priced 75c to 85c. No ITF. The model stays close
-// to the Kalshi de-vigged price, so the old 5c "edge" gate is gone.
+// Only bet clear favorites priced 75c to 85c. ITF singles are allowed only
+// when both players have enough ITF archive matches; doubles are blocked. The
+// model stays close to the Kalshi de-vigged price, so the old 5c "edge" gate
+// is gone.
 export const MIN_EDGE = 0.0;
 export const MIN_PRICE = 0.75;
 export const MAX_PRICE = 0.85;
@@ -17,6 +19,10 @@ export const KELLY_FRACTION = 0.0;
 export const MAX_STAKE_FRACTION = 0.0;
 export const MIN_STAKE = 0.0;
 export const MAX_OPEN_BETS = 25;
+// ITF singles need recent ITF match history for both players before the model
+// will price or bet the match. The archive uses season tier 3 for ITF.
+export const ITF_SEASON_TIER = 3;
+export const ITF_MIN_ARCHIVE_MATCHES = 8;
 // Pre-match bets open at any time before the match starts. The live window
 // (LIVE_*) takes over near the expected end of the match.
 export const MIN_VOLUME_CONTRACTS = 1;
@@ -39,7 +45,7 @@ export const MAX_MODEL_SHIFT = 0.02; // model stays within 2c of the market
 export const MARKET_TOLERANCE = 0.001; // model may not oppose the market side
 // Bets placed with this model version follow the market-anchored rules. Only
 // open bets with no version at all are closed as legacy fake-edge bets.
-export const MODEL_VERSION = "market-anchored-stats-v2";
+export const MODEL_VERSION = "market-anchored-itf-v3";
 
 export const BETA_DEFAULT = 1.0;
 export const ELO_K = 24;

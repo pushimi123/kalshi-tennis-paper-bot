@@ -5,6 +5,7 @@ import {
   ELO_MIN_MATCHES,
   ELO_START,
   FLAT_CONTRACTS,
+  ITF_MIN_ARCHIVE_MATCHES,
   LIVE_HIGH_FAV_MAX_ASK,
   LIVE_HIGH_FAV_MAX_SPREAD,
   LIVE_HIGH_FAV_MID,
@@ -119,13 +120,20 @@ export function isItfRow(row) {
   return /itf/i.test(`${row.series || ""} ${row.event_title || ""} ${row.tournament || ""}`);
 }
 
-// New rules (backtest 2026): no ITF, no doubles. Pre-match: only favorites
-// priced 75c to 85c, flat 1 contract, model anchored to the market and not
-// allowed to oppose the market side. Live: a small forward test only, buy YES
-// when a live favorite reaches 90c mid (ask <= 95c, spread <= 15c), 1 contract.
+// Reliable ITF history means both players have enough ITF matches in the
+// offline archive (season tier 3). Without it the match stays unrated.
+export function itfDataReady(ctx, min = ITF_MIN_ARCHIVE_MATCHES) {
+  return Boolean(ctx && Number(ctx.itf_matches) >= Number(min || ITF_MIN_ARCHIVE_MATCHES));
+}
+
+// Rules: no doubles. ITF singles are allowed only after the archive gate in
+// priceMatches. Pre-match: only favorites priced 75c to 85c, flat 1 contract,
+// model anchored to the market and not allowed to oppose the market side.
+// Live: a small forward test only, buy YES when a live favorite reaches 90c
+// mid (ask <= 95c, spread <= 15c), 1 contract.
 export function evaluate(row, modelProb, equity, rules = {}) {
   if (row.status !== "active") return null;
-  if (isDoublesRow(row) || isItfRow(row)) return null;
+  if (isDoublesRow(row)) return null;
   if (modelProb === null || modelProb === undefined || !Number.isFinite(Number(modelProb))) return null;
   const live = Boolean(rules.live);
   const minutes = minutesToClose(row);

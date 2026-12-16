@@ -41,16 +41,16 @@ export const SOURCES = [
     url: "https://stats.tennismylife.org/tennis-match-database",
   },
   {
-    name: "Jeff Sackmann archive mirror (ITF history, research only)",
-    use: "pre-2026 ITF history for offline backtests; not loaded by the Worker",
-    licence: "CC BY-NC-SA 4.0",
-    url: "https://github.com/Aneeshers/tennis-sackmann-archive",
-  },
-  {
-    name: "Valuebetennis daily CSV (research and CLV audit)",
-    use: "2026 ITF results and Pinnacle opening/closing odds for offline backtests and closing-line checks",
+    name: "Valuebetennis daily CSV (ITF archive, backtests and CLV audit)",
+    use: "2025-2026 ITF results, player IDs, dates, surfaces and scores imported into the archive for Elo, form, head-to-head and surface records; Pinnacle odds used offline for backtests and closing-line checks",
     licence: "CC BY 4.0",
     url: "https://www.valuebetennis.com/en/donnees.htm",
+  },
+  {
+    name: "Jeff Sackmann archive mirror (historical ITF research only)",
+    use: "2022-2026 ITF serve stats and rankings for offline backtests only; the mirror ends June 2026, so it is not used for live pricing",
+    licence: "CC BY-NC-SA 4.0",
+    url: "https://github.com/Aneeshers/tennis-sackmann-archive",
   },
   {
     name: "BBC Sport tennis feed",
