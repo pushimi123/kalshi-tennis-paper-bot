@@ -4,7 +4,7 @@
 // Origin header is present), so this Worker makes every read-only call and
 // serves the result from the database: Neon Postgres when the site has a
 // DATABASE_URL secret, otherwise the D1 binding.
-import { MAX_CALLS, budgetLeft, kalshiTrace } from "./kalshi.js";
+import { kalshiCalls, kalshiTrace } from "./kalshi.js";
 import { pgSendCount, pgSendTrace, resetPgSends, withDatabase } from "./db.js";
 import { enrichStep } from "./external.js";
 import { buildLive } from "./live.js";
@@ -45,20 +45,23 @@ async function route(url, request, ctx, env) {
   }
   // Extra data only: run the news read and one archive file when due. The
   // feed comes from the cache when it is warm, futures are skipped and the
-  // series refresh is small, so this request stays inside the call limit.
+  // shared outbound reserve keeps room for the extra-data reads and writes.
   if (url.pathname === "/api/enrich") {
+    // reserveAfter covers the extra-data reads and writes that follow the feed.
     const result = await getFeed(ctx, {
       cycle: false,
       cache: false,
       model: false,
       futures: false,
       refreshLimit: 3,
+      reserveAfter: 6,
     });
     const summary = await enrichStep(ctx, result.data, { budgetLeft: () => 99 });
     return json({ ...result.health, enrich: summary });
   }
   if (url.pathname === "/api/state") {
-    const { data } = await getFeed(ctx);
+    // reserveAfter keeps room for the dashboard read that follows the feed.
+    const { data } = await getFeed(ctx, { reserveAfter: 1 });
     return json(await buildState(ctx, data));
   }
   if (url.pathname === "/api/health") return json(await health(ctx));
@@ -91,7 +94,7 @@ export default {
       // Diagnostics: outbound requests used by this invocation.
       try {
         response.headers.set("x-db-sends", String(pgSendCount()));
-        response.headers.set("x-kalshi-calls", String(MAX_CALLS - budgetLeft()));
+        response.headers.set("x-kalshi-calls", String(kalshiCalls()));
       } catch {
         // Some asset responses have fixed headers.
       }
@@ -101,7 +104,7 @@ export default {
         {
           error: `${err.name}: ${err.message}`,
           db_sends: pgSendCount(),
-          kalshi_calls: MAX_CALLS - budgetLeft(),
+          kalshi_calls: kalshiCalls(),
           db_trace: pgSendTrace().slice(-10),
           kalshi_trace: kalshiTrace().slice(-10),
         },

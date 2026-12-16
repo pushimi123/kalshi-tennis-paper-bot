@@ -6,11 +6,13 @@
 // are long-run records, not this season's matches.
 import { key } from "./context.js";
 import { nowIso } from "./db.js";
+import { noteOutbound } from "./kalshi.js";
 
 export const ARCHIVE = "https://raw.githubusercontent.com/Aneeshers/tennis-sackmann-archive/main";
 const FETCH_TIMEOUT_MS = 20000;
 
 export async function fetchText(url) {
+  noteOutbound(1);
   const res = await fetch(url, {
     headers: {
       Accept: "text/csv, application/xml, text/xml, */*",

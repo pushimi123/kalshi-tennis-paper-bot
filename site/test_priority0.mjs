@@ -12,6 +12,16 @@ import {
   releaseCycleLock,
   run,
 } from "./db.js";
+import {
+  MAX_CALLS,
+  MAX_SUBREQUESTS,
+  budgetLeft,
+  getJson,
+  kalshiCalls,
+  noteOutbound,
+  resetCalls,
+  setOutboundReserve,
+} from "./kalshi.js";
 import { advanceSettlementCursor, planSeriesRefresh, planSettlementSeries } from "./live.js";
 import { liveBetReady } from "./livefeed.js";
 
@@ -94,6 +104,45 @@ const freshDb = (file) => {
     typeof expiring === "string" && beforeExpiry === null && typeof atExpiry === "string",
     JSON.stringify({ expiring, beforeExpiry, atExpiry })
   );
+  const staleToken = await acquireCycleLock(env, 3000, 10);
+  const newerToken = await acquireCycleLock(env, 3010, 10);
+  const staleReleased = await releaseCycleLock(env, staleToken);
+  const stillHeld = await acquireCycleLock(env, 3011, 10);
+  const newerReleased = await releaseCycleLock(env, newerToken);
+  check(
+    "a stale owner cannot release a newer lock",
+    staleToken === "3010" && newerToken === "3020" && staleReleased === false && stillHeld === null && newerReleased === true,
+    JSON.stringify({ staleToken, newerToken, staleReleased, stillHeld, newerReleased })
+  );
+}
+
+// ---------------------------------------------------------- outbound budget
+{
+  resetCalls();
+  check("a fresh step starts with the full Kalshi call budget", budgetLeft() === MAX_CALLS && kalshiCalls() === 0);
+  setOutboundReserve(3);
+  noteOutbound(12);
+  const withReserve = budgetLeft();
+  check(
+    "database sends and reserved writes share the outbound budget",
+    withReserve === MAX_SUBREQUESTS - 3 - 12 && withReserve < MAX_CALLS,
+    JSON.stringify({ withReserve, max: MAX_SUBREQUESTS })
+  );
+  noteOutbound(4);
+  let refused = false;
+  try {
+    await getJson("/series");
+  } catch (err) {
+    refused = String(err.message).includes("Too many subrequests");
+  }
+  check(
+    "Kalshi calls stop when the outbound budget is used",
+    budgetLeft() === 0 && refused && kalshiCalls() === 0,
+    JSON.stringify({ left: budgetLeft(), refused, calls: kalshiCalls() })
+  );
+  resetCalls();
+  setOutboundReserve(0);
+  check("resetCalls restores the budget for the next request", budgetLeft() === MAX_CALLS);
 }
 
 // ------------------------------------------------------------ ledger keys
@@ -203,21 +252,31 @@ const freshDb = (file) => {
   const rest = [8, 9, 10, 11].map((n) => ({ ticker: `R${n}`, liveSeries: false }));
   const picks = planSeriesRefresh([...rest, ...liveStale], 4);
   check(
-    "every stale live series is refreshed before quiet series",
+    "stale live series are not capped by the refresh limit",
     picks.length === 7 && picks.every((entry) => entry.liveSeries),
     JSON.stringify(picks.map((entry) => entry.ticker))
   );
   const oneLive = planSeriesRefresh([{ ticker: "L1", liveSeries: true }, ...rest], 4);
   check(
-    "quiet series still use the spare refresh slots",
-    oneLive.length === 5 && oneLive[0].ticker === "L1" && oneLive.some((entry) => entry.ticker === "R8"),
+    "quiet series fill the spare refresh slots",
+    oneLive.length === 4 && oneLive[0].ticker === "L1" && oneLive.filter((entry) => !entry.liveSeries).length === 3,
     JSON.stringify(oneLive.map((entry) => entry.ticker))
   );
   const withQuiet = planSeriesRefresh([...rest, ...liveStale], 4, true);
   check(
-    "one quiet series also refreshes when live series fill the slots",
+    "a non-futures step keeps one quiet series after all live series",
     withQuiet.length === 8 && withQuiet.slice(0, 7).every((entry) => entry.liveSeries) && withQuiet[7].ticker === "R8",
     JSON.stringify(withQuiet.map((entry) => entry.ticker))
+  );
+  const quietOnly = planSeriesRefresh(rest, 4, true);
+  check(
+    "quiet series stay inside the refresh limit",
+    quietOnly.length === 4 && quietOnly.every((entry) => !entry.liveSeries),
+    JSON.stringify(quietOnly.map((entry) => entry.ticker))
+  );
+  check(
+    "a single live slot never crowds out a live series",
+    planSeriesRefresh([...rest, ...liveStale], 1, true)[0].liveSeries === true
   );
 }
 

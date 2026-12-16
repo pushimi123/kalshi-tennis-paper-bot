@@ -381,13 +381,16 @@ different on the site, and why:
   the schedule off after 60 days without repo activity; open the Actions tab and
   re-enable it if that happens.
 - **One Worker invocation has a budget of about 20 outbound requests, and Kalshi
-  calls and Neon HTTP calls count the same.** One step fits in that: it reads what
-  it needs in one Neon batch, makes at most 12 Kalshi calls (4 futures, 4 series
-  price refreshes, up to 2 settlement events, the rest for the history seed), and
-  sends all of its writes as one or two transactions. A time with lots of missing
-  series snapshots and futures that need a refresh can still reach the limit; the
-  `/api/state` and `/api/tick` responses carry `x-db-sends` and `x-kalshi-calls`
-  headers, and a 502 body carries both counts, to show what was used.
+  calls, Neon HTTP sends, the score feed and archive files count the same.** The
+  engine tracks all of them together and caps one request at 19 outbound
+  requests: at most 14 Kalshi calls (futures, live series price refreshes,
+  settlement, seed) with the rest reserved for the Neon reads and writes of the
+  step and the route. Stale live series refresh first and use the remaining call
+  budget; quiet series rotate inside the refresh limit. A cycle locks with a database lease and releases the lock
+  in its final write transaction, so a retried or overlapping request cannot
+  double-write bets or ledger rows. The `/api/state` and `/api/tick` responses
+  carry `x-db-sends` and `x-kalshi-calls` headers, and a 502 body carries both
+  counts, to show what was used.
 - **Exits are paper too.** A take profit or a stop loss sells at the live bid, pays the
   same fee formula, and is stored as a `sold` bet with its own P&L line.
 - **The Elo history seed is incremental.** The local bot replays about 25,000 settled

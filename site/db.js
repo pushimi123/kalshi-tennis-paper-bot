@@ -6,6 +6,7 @@
 // package is needed. Without the secret the code falls back to the D1 binding
 // (env.DB), which the local engine test uses as a node:sqlite stand-in.
 import { LOG_KEEP, STARTING_BANKROLL } from "./config.js";
+import { noteOutbound } from "./kalshi.js";
 
 // One statement per entry: D1 runs these as a batch, and D1 exec() does not take
 // a schema that spans several lines.
@@ -138,6 +139,7 @@ class PgDatabase {
 
   async send(body) {
     pgSends += 1;
+    noteOutbound(1);
     const size = JSON.stringify(body).length;
     const label = body.queries
       ? `txn(${body.queries.length},${Math.round(size / 1024)}k) ${body.queries[0].query.slice(0, 26)}`
@@ -386,13 +388,13 @@ export async function acquireCycleLock(env, nowSeconds, leaseSeconds) {
 }
 
 // Release only our own lease. A stale owner cannot clear a newer lock.
+export function releaseCycleLockStatement(env, token) {
+  return env.DB.prepare("UPDATE settings SET value = '0' WHERE key = 'cycle_lock' AND value = ?").bind(String(token));
+}
+
 export async function releaseCycleLock(env, token) {
   if (token === null || token === undefined) return false;
-  const result = await run(
-    env,
-    "UPDATE settings SET value = '0' WHERE key = 'cycle_lock' AND value = ?",
-    [String(token)]
-  );
+  const result = await releaseCycleLockStatement(env, token).run();
   return Number(result.meta && result.meta.changes) > 0;
 }
 

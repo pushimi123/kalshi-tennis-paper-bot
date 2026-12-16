@@ -44,12 +44,13 @@ import {
   many,
   nowIso,
   releaseCycleLock,
+  releaseCycleLockStatement,
   round,
   settingStatement,
 } from "./db.js";
 import { surfaceFor } from "./context.js";
 import { groupEvents } from "./feed.js";
-import { budgetLeft, getJson, MAX_CALLS, resetCalls } from "./kalshi.js";
+import { budgetLeft, getJson, MAX_CALLS, resetCalls, setOutboundReserve } from "./kalshi.js";
 import { annotateLive, fetchLiveMatches, kalshiLiveRow, liveBetReady, seriesHasLiveWindow } from "./livefeed.js";
 import { calibratedProb, evaluate, fitSkillWeight, skillFor } from "./model.js";
 import { feeCents, playerKey, playerName, quote, skillFromFutures } from "./pricing.js";
@@ -86,15 +87,17 @@ export function advanceSettlementCursor(start, tried, total) {
   return (modIndex(start, total) + count) % total;
 }
 
-// Pick series to refresh in one step. Every stale live series goes first, so
-// live prices do not wait behind empty or quiet series.
+// Pick series to refresh in one step. Every stale live series goes first and
+// is not capped by refreshLimit: the call budget stops the refresh loop when
+// it runs low. Quiet series fill the remaining slots up to refreshLimit. On a
+// non-futures step one quiet slot stays when live series fill the limit, so
+// the quiet rotation never stops.
 export function planSeriesRefresh(stale = [], refreshLimit = MAX_FEED_REFRESH, includeQuiet = false) {
+  const limit = Math.max(0, Math.floor(Number(refreshLimit) || 0));
   const live = stale.filter((entry) => entry.liveSeries);
   const quiet = stale.filter((entry) => !entry.liveSeries);
-  const slots = Math.max(refreshLimit + (live.length ? 1 : 0), live.length);
-  const picks = [...live, ...quiet].slice(0, slots);
-  if (includeQuiet && live.length >= slots && quiet.length) picks.push(quiet[0]);
-  return picks;
+  const quietSlots = Math.max(limit - live.length, includeQuiet && quiet.length > 0 ? 1 : 0);
+  return [...live, ...quiet.slice(0, quietSlots)];
 }
 
 // Pick settlement series for one step. Open-bet series always go first and
@@ -449,7 +452,7 @@ function datedRows(played, tour) {
   return rows;
 }
 
-async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, cacheWrites, errors, settleLimit = SETTLE_SERIES_PER_STEP }) {
+async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, cacheWrites, errors }) {
   if (settings.paused === "1") return { bot, summary: null };
   const last = Number(bot.last_cycle_ts || settings.last_cycle_ts || 0) || 0;
   if (now - last < CYCLE_SECONDS) return { bot, summary: null };
@@ -569,7 +572,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     stats,
     openCursor: next.open_settle_cursor,
     cursor: next.settle_cursor,
-    limit: settleLimit,
+    limit: SETTLE_SERIES_PER_STEP,
   });
 
   let settled = 0;
@@ -1324,9 +1327,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   writes.push(settingStatement(env, "bot_state", JSON.stringify(next)));
   // Release the lease in the same transaction as the step writes. This saves
   // one outbound request and guarantees the lock clears when the step commits.
-  writes.push(
-    env.DB.prepare("UPDATE settings SET value = '0' WHERE key = 'cycle_lock' AND value = ?").bind(String(lockToken))
-  );
+  writes.push(releaseCycleLockStatement(env, lockToken));
   // Postgres takes the whole step as one transaction (the shim splits it by
   // size); D1 takes small batches.
   const chunk = env.DB.kind === "postgres" ? writes.length : 50;
@@ -1389,6 +1390,12 @@ export async function buildLive(env, options = {}) {
   // this step. Optional extras cannot spend those calls.
   const settleReserve = cycleDue ? Math.min(openBetSeries.size, SETTLE_SERIES_PER_STEP) : 0;
   const callsAboveReserve = () => Math.max(0, budgetLeft() - settleReserve);
+  // Also reserve the outbound requests that come after the Kalshi calls: the
+  // step transaction (one batch, a possible size split, a fallback lock
+  // release) or the cache write alone, plus anything the route runs after the
+  // feed (the dashboard state read, the extra-data files).
+  const reserveAfter = Math.max(0, Math.floor(Number(options.reserveAfter) || 0));
+  setOutboundReserve((cycleDue ? 3 : 1) + reserveAfter);
   let elo = new Map();
   let store = null;
   if (wantModel) {
@@ -1521,9 +1528,9 @@ export async function buildLive(env, options = {}) {
     futuresAge = now - futuresHit.ts;
   }
 
-  // Refresh the stalest match series (a few per step). A series with a match
-  // in the live window is refreshed every minute, and first, so live prices
-  // are fresh enough to bet on.
+  // Refresh stale match series. Every stale live series goes first and uses
+  // the remaining call budget, so live prices stay fresh. Quiet series fill
+  // the spare slots inside the refresh limit.
   const stale = series
     .map((item) => {
       const hit = snapshots.get(`series/${item.ticker}`);
@@ -1536,7 +1543,6 @@ export async function buildLive(env, options = {}) {
     .sort((a, b) => Number(b.liveSeries) - Number(a.liveSeries) || (b.age ?? 1e9) - (a.age ?? 1e9));
   const refreshPicks = planSeriesRefresh(stale, refreshLimit, !futuresRefreshed);
   let refreshed = 0;
-  let quietRefreshed = false;
   for (const entry of refreshPicks) {
     // Leave calls for the live score, settlement reserve and the seed.
     if (callsAboveReserve() <= 2) break;
@@ -1552,7 +1558,6 @@ export async function buildLive(env, options = {}) {
       const markets = eventMarkets(page);
       saveCache(`series/${ticker}`, markets);
       refreshed += 1;
-      if (!entry.liveSeries) quietRefreshed = true;
     } catch (err) {
       if (err.message.includes("Too many subrequests")) {
         errors.push(`${ticker}: ${err.message}`);
@@ -1566,7 +1571,6 @@ export async function buildLive(env, options = {}) {
         }));
         saveCache(`series/${ticker}`, markets);
         refreshed += 1;
-        if (!entry.liveSeries) quietRefreshed = true;
       } catch (fallbackErr) {
         errors.push(`${ticker}: ${err.message} / ${fallbackErr.message}`);
         if (fallbackErr.message.includes("Too many subrequests")) break;
@@ -1904,10 +1908,6 @@ export async function buildLive(env, options = {}) {
       now,
       cacheWrites,
       errors,
-      // Futures take two calls and a quiet-series refresh takes one; trim
-      // settlement on those steps so Kalshi calls plus database sends stay
-      // inside the platform limit.
-      settleLimit: futuresRefreshed ? 1 : quietRefreshed ? 2 : SETTLE_SERIES_PER_STEP,
     });
     finalBot = outcome.bot;
     if (outcome.summary) data.counts.cycle = outcome.summary;
