@@ -57,7 +57,7 @@ import { CONTEXT_QUERIES, contextFor, contextStoreFromRows, h2hFor, skillAdjustm
 import { exitCents, exitDecision } from "./trading.js";
 
 const SERIES_TTL = 180;
-const EMPTY_SERIES_TTL = 900; // keep empty series visible, but do not spend refresh calls on them every cycle
+const EMPTY_SERIES_TTL = 3600; // quiet rotation refreshes empty series about every 20 min
 const FUTURES_TTL = 300;
 const SERIES_LIST_TTL = 6 * 3600;
 const MODEL_CACHE_MS = 30000;
