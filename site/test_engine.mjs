@@ -72,31 +72,47 @@ const check = (label, ok, detail = "") => {
 // ---------------------------------------------------------------- unit checks
 const synthetic = {
   status: "active",
+  tournament: "ATP Tour Test",
+  series: "KXATPMATCH",
+  event_title: "Player One vs Player Two",
   close_time: new Date(Date.now() + 48 * 3600 * 1000).toISOString(),
   volume: 50,
-  ask: 60,
-  no_ask: 42,
-  mid: 61,
+  ask: 80,
+  no_ask: 22,
+  mid: 79,
+  bid: 78,
+  market_prob: 0.78,
 };
-const bet = evaluate(synthetic, 0.7, 20);
+const bet = evaluate(synthetic, 0.82, 20);
 check(
-  "evaluate makes a YES bet when the net edge beats the ask",
-  Boolean(bet) && bet.side === "yes" && bet.edge > 0.05 && bet.edge < 0.7 - 0.6,
+  "evaluate makes a flat 1-contract YES bet on a 75-85c favorite",
+  Boolean(bet) && bet.side === "yes" && bet.contracts === 1 && Math.abs(bet.cost - 0.8) < 1e-9 && bet.strategy === "favorite-band",
   JSON.stringify(bet)
 );
+check("evaluate uses no Kelly sizing", Boolean(bet) && bet.kelly === 0);
+check("evaluate rejects prices below 75c", evaluate({ ...synthetic, ask: 74, mid: 73, no_ask: 28 }, 0.8, 20) === null);
+check("evaluate rejects prices above 85c", evaluate({ ...synthetic, ask: 86, mid: 85, no_ask: 16 }, 0.9, 20) === null);
+check("evaluate rejects a low-conviction bet", evaluate({ ...synthetic, ask: 80, no_ask: 22 }, 0.6, 20) === null);
+check("evaluate rejects an ITF match", evaluate({ ...synthetic, series: "KXITFMATCH", event_title: "A vs B" }, 0.82, 20) === null);
+check("evaluate rejects a doubles match", evaluate({ ...synthetic, series: "KXITFDOUBLES", event_title: "A / B vs C / D" }, 0.82, 20) === null);
 check(
-  "evaluate sizes a high-conviction bet under the 8% cap",
-  Boolean(bet) && bet.cost + bet.fee <= 20 * 0.08 + 0.02 && bet.cost + bet.fee > 20 * 0.05,
-  bet ? `${bet.cost + bet.fee}` : "none"
+  "evaluate rejects a model that opposes the market side",
+  evaluate({ ...synthetic, market_prob: 0.84 }, 0.80, 20) === null
 );
-check("evaluate rejects a low edge", evaluate({ ...synthetic, ask: 69 }, 0.7, 20) === null);
-check("evaluate rejects a low-conviction bet", evaluate({ ...synthetic, ask: 35, no_ask: null }, 0.6, 20) === null);
-check("evaluate skips coin-flip prices from 40c to 55c", evaluate({ ...synthetic, ask: 50, no_ask: null }, 0.72, 20) === null);
-check("evaluate rejects a no side below 65%", evaluate({ ...synthetic, ask: 62, no_ask: 36, mid: 63 }, 0.6, 20) === null);
+const noBet = evaluate(
+  { ...synthetic, series: "KXWTAMATCH", event_title: "Home vs Away", ask: 20, no_ask: 80, mid: 21, market_prob: 0.2 },
+  0.18,
+  20
+);
+check(
+  "evaluate can buy the NO favorite in the 75-85c band",
+  Boolean(noBet) && noBet.side === "no" && noBet.contracts === 1 && noBet.cost === 0.8,
+  JSON.stringify(noBet)
+);
 const nearMarket = calibratedProb(0.5, 0.25, 0);
 check("a zero skill weight keeps the model at the market price", Math.abs(nearMarket - 0.25) < 1e-6, String(nearMarket));
 const shifted = calibratedProb(3, 0.25, 1);
-check("the model stays within 12c of the market price", Math.abs(shifted - 0.25) <= 0.12 + 1e-6, String(shifted));
+check("the model stays within 2c of the market price", Math.abs(shifted - 0.25) <= 0.02 + 1e-6, String(shifted));
 const syntheticFit = [];
 for (let i = 0; i < 80; i += 1) {
   const x = i % 2 ? 0.8 : -0.8;
@@ -141,24 +157,22 @@ check(
     settlementOf({ result: "scalar", settlement_value_dollars: "1.5" }) === null &&
     settlementOf({ result: "" }) === null
 );
-const soon = evaluate({ ...synthetic, close_time: new Date(Date.now() + 3600 * 1000).toISOString() }, 0.7, 20);
+const soon = evaluate({ ...synthetic, close_time: new Date(Date.now() + 3600 * 1000).toISOString() }, 0.82, 20);
 check("evaluate allows a pre-match bet under 4h before the match", Boolean(soon) && soon.live === false, JSON.stringify(soon));
-const past = evaluate({ ...synthetic, close_time: new Date(Date.now() - 2 * 3600 * 1000).toISOString() }, 0.7, 20);
+const past = evaluate({ ...synthetic, close_time: new Date(Date.now() - 2 * 3600 * 1000).toISOString() }, 0.82, 20);
 check("evaluate rejects a market past its expected end when it is not live", past === null);
 const liveNear = new Date(Date.now() + 30 * 60 * 1000).toISOString();
-const liveBet = evaluate({ ...synthetic, close_time: liveNear }, 0.7, 20, { live: true });
+const liveHigh = { ...synthetic, close_time: liveNear, mid: 92, ask: 93, bid: 91, no_ask: 8 };
+const liveBet = evaluate(liveHigh, 0.93, 20, { live: true });
 check(
-  "evaluate allows a live bet inside the live window",
-  Boolean(liveBet) && liveBet.side === "yes" && liveBet.live === true,
+  "live high-favorite test buys YES at 90c+ mid for 1 contract",
+  Boolean(liveBet) && liveBet.side === "yes" && liveBet.live === true && liveBet.contracts === 1 && liveBet.strategy === "live_high_favorite",
   JSON.stringify(liveBet)
 );
-check("a live bet still uses the 4% stake cap", Boolean(liveBet) && liveBet.cost + liveBet.fee <= 20 * 0.04 + 0.02, liveBet ? `${liveBet.cost + liveBet.fee}` : "none");
-const thinEdge = { ...synthetic, ask: 63, no_ask: null, mid: 63 };
-check(
-  "live bets need a higher edge than pre-match bets",
-  Boolean(evaluate(thinEdge, 0.7, 20)) && evaluate(thinEdge, 0.7, 20, { live: true }) === null,
-  JSON.stringify(evaluate(thinEdge, 0.7, 20, { live: true }))
-);
+check("live high-favorite test rejects a mid below 90c", evaluate({ ...liveHigh, mid: 89, ask: 90, bid: 88 }, 0.9, 20, { live: true }) === null);
+check("live high-favorite test rejects an ask above 95c", evaluate({ ...liveHigh, ask: 96, bid: 94, mid: 95 }, 0.96, 20, { live: true }) === null);
+check("live high-favorite test rejects a wide spread", evaluate({ ...liveHigh, bid: 70, ask: 94, mid: 91 }, 0.91, 20, { live: true }) === null);
+check("live high-favorite test skips ITF matches", evaluate({ ...liveHigh, series: "KXITFMATCH" }, 0.93, 20, { live: true }) === null);
 const nowSec = Math.floor(Date.now() / 1000);
 const windowLive = liveWindow(new Date(Date.now() + 60 * 60 * 1000).toISOString(), nowSec);
 check("the clock window marks a match near its expected end live", windowLive.live === true && windowLive.source === "window", JSON.stringify(windowLive));
@@ -224,11 +238,11 @@ check(
   kalshiCountsTest.live_events === 1 && kalshiRowsTest[0].live === true && kalshiRowsTest[0].live_source === "kalshi" && kalshiRowsTest[0].live_score.startsWith("3-6 6-6"),
   JSON.stringify({ counts: kalshiCountsTest, row: kalshiRowsTest[0] })
 );
-const bookBet = evaluate({ ...synthetic, close_time: liveNear }, 0.7, 100, { live: true, depths: { yes: 2, no: 100 } });
+const liveHighBook = evaluate({ ...liveHigh, bid: 89, ask: 92, mid: 91 }, 0.93, 100, { live: true, depths: { yes: 2, no: 100 } });
 check(
-  "a live bet is capped to visible order book depth",
-  Boolean(bookBet) && bookBet.contracts === 2,
-  JSON.stringify(bookBet)
+  "a live high-favorite test bet stays at 1 contract regardless of depth",
+  Boolean(liveHighBook) && liveHighBook.contracts === 1,
+  JSON.stringify(liveHighBook)
 );
 
 const skills = skillFromFutures([
@@ -244,98 +258,38 @@ check(
 
 // ------------------------------------------------------------- exit checks
 const position = { side: "yes", price: 0.3, contracts: 10, cost: 3, fee: 0 };
-const sold = exitDecision(position, { bid: 60, ask: 62 }, 0.62);
+const winningMark = exitDecision(position, { bid: 60, ask: 62 }, 0.62);
 check(
-  "take profit sells when the edge has gone",
-  sold.sell === true && sold.reason === "take profit" && sold.ret > 0.9,
-  JSON.stringify(sold)
+  "a winning bet still holds to settlement (no take profit)",
+  winningMark.sell === false && winningMark.reason === "holding to settlement" && winningMark.ret > 0.9,
+  JSON.stringify(winningMark)
 );
-const kept = exitDecision(position, { bid: 60, ask: 62 }, 0.78);
-check("a bet with 5c or more of edge is held, not sold", kept.sell === false && kept.edgeNow >= 0.05, JSON.stringify(kept));
 const stopped = exitDecision(position, { bid: 10, ask: 12 }, 0.3);
 check(
-  "stop loss sells a losing bet at -60%",
-  stopped.sell === true && stopped.reason === "stop loss" && stopped.ret <= -0.6,
+  "a losing bet holds to settlement (no stop loss)",
+  stopped.sell === false && stopped.reason === "holding to settlement" && stopped.ret <= -0.6,
   JSON.stringify(stopped)
 );
-const halfDown = exitDecision(position, { bid: 15, ask: 17 }, 0.3);
-check("a 50% loss is held, not stopped", halfDown.sell === false && halfDown.ret === -0.5, JSON.stringify(halfDown));
 const noSide = exitDecision({ side: "no", price: 0.4, contracts: 5, cost: 2, fee: 0 }, { bid: 55, ask: 60 }, 0.25);
 check("a NO position exits at the NO bid", noSide.cents === 40, String(noSide.cents));
-const trailing = exitDecision(
-  { side: "yes", price: 0.3, contracts: 10, cost: 3, fee: 0, last_cents: 60, peak_cents: 60 },
-  { bid: 48, ask: 50 },
-  0.49
-);
-check(
-  "hard trailing stop sells after a good profit gives back 10 points",
-  trailing.sell === true && trailing.reason === "trailing stop" && trailing.peakRet >= 0.2 && trailing.ret <= trailing.peakRet - 0.1,
-  JSON.stringify(trailing)
-);
-const momentumExit = exitDecision(
-  { side: "yes", price: 0.3, contracts: 10, cost: 3, fee: 0, last_cents: 38, peak_cents: 38 },
-  { bid: 36, ask: 38 },
-  0.38
-);
-check(
-  "a momentum take profit sells when price falls and the edge is gone",
-  momentumExit.sell === true && momentumExit.reason === "take profit (momentum)" && momentumExit.momentum < 0 && momentumExit.edgeNow < 0.05,
-  JSON.stringify(momentumExit)
-);
-const stillMoving = exitDecision(
-  { side: "yes", price: 0.3, contracts: 10, cost: 3, fee: 0, last_cents: 33, peak_cents: 36 },
-  { bid: 35, ask: 37 },
-  0.37
-);
-check("a rising price holds even when the edge is small", stillMoving.sell === false && stillMoving.momentum > 0, JSON.stringify(stillMoving));
-const highConv = { side: "yes", price: 0.6, contracts: 10, cost: 6, fee: 0, model_prob: 0.8, is_live: 0 };
-const earlyWinner = exitDecision(
-  { ...highConv, last_cents: 80, peak_cents: 80 },
-  { bid: 78, ask: 80 },
-  0.62
-);
-check(
-  "a high-conviction bet holds a winner to settlement",
-  earlyWinner.sell === false && earlyWinner.reason.includes("high-conviction") && earlyWinner.ret > 0.25,
-  JSON.stringify(earlyWinner)
-);
 const liveHighConv = exitDecision(
-  { ...highConv, is_live: 1, last_cents: 80, peak_cents: 80 },
+  { side: "yes", price: 0.6, contracts: 1, cost: 0.6, fee: 0.01, model_prob: 0.8, is_live: 1, last_cents: 80, peak_cents: 80 },
   { bid: 78, ask: 80 },
   0.62
 );
 check(
-  "a high-conviction live bet also holds to settlement",
-  liveHighConv.sell === false && liveHighConv.reason.includes("high-conviction"),
+  "a live bet also holds to settlement (no live trail or take profit)",
+  liveHighConv.sell === false && liveHighConv.reason === "holding to settlement" && liveHighConv.live === true,
   JSON.stringify(liveHighConv)
 );
-const highConvStop = exitDecision(highConv, { bid: 20, ask: 22 }, 0.3);
+const liveTrail = exitDecision({ side: "yes", price: 0.3, contracts: 10, cost: 3, fee: 0, is_live: 1, last_cents: 36, peak_cents: 36 }, { bid: 33.5, ask: 35.5 }, 0.6);
 check(
-  "a high-conviction bet still stops out at -60%",
-  highConvStop.sell === true && highConvStop.reason === "stop loss" && highConvStop.ret <= -0.6,
-  JSON.stringify(highConvStop)
-);
-const liveProfit = { side: "yes", price: 0.3, contracts: 10, cost: 3, fee: 0, is_live: 1 };
-const liveSell = exitDecision(liveProfit, { bid: 36, ask: 38 }, 0.37);
-check(
-  "a live bet takes profit at +15% once the edge is gone",
-  liveSell.sell === true && liveSell.reason === "take profit" && liveSell.ret >= 0.15 && liveSell.live === true,
-  JSON.stringify(liveSell)
-);
-check(
-  "a pre-match bet at the same profit holds until +25%",
-  exitDecision({ ...liveProfit, is_live: 0 }, { bid: 36, ask: 38 }, 0.37).sell === false
-);
-const liveTrail = exitDecision({ ...liveProfit, last_cents: 36, peak_cents: 36 }, { bid: 33.5, ask: 35.5 }, 0.6);
-check(
-  "a live bet trails from +12% and sells after giving back 7 points",
-  liveTrail.sell === true && liveTrail.reason === "trailing stop" && liveTrail.peakRet >= 0.12,
+  "a live bet holds through a giveback",
+  liveTrail.sell === false && liveTrail.reason === "holding to settlement",
   JSON.stringify(liveTrail)
 );
-check(
-  "a pre-match bet holds through the same giveback",
-  exitDecision({ ...liveProfit, is_live: 0, last_cents: 36, peak_cents: 36 }, { bid: 33.5, ask: 35.5 }, 0.6).sell === false
-);
+const missingPrice = exitDecision(position, null, 0.5);
+check("a bet with no mark stays open", missingPrice.sell === false && missingPrice.cents === null, JSON.stringify(missingPrice));
 
 // -------------------------------------------------- extra data unit checks
 const csvText = 'a,b\n1,"x, y"\n2,"he said ""hi"""\n';
@@ -364,22 +318,41 @@ check(
 );
 check("an unknown tournament has no surface", surfaceFor("2026 M25 Tauranga", new Map()) === null);
 
-const baseCtx = { surface: "Clay", surface_matches: 20, surface_wins: 16, matches: 40, wins: 24, fatigue: 0, injury: false };
-const surfaceOnly = skillAdjustment(baseCtx, null);
-check("a clay specialist gains strength on clay", surfaceOnly.adjust > 0 && surfaceOnly.signals.includes("surface"), JSON.stringify(surfaceOnly));
-const tired = skillAdjustment({ ...baseCtx, fatigue: 7 }, null);
+const baseCtx = {
+  surface: "Clay",
+  surface_matches: 20,
+  surface_wins: 16,
+  matches: 40,
+  wins: 24,
+  rank: 10,
+  fatigue: 0,
+  injury: false,
+  form_n: 8,
+  form_wins: 7,
+  total_stats: { svpt: 600, first_won: 290, second_won: 120, ret_won: 270, ret_pt: 600 },
+  surface_stats: { svpt: 300, first_won: 160, second_won: 65, ret_won: 145, ret_pt: 300 },
+};
+const skillOnly = skillAdjustment(baseCtx, { a: 2, b: 1 });
 check(
-  "seven matches in 14 days costs strength",
-  tired.adjust < surfaceOnly.adjust && tired.signals.includes("fatigue"),
+  "rank, serve, return, surface serve/return, raw form and h2h move strength",
+  skillOnly.signals.includes("rank") && skillOnly.signals.includes("serve") && skillOnly.signals.includes("return") &&
+    skillOnly.signals.includes("surface_serve") && skillOnly.signals.includes("surface_return") &&
+    skillOnly.signals.includes("form") && skillOnly.signals.includes("h2h") && !skillOnly.signals.includes("surface"),
+  JSON.stringify(skillOnly)
+);
+const tired = skillAdjustment({ ...baseCtx, rank: null, total_stats: null, surface_stats: null, form_n: 0, fatigue: 7 }, null);
+check(
+  "fatigue is weak: seven matches in 14 days costs only 0.09",
+  tired.signals.includes("fatigue") && Math.abs(tired.adjust + 0.09) < 1e-6,
   JSON.stringify(tired)
 );
-const hurt = skillAdjustment({ ...baseCtx, injury: true }, null);
-check("an injury flag costs strength", hurt.adjust <= surfaceOnly.adjust - 0.3, JSON.stringify(hurt));
+const hurt = skillAdjustment({ ...baseCtx, rank: null, total_stats: null, surface_stats: null, form_n: 0, injury: true }, null);
+check("injury news is display only and costs no strength", hurt.adjust === 0 && hurt.signals.length === 0, JSON.stringify(hurt));
 check(
   "the adjustment stays inside its cap",
-  Math.abs(skillAdjustment({ ...baseCtx, surface_matches: 20, surface_wins: 20, matches: 20, wins: 4 }, null).adjust) <= 0.36
+  Math.abs(skillAdjustment(baseCtx, { a: 3, b: 0 }).adjust) <= 3
 );
-check("a thin surface record is ignored", skillAdjustment({ ...baseCtx, surface_matches: 4 }, null).signals.includes("surface") === false);
+check("a thin surface record is ignored", skillAdjustment({ ...baseCtx, surface_matches: 4 }, null).signals.includes("surface_serve") === false);
 
 const rss = `<?xml version="1.0"?><rss><channel>
 <item><title>Carlos Alcaraz withdraws from Paris with a wrist injury</title><description>bad news for the Spaniard</description><link>https://example.test/1</link></item>
@@ -387,8 +360,9 @@ const rss = `<?xml version="1.0"?><rss><channel>
 </channel></rss>`;
 const flags = newsFlags(rss, [{ name: "Carlos Alcaraz", tour: "ATP" }, { name: "Jannik Sinner", tour: "ATP" }]);
 check(
-  "a news headline flags the injured player only",
-  flags.length === 1 && flags[0].player.name === "Carlos Alcaraz",
+  "news flags mark the injury story and the general headline correctly",
+  flags.some((flag) => flag.player.name === "Carlos Alcaraz" && flag.kind === "injury") &&
+    flags.some((flag) => flag.player.name === "Jannik Sinner" && flag.kind === "news"),
   JSON.stringify(flags)
 );
 const shared = newsFlags(rss, [
@@ -396,7 +370,10 @@ const shared = newsFlags(rss, [
   { name: "Mateo Alcaraz", tour: "ATP" },
 ]);
 check("a shared surname does not flag the wrong player", shared.every((flag) => flag.player.name === "Carlos Alcaraz"), JSON.stringify(shared));
-check("season jobs cover both tours and two years", seasonJobs(new Date("2026-12-14T00:00:00Z")).length === 4);
+check(
+  "TennisMyLife season jobs cover ATP, Challenger, WTA and ATP qualifying for three years",
+  seasonJobs(new Date("2026-12-14T00:00:00Z")).length === 12
+);
 
 // --------------------------------------------------------------- live checks
 // Warm a few real cycles first: the engine seeds Elo from settled results before
@@ -492,30 +469,39 @@ check(
   `${state.bot.seed_done} of ${state.bot.seed_total} series`
 );
 check("the dashboard watchlist shows priced markets", state.watchlist.length > 0, `${state.watchlist.length} rows`);
-check("every open bet respects the net edge rule", state.open_bets.every((bet) => bet.edge >= 0.05 - 1e-6 && bet.price >= 0.1 && bet.price <= 0.85), JSON.stringify(state.open_bets.map((bet) => bet.edge)));
 check(
-  "every open bet is high conviction and skips coin-flip prices",
+  "every open bet is flat 1 contract",
+  state.open_bets.every((bet) => Number(bet.contracts) === 1),
+  JSON.stringify(state.open_bets.map((bet) => bet.contracts))
+);
+check(
+  "every pre-match open bet is a 75-85c non-ITF favorite",
   state.open_bets.every(
-    (bet) => bet.model_prob >= 0.65 - 1e-6 && !(bet.price >= 0.4 - 1e-9 && bet.price <= 0.55 + 1e-9)
+    (bet) => bet.live || (bet.price >= 0.75 - 1e-6 && bet.price <= 0.85 + 1e-6 && !/itf/i.test(bet.event_title || "") && !/\s\/\s/.test(bet.event_title || ""))
   ),
-  JSON.stringify(state.open_bets.map((bet) => [bet.model_prob, bet.price]))
+  JSON.stringify(state.open_bets.map((bet) => [bet.event_title, bet.price, bet.live]))
 );
 check("no more than 25 open bets", state.bankroll.open_bets <= 25, String(state.bankroll.open_bets));
 check(
-  "the dashboard reports the live betting rules",
-  state.params.live_min_edge === 0.06 && state.params.live_max_stake_fraction === 0.04 && state.params.live_max_open === 12 && state.params.live_window_minutes === 210,
-  JSON.stringify({ edge: state.params.live_min_edge, stake: state.params.live_max_stake_fraction, max: state.params.live_max_open, window: state.params.live_window_minutes })
+  "the dashboard reports the market-anchored rules",
+  state.params.min_price === 0.75 &&
+    state.params.max_price === 0.85 &&
+    state.params.flat_contracts === 1 &&
+    state.params.max_model_shift === 0.02 &&
+    state.params.hold_to_settlement === true &&
+    state.params.kelly_fraction === 0 &&
+    state.params.max_stake_fraction === 0 &&
+    state.params.live_high_fav_mid === 90 &&
+    state.params.live_high_fav_max_ask === 95,
+  JSON.stringify(state.params)
 );
 check(
-  "the dashboard reports the high-conviction rules",
-  state.params.min_model_prob === 0.65 &&
-    state.params.skip_price_min === 0.4 &&
-    state.params.skip_price_max === 0.55 &&
-    state.params.kelly_fraction === 0.5 &&
-    state.params.max_stake_fraction === 0.08 &&
+  "closed bet history is complete",
+  state.history.length === Math.min(state.bankroll.settled_bets, 200) &&
+    state.history.every((bet) => ["settled", "sold", "void"].includes(bet.kind)) &&
     "clv_samples" in state.learning &&
     "clv_cents" in state.learning,
-  JSON.stringify({ prob: state.params.min_model_prob, skip: [state.params.skip_price_min, state.params.skip_price_max], kelly: state.params.kelly_fraction, cap: state.params.max_stake_fraction, clv: state.learning.clv_samples })
+  JSON.stringify({ history: state.history.length, settled: state.bankroll.settled_bets, clv: state.learning.clv_samples })
 );
 check(
   "open and closed bets carry a live flag",
@@ -628,13 +614,13 @@ check(
   JSON.stringify(applied)
 );
 const surfaced = await env.DB.prepare(
-  "SELECT matches, wins FROM player_surface WHERE player_key = 'test player one' AND surface = 'Clay'"
+  "SELECT matches, wins FROM player_stats WHERE player_key = 'test player one' AND surface = 'Clay' AND season = 20260"
 ).first();
-check("per-surface records are stored", surfaced && Number(surfaced.matches) === 3, JSON.stringify(surfaced));
+check("per-surface records are stored under the TennisMyLife season key", surfaced && Number(surfaced.matches) === 3, JSON.stringify(surfaced));
 const named = await env.DB.prepare("SELECT surface FROM surface_names WHERE name = 'la paz challenger'").first();
 check("the tournament surface is stored", named && named.surface === "Clay", JSON.stringify(named));
-const h2hRow = await env.DB.prepare("SELECT a_wins, b_wins FROM h2h").first();
-check("head-to-head is stored for repeat meetings", Boolean(h2hRow), JSON.stringify(h2hRow));
+const h2hRow = await env.DB.prepare("SELECT a_wins, b_wins FROM h2h_season WHERE season = 20260").first();
+check("head-to-head is stored for repeat meetings", Boolean(h2hRow) && Number(h2hRow.a_wins) + Number(h2hRow.b_wins) === 3, JSON.stringify(h2hRow));
 
 const enrichRes = await get("/api/enrich");
 const enriched = await enrichRes.json();

@@ -1,9 +1,8 @@
 name: bot tick
 
-# The site has no cron of its own, so this schedule calls the Worker every 5
-# minutes. One call runs one engine step: fresh prices, one history seed, one
-# round of paper bets, and any take profit or stop loss. The second call reads
-# one archive file and the tennis news for the extra data signals.
+# The site has no cron of its own. GitHub's 5-minute schedule is often delayed
+# by hours, so each trigger now keeps a loop alive for about 5 hours: one
+# engine step every ~55 seconds and one extra-data step every ~5 minutes.
 on:
   schedule:
     - cron: "*/5 * * * *"
@@ -16,13 +15,17 @@ concurrency:
 jobs:
   tick:
     runs-on: ubuntu-latest
-    timeout-minutes: 4
+    timeout-minutes: 360
     steps:
-      - name: Run one engine step on the published site
+      - name: Keep the published engine ticking
         run: |
-          curl -sS --max-time 150 -w "\nHTTP %{http_code}\n" \
-            "https://kalshi-tennis-board-zyqsta.freebuff.site/api/tick" | tee tick.json
-      - name: Read one extra-data file
-        run: |
-          curl -sS --max-time 150 -w "\nHTTP %{http_code}\n" \
-            "https://kalshi-tennis-board-zyqsta.freebuff.site/api/enrich" | tee enrich.json
+          end=$((SECONDS + 5 * 3600))
+          i=0
+          while [ $SECONDS -lt $end ]; do
+            curl -sS --max-time 100 -o /dev/null "https://kalshi-tennis-board-zyqsta.freebuff.site/api/tick" || true
+            if [ $((i % 5)) -eq 0 ]; then
+              curl -sS --max-time 100 -o /dev/null "https://kalshi-tennis-board-zyqsta.freebuff.site/api/enrich" || true
+            fi
+            i=$((i + 1))
+            sleep 55
+          done

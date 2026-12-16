@@ -4,24 +4,21 @@ import {
   ELO_BLEND,
   ELO_MIN_MATCHES,
   ELO_START,
-  KELLY_FRACTION,
+  FLAT_CONTRACTS,
+  LIVE_HIGH_FAV_MAX_ASK,
+  LIVE_HIGH_FAV_MAX_SPREAD,
+  LIVE_HIGH_FAV_MID,
   LIVE_MAX_MINUTES_AFTER,
-  LIVE_MAX_STAKE_FRACTION,
-  LIVE_MIN_EDGE,
   LIVE_MIN_VOLUME_CONTRACTS,
+  MARKET_TOLERANCE,
   MAX_MODEL_SHIFT,
   MAX_PRICE,
-  MAX_STAKE_FRACTION,
-  MIN_EDGE,
   MIN_MODEL_PROB,
   MIN_PRICE,
-  MIN_STAKE,
   MIN_VOLUME_CONTRACTS,
   SKILL_MIN_SAMPLES,
   SKILL_PRIOR_VAR,
   SKILL_WEIGHT_MAX,
-  SKIP_PRICE_MAX,
-  SKIP_PRICE_MIN,
 } from "./config.js";
 import { round } from "./db.js";
 import { feeCents, playerKey, sigmoid } from "./pricing.js";
@@ -114,69 +111,83 @@ export function minutesToClose(row) {
   return (close - Date.now()) / 60000;
 }
 
+export function isDoublesRow(row) {
+  return /doubles/i.test(`${row.series || ""} ${row.event_title || ""}`) || /\s\/\s/.test(row.event_title || "");
+}
+
+export function isItfRow(row) {
+  return /itf/i.test(`${row.series || ""} ${row.event_title || ""} ${row.tournament || ""}`);
+}
+
+// New rules (backtest 2026): no ITF, no doubles. Pre-match: only favorites
+// priced 75c to 85c, flat 1 contract, model anchored to the market and not
+// allowed to oppose the market side. Live: a small forward test only, buy YES
+// when a live favorite reaches 90c mid (ask <= 95c, spread <= 15c), 1 contract.
 export function evaluate(row, modelProb, equity, rules = {}) {
-  const live = Boolean(rules.live);
   if (row.status !== "active") return null;
+  if (isDoublesRow(row) || isItfRow(row)) return null;
+  if (modelProb === null || modelProb === undefined || !Number.isFinite(Number(modelProb))) return null;
+  const live = Boolean(rules.live);
   const minutes = minutesToClose(row);
   if (minutes === null) return null;
   if (live) {
-    // The live window already opened the market. A score feed can keep a long
-    // match live for a while past its expected end.
     if (minutes < -LIVE_MAX_MINUTES_AFTER) return null;
   } else if (minutes < 0) {
-    // Pre-match bets open at any time before the match. A market past its
-    // expected end is out of the pre-match window.
     return null;
   }
   if ((row.volume || 0) < (live ? LIVE_MIN_VOLUME_CONTRACTS : MIN_VOLUME_CONTRACTS)) return null;
-  const minEdge = live ? LIVE_MIN_EDGE : MIN_EDGE;
-  const stakeCap = live ? LIVE_MAX_STAKE_FRACTION : MAX_STAKE_FRACTION;
 
-  const options = [];
-  if (row.ask) options.push(["yes", modelProb, row.ask]);
-  if (row.no_ask) options.push(["no", 1 - modelProb, row.no_ask]);
-  let best = null;
-  for (const [side, prob, ask] of options) {
+  let option = null;
+  if (live) {
+    const mid = Number(row.mid);
+    const ask = Number(row.ask);
+    const bid = Number(row.bid);
+    if (!(mid >= LIVE_HIGH_FAV_MID)) return null;
+    if (!(ask > 0 && ask <= LIVE_HIGH_FAV_MAX_ASK)) return null;
+    if (!Number.isFinite(bid) || bid <= 0 || ask - bid > LIVE_HIGH_FAV_MAX_SPREAD) return null;
     const price = ask / 100;
-    if (!(price >= MIN_PRICE && price <= MAX_PRICE)) continue;
-    // Conviction filter: only the side the model gives 65% or more, and no
-    // coin-flip prices from 40c to 55c.
-    if (prob < MIN_MODEL_PROB) continue;
-    if (price >= SKIP_PRICE_MIN && price <= SKIP_PRICE_MAX) continue;
-    // Kalshi takes a fee on every fill (0.07 * p * (1 - p) per contract).
-    // Only the edge left after that fee counts.
+    const prob = Number(modelProb);
     const feeRate = 0.07 * price * (1 - price);
-    const edge = prob - price - feeRate;
-    if (edge < minEdge) continue;
-    if (best && edge <= best.edge) continue;
-    const kelly = Math.max(edge, 0) / (1 - price);
-    let stake = equity * Math.min(Math.max(kelly, 0) * KELLY_FRACTION, stakeCap);
-    stake = Math.min(stake, equity);
-    let contracts = price > 0 ? Math.floor(stake / price) : 1;
-    // A live paper fill cannot be larger than the visible depth near the best
-    // price, when the order book is known.
-    const depth = live && rules.depths ? Number(rules.depths[side]) : NaN;
-    if (live && Number.isFinite(depth)) contracts = Math.min(contracts, Math.max(0, Math.floor(depth)));
-    while (contracts > 0) {
-      const cost = round(contracts * price, 4);
-      const fee = feeCents(ask, contracts) / 100;
-      // A live bet is already small (4% cap), so one contract is enough.
-      if (cost + fee <= equity && (live || cost >= MIN_STAKE)) break;
-      contracts -= 1;
+    option = { side: "yes", prob, ask, price, edge: prob - price - feeRate, strategy: "live_high_favorite" };
+  } else {
+    const marketHome =
+      row.market_prob === null || row.market_prob === undefined ? null : Number(row.market_prob);
+    const options = [];
+    if (row.ask) options.push(["yes", Number(modelProb), Number(row.ask), marketHome]);
+    if (row.no_ask) {
+      options.push(["no", 1 - Number(modelProb), Number(row.no_ask), marketHome === null ? null : 1 - marketHome]);
     }
-    if (contracts <= 0) continue;
-    best = {
-      side,
-      price,
-      price_cents: ask,
-      contracts,
-      cost: round(contracts * price, 4),
-      fee: round(feeCents(ask, contracts) / 100, 4),
-      model_prob: prob,
-      edge: round(edge, 4),
-      kelly: round(kelly, 4),
-      live,
-    };
+    let best = null;
+    for (const [side, prob, ask, sideMarket] of options) {
+      const price = ask / 100;
+      if (!(price >= MIN_PRICE && price <= MAX_PRICE)) continue;
+      if (!(prob >= MIN_MODEL_PROB)) continue;
+      // The model stays anchored to the market and may not oppose the side.
+      if (sideMarket !== null && Number.isFinite(sideMarket) && prob < sideMarket - MARKET_TOLERANCE) continue;
+      const feeRate = 0.07 * price * (1 - price);
+      const edge = prob - price - feeRate;
+      if (best === null || edge > best.edge) {
+        best = { side, prob, ask, price, edge, strategy: "favorite-band" };
+      }
+    }
+    option = best;
   }
-  return best;
+  if (!option) return null;
+  const contracts = FLAT_CONTRACTS;
+  const cost = round(contracts * option.price, 4);
+  const fee = round(feeCents(option.ask, contracts) / 100, 4);
+  if (cost + fee > equity) return null;
+  return {
+    side: option.side,
+    price: option.price,
+    price_cents: option.ask,
+    contracts,
+    cost,
+    fee,
+    model_prob: option.prob,
+    edge: round(option.edge, 4),
+    kelly: 0,
+    live,
+    strategy: option.strategy,
+  };
 }

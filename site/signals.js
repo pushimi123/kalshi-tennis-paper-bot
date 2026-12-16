@@ -14,14 +14,21 @@ import {
   CONTEXT_H2H_MIN,
   CONTEXT_H2H_WEIGHT,
   CONTEXT_INJURY_DAYS,
-  CONTEXT_INJURY_PENALTY,
+  CONTEXT_RANK_BASELINE,
+  CONTEXT_RANK_CAP,
+  CONTEXT_RANK_MAX,
+  CONTEXT_RANK_WEIGHT,
+  CONTEXT_RETURN_CAP,
+  CONTEXT_RETURN_WEIGHT,
   CONTEXT_SERVE_CAP,
   CONTEXT_SERVE_MIN_MATCHES,
   CONTEXT_SERVE_MIN_POINTS,
   CONTEXT_SERVE_WEIGHT,
-  CONTEXT_SURFACE_CAP,
   CONTEXT_SURFACE_MIN_MATCHES,
-  CONTEXT_SURFACE_WEIGHT,
+  CONTEXT_SURFACE_RETURN_CAP,
+  CONTEXT_SURFACE_RETURN_WEIGHT,
+  CONTEXT_SURFACE_SERVE_CAP,
+  CONTEXT_SURFACE_SERVE_WEIGHT,
 } from "./config.js";
 import { round } from "./db.js";
 import { key } from "./context.js";
@@ -31,7 +38,7 @@ const logit = (p) => Math.log(p / (1 - p));
 const pct = (num, den) => (den > 0 ? round((100 * num) / den, 1) : null);
 
 const STAT_FIELDS = [
-  "matches", "wins", "aces", "df", "svpt", "first_in", "first_won", "second_won", "sv_games",
+  "matches", "wins", "aces", "df", "svpt", "first_in", "first_won", "second_won", "ret_won", "ret_pt", "sv_games",
   "bp_saved", "bp_faced", "minutes", "timed", "sets_played", "games", "straight", "deciders",
 ];
 
@@ -57,6 +64,7 @@ export function serveSummary(stats) {
     first_won_pct: pct(stats.first_won, stats.first_in),
     second_won_pct: pct(stats.second_won, secondServes),
     serve_points_pct: pct(stats.first_won + stats.second_won, servePoints),
+    return_points_pct: pct(stats.ret_won, stats.ret_pt),
     ace_pct: pct(stats.aces, servePoints),
     df_pct: pct(stats.df, servePoints),
     aces_per_match: stats.matches ? round(stats.aces / stats.matches, 1) : null,
@@ -177,63 +185,62 @@ export function contextFor(store, name, tour, surface) {
   return ctx;
 }
 
-// The logit shift for one player, plus the signals that produced it.
+// One player's strength from the extra data. Absolute baselines cancel when
+// two players are compared. Backtest: no surface win-rate delta; injury news
+// is display only; fatigue is 4x weaker; raw last-10 form and serve/return by
+// surface are the main additions.
 export function skillAdjustment(ctx, h2h) {
   let adjust = 0;
   const signals = [];
-  if (ctx.surface && ctx.surface_matches >= CONTEXT_SURFACE_MIN_MATCHES && ctx.matches > 0) {
-    const surfaceRate = (ctx.surface_wins + 2) / (ctx.surface_matches + 4);
-    const overallRate = (ctx.wins + 2) / (ctx.matches + 4);
-    const delta = Math.log(surfaceRate / (1 - surfaceRate)) - Math.log(overallRate / (1 - overallRate));
-    const weighted = clamp(CONTEXT_SURFACE_WEIGHT * delta, CONTEXT_SURFACE_CAP);
-    if (Math.abs(weighted) >= 0.01) {
-      adjust += weighted;
-      signals.push("surface");
+  const add = (value, name) => {
+    if (Math.abs(value) >= 0.01) {
+      adjust += value;
+      signals.push(name);
+    }
+  };
+  // Rank: lower rank number is stronger.
+  if (ctx.rank && ctx.rank > 0) {
+    const delta = -(Math.log(Math.min(ctx.rank, CONTEXT_RANK_MAX)) - Math.log(CONTEXT_RANK_BASELINE));
+    add(clamp(CONTEXT_RANK_WEIGHT * delta, CONTEXT_RANK_CAP), "rank");
+  }
+  const total = ctx.total_stats;
+  let overallServe = null;
+  let overallReturn = null;
+  if (total && total.svpt >= CONTEXT_SERVE_MIN_POINTS) {
+    overallServe = (total.first_won + total.second_won + 200 * 0.6) / (total.svpt + 200);
+    const delta = logit(overallServe) - logit(0.6);
+    add(clamp(CONTEXT_SERVE_WEIGHT * delta, CONTEXT_SERVE_CAP), "serve");
+  }
+  if (total && total.ret_pt >= CONTEXT_SERVE_MIN_POINTS) {
+    overallReturn = (total.ret_won + 200 * 0.4) / (total.ret_pt + 200);
+    const delta = logit(overallReturn) - logit(0.4);
+    add(clamp(CONTEXT_RETURN_WEIGHT * delta, CONTEXT_RETURN_CAP), "return");
+  }
+  const surf = ctx.surface_stats;
+  if (ctx.surface && surf && ctx.surface_matches >= CONTEXT_SURFACE_MIN_MATCHES) {
+    if (overallServe !== null && surf.svpt >= CONTEXT_SERVE_MIN_POINTS) {
+      const here = (surf.first_won + surf.second_won + 100 * overallServe) / (surf.svpt + 100);
+      const delta = logit(here) - logit(overallServe);
+      add(clamp(CONTEXT_SURFACE_SERVE_WEIGHT * delta, CONTEXT_SURFACE_SERVE_CAP), "surface_serve");
+    }
+    if (overallReturn !== null && surf.ret_pt >= CONTEXT_SERVE_MIN_POINTS) {
+      const here = (surf.ret_won + 100 * overallReturn) / (surf.ret_pt + 100);
+      const delta = logit(here) - logit(overallReturn);
+      add(clamp(CONTEXT_SURFACE_RETURN_WEIGHT * delta, CONTEXT_SURFACE_RETURN_CAP), "surface_return");
     }
   }
-  if (ctx.fatigue > CONTEXT_FATIGUE_FREE) {
-    adjust -= Math.min(CONTEXT_FATIGUE_CAP, (ctx.fatigue - CONTEXT_FATIGUE_FREE) * CONTEXT_FATIGUE_PER_MATCH);
-    signals.push("fatigue");
+  // Raw last-10 form (wins out of the recent results) against a 50% baseline.
+  if (ctx.form_n >= CONTEXT_FORM_SIGNAL_MIN) {
+    const rate = (ctx.form_wins + 2.5) / (ctx.form_n + 5);
+    const delta = logit(rate) - logit(0.5);
+    add(clamp(CONTEXT_FORM_SIGNAL_WEIGHT * delta, CONTEXT_FORM_SIGNAL_CAP), "form");
   }
-  if (ctx.injury) {
-    adjust -= CONTEXT_INJURY_PENALTY;
-    signals.push("injury");
+  if (ctx.fatigue > CONTEXT_FATIGUE_FREE) {
+    add(-Math.min(CONTEXT_FATIGUE_CAP, (ctx.fatigue - CONTEXT_FATIGUE_FREE) * CONTEXT_FATIGUE_PER_MATCH), "fatigue");
   }
   if (h2h && h2h.a + h2h.b >= CONTEXT_H2H_MIN) {
     const rate = h2h.a / (h2h.a + h2h.b);
-    const weighted = clamp(CONTEXT_H2H_WEIGHT * (rate - 0.5) * 2, CONTEXT_H2H_CAP);
-    if (Math.abs(weighted) >= 0.01) {
-      adjust += weighted;
-      signals.push("h2h");
-    }
-  }
-  // Form: recent win rate (last 10 dated results) against the career win rate.
-  if (ctx.form_n >= CONTEXT_FORM_SIGNAL_MIN && ctx.matches >= CONTEXT_SURFACE_MIN_MATCHES) {
-    const overallRate = (ctx.wins + 2) / (ctx.matches + 4);
-    const formRate = (ctx.form_wins + 5 * overallRate) / (ctx.form_n + 5);
-    const delta = logit(formRate) - logit(overallRate);
-    const weighted = clamp(CONTEXT_FORM_SIGNAL_WEIGHT * delta, CONTEXT_FORM_SIGNAL_CAP);
-    if (Math.abs(weighted) >= 0.01) {
-      adjust += weighted;
-      signals.push("form");
-    }
-  }
-  // Serve on this surface: serve points won here against the career rate.
-  if (
-    ctx.surface_stats &&
-    ctx.total_stats &&
-    ctx.surface_matches >= CONTEXT_SERVE_MIN_MATCHES &&
-    ctx.surface_stats.svpt >= CONTEXT_SERVE_MIN_POINTS &&
-    ctx.total_stats.svpt >= CONTEXT_SERVE_MIN_POINTS
-  ) {
-    const here = (ctx.surface_stats.first_won + ctx.surface_stats.second_won + 10) / (ctx.surface_stats.svpt + 20);
-    const overall = (ctx.total_stats.first_won + ctx.total_stats.second_won + 20) / (ctx.total_stats.svpt + 40);
-    const delta = logit(here) - logit(overall);
-    const weighted = clamp(CONTEXT_SERVE_WEIGHT * delta, CONTEXT_SERVE_CAP);
-    if (Math.abs(weighted) >= 0.01) {
-      adjust += weighted;
-      signals.push("serve");
-    }
+    add(clamp(CONTEXT_H2H_WEIGHT * (rate - 0.5) * 2, CONTEXT_H2H_CAP), "h2h");
   }
   return { adjust: round(adjust, 4), signals };
 }
@@ -335,7 +342,7 @@ export function recentNews(store, limit = 30) {
 // same round trip as the rating and settings reads.
 export const CONTEXT_QUERIES = [
   [
-    "SELECT player_key, tour, season, surface, matches, wins, aces, df, svpt, first_in, first_won, second_won, sv_games, bp_saved, bp_faced, minutes, timed, sets_played, games, straight, deciders FROM player_stats",
+    "SELECT player_key, tour, season, surface, matches, wins, aces, df, svpt, first_in, first_won, second_won, ret_won, ret_pt, sv_games, bp_saved, bp_faced, minutes, timed, sets_played, games, straight, deciders FROM player_stats",
     [],
   ],
   ["SELECT player_key, tour, player, rank, hand, height, age, country, rank_points FROM player_meta", []],

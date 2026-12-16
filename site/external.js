@@ -3,15 +3,16 @@
 // over a few minutes instead of all at once.
 //
 // Sources:
-//  - Tennis match archive (see archive.js): surface, ranking, ranking points,
-//    country, height, hand, age, head-to-head, serve and set statistics.
-//    CC BY-NC-SA 4.0, non-commercial use.
+//  - TennisMyLife archive (see archive.js): fresh ATP tour, ATP Challenger,
+//    ATP qualifying and WTA tour results with surface, ranking, ranking
+//    points, country, height, hand, age, head-to-head, serve, return and set
+//    statistics. Free for non-commercial research use.
 //  - BBC Sport tennis feed and Google News tennis search feeds: injury,
-//    withdrawal and general player headlines.
+//    withdrawal and general player headlines (display only, not a bet signal).
 import { ENRICH_CALLS_PER_STEP, ENRICH_MIN_BUDGET, ENRICH_NEWS_DAYS, ENRICH_NEWS_TTL } from "./config.js";
 import { key } from "./context.js";
 import { all, logStatement, nowIso, setSetting, settingStatement } from "./db.js";
-import { applySeason, ARCHIVE, fetchText, seasonJobs } from "./archive.js";
+import { applySeason, fetchText, seasonJobs, TML_BASE } from "./archive.js";
 import { outboundLeft } from "./kalshi.js";
 
 const NEWS_FEEDS = [
@@ -34,10 +35,22 @@ const NEWS_FEEDS = [
 
 export const SOURCES = [
   {
-    name: "Tennis match archive (mirror of Jeff Sackmann's data)",
-    use: "surface, ranking, ranking points, country, height, hand, age, head-to-head, serve and set statistics",
+    name: "TennisMyLife match database (ATP, ATP Challenger, WTA, ATP qualifying)",
+    use: "surface, ranking, ranking points, country, height, hand, age, head-to-head, serve, return and set statistics",
+    licence: "Free for non-commercial research use",
+    url: "https://stats.tennismylife.org/tennis-match-database",
+  },
+  {
+    name: "Jeff Sackmann archive mirror (ITF history, research only)",
+    use: "pre-2026 ITF history for offline backtests; not loaded by the Worker",
     licence: "CC BY-NC-SA 4.0",
     url: "https://github.com/Aneeshers/tennis-sackmann-archive",
+  },
+  {
+    name: "Valuebetennis daily CSV (research and CLV audit)",
+    use: "2026 ITF results and Pinnacle opening/closing odds for offline backtests and closing-line checks",
+    licence: "CC BY 4.0",
+    url: "https://www.valuebetennis.com/en/donnees.htm",
   },
   {
     name: "BBC Sport tennis feed",
@@ -214,8 +227,8 @@ export async function enrichStep(env, data, kalshi) {
   // overwrite upserts make a repeated read safe: the counts do not double.
   for (const job of seasonJobs()) {
     if (summary.calls >= ENRICH_CALLS_PER_STEP) break;
-    const setting = `season2_${job.name}_ts`;
-    const doneKey = `season2_${job.name}_done`;
+    const setting = `season3_${job.name}_ts`;
+    const doneKey = `season3_${job.name}_done`;
     if (settings[doneKey]) continue;
     if (settings[setting]) {
       if (remaining() < 2) break;
@@ -225,9 +238,10 @@ export async function enrichStep(env, data, kalshi) {
     // Keep room for the file fetch, the write batches, the done row and the summary.
     if (remaining() < 4) break;
     try {
-      const text = await fetchText(`${ARCHIVE}/${job.file}`);
+      const text = await fetchText(`${TML_BASE}/${job.file}`);
       summary.calls += 1;
-      const result = await applySeason(env, job.tour, Number(job.name.split("_")[1]), text, stamp, {
+      const result = await applySeason(env, job.tour, job.year, text, stamp, {
+        tier: job.tier,
         budgetLeft: () => Math.max(0, remaining() - 2),
       });
       await env.DB.batch([

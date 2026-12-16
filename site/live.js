@@ -52,7 +52,7 @@ import { surfaceFor } from "./context.js";
 import { groupEvents } from "./feed.js";
 import { budgetLeft, getJson, MAX_CALLS, resetCalls, setOutboundReserve } from "./kalshi.js";
 import { annotateLive, fetchLiveMatches, kalshiLiveRow, liveBetReady, seriesHasLiveWindow } from "./livefeed.js";
-import { calibratedProb, evaluate, fitSkillWeight, skillFor } from "./model.js";
+import { calibratedProb, evaluate, fitSkillWeight, isDoublesRow, skillFor } from "./model.js";
 import { feeCents, playerKey, playerName, quote, skillFromFutures } from "./pricing.js";
 import { CONTEXT_QUERIES, contextFor, contextStoreFromRows, h2hFor, matchupFor, recentNews, skillAdjustment } from "./signals.js";
 import { exitCents, exitDecision } from "./trading.js";
@@ -301,6 +301,8 @@ function priceMatches(data, futures, elo, store, skillWeight) {
   for (const [, rows] of byEvent) {
     const names = [...new Set(rows.map((row) => row.player).filter(Boolean))];
     if (names.length < 2) continue;
+    // Doubles pairs are not single players; leave them unpriced and unbettable.
+    if (rows.some((row) => isDoublesRow(row))) continue;
     const rowOf = new Map(rows.filter((row) => row.player).map((row) => [row.player, row]));
     const tournament = rows.map((row) => row.milestone_tournament || row.tournament).find(Boolean) || null;
     const surface = surfaceFor(tournament, store ? store.names : null);
@@ -694,12 +696,12 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   next.settled_total = (Number(next.settled_total) || 0) + settled;
 
   // --- close legacy fake-edge bets ---
-  // Bets from before the calibrated model have no model_version. Close them at
-  // the live exit price, or void them and return the stake when no price exists.
+  // Only bets from before the versioned model (no model_version at all) are
+  // closed here. Versioned open bets hold to settlement under the new rules.
   let legacyClosed = 0;
   for (const bet of betRows) {
     if (bet.status !== "open") continue;
-    if (bet.model_version === MODEL_VERSION) continue;
+    if (bet.model_version) continue;
     const row = matchesByTicker.get(bet.market_ticker);
     const cents = row ? exitCents(bet, row) : null;
     const stake = round(Number(bet.cost) + Number(bet.fee), 4);
@@ -943,7 +945,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   for (const bet of betRows) {
     if (bet.status !== "open") continue;
     if (Number(bet.is_live || 0) === 1) continue;
-    if (bet.model_version !== MODEL_VERSION) continue;
+    if (!bet.model_version) continue;
     if (bet.close_cents !== null && bet.close_cents !== undefined) continue;
     const row = matchesByTicker.get(bet.market_ticker);
     if (!row || !row.live) continue;

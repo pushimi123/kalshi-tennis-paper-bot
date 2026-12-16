@@ -13,7 +13,7 @@ import {
   releaseCycleLock,
   run,
 } from "./db.js";
-import { applySeason, fetchText, parseScore } from "./archive.js";
+import { applySeason, fetchText, parseScore, seasonJobs, seasonKey } from "./archive.js";
 import { newsFlags } from "./external.js";
 import { contextFor, contextStoreFromRows, matchupFor, skillAdjustment } from "./signals.js";
 import {
@@ -492,9 +492,21 @@ const freshDb = (file) => {
     JSON.stringify(statsRows.map((row) => ({ p: row.player_key, m: row.matches, a: row.aces, g: row.games })))
   );
   check(
+    "archive return points are computed from the opponent serve stats",
+    Number(one.ret_pt) === 114 && Number(one.ret_won) === 43,
+    JSON.stringify({ ret_pt: one.ret_pt, ret_won: one.ret_won })
+  );
+  check(
     "archive head-to-head is season keyed and not doubled on a reread",
-    pairRows.length === 1 && Number(pairRows[0].a_wins) === 2 && Number(pairRows[0].b_wins) === 0 && Number(pairRows[0].season) === 2026,
+    pairRows.length === 1 && Number(pairRows[0].a_wins) === 2 && Number(pairRows[0].b_wins) === 0 && Number(pairRows[0].season) === seasonKey(2026, 0),
     JSON.stringify(pairRows)
+  );
+  check(
+    "TennisMyLife season jobs cover ATP, Challenger, WTA and ATP qualifying for three years",
+    seasonJobs(new Date("2026-12-16T00:00:00Z")).length === 12 &&
+      seasonJobs(new Date("2026-12-16T00:00:00Z")).some((job) => job.file === "2026_challenger.csv" && job.tier === 1) &&
+      seasonJobs(new Date("2026-12-16T00:00:00Z")).some((job) => job.file === "atp_quali/2026_atp_quali.csv" && job.tier === 2),
+    JSON.stringify(seasonJobs(new Date("2026-12-16T00:00:00Z")).map((job) => job.name))
   );
   check(
     "player profile keeps country and ranking points",
@@ -505,8 +517,8 @@ const freshDb = (file) => {
   // Form and surface-serve signals from the stored rows.
   const store = contextStoreFromRows([
     [
-      { player_key: "player one", tour: "ATP", season: 2026, surface: "Hard", matches: 10, wins: 9, aces: 60, df: 10, svpt: 600, first_in: 380, first_won: 290, second_won: 120, sv_games: 100, bp_saved: 30, bp_faced: 40, minutes: 700, timed: 10, sets_played: 22, games: 200, straight: 4, deciders: 2 },
-      { player_key: "player one", tour: "ATP", season: 2025, surface: "Clay", matches: 10, wins: 4, aces: 10, df: 20, svpt: 500, first_in: 280, first_won: 200, second_won: 80, sv_games: 90, bp_saved: 15, bp_faced: 40, minutes: 800, timed: 10, sets_played: 24, games: 220, straight: 1, deciders: 4 },
+      { player_key: "player one", tour: "ATP", season: 20260, surface: "Hard", matches: 10, wins: 9, aces: 60, df: 10, svpt: 600, first_in: 380, first_won: 290, second_won: 120, ret_won: 240, ret_pt: 600, sv_games: 100, bp_saved: 30, bp_faced: 40, minutes: 700, timed: 10, sets_played: 22, games: 200, straight: 4, deciders: 2 },
+      { player_key: "player one", tour: "ATP", season: 20250, surface: "Clay", matches: 10, wins: 4, aces: 10, df: 20, svpt: 500, first_in: 280, first_won: 200, second_won: 80, ret_won: 180, ret_pt: 500, sv_games: 90, bp_saved: 15, bp_faced: 40, minutes: 800, timed: 10, sets_played: 24, games: 220, straight: 1, deciders: 4 },
     ],
     [{ player_key: "player one", tour: "ATP", player: "Player One", rank: 10, hand: "R", height: 185, age: 24.5, country: "USA", rank_points: 5000 }],
     Array.from({ length: 8 }, (_, i) => ({ player_key: "player one", tour: "ATP", day: `2026-11-0${i + 1}`, result: "W" })),
@@ -517,10 +529,17 @@ const freshDb = (file) => {
   const ctx = contextFor(store, "Player One", "ATP", "Hard");
   const adj = skillAdjustment(ctx, { a: 2, b: 1 });
   check(
-    "form and surface-serve signals move the player strength and stay capped",
-    adj.signals.includes("form") && adj.signals.includes("serve") && adj.signals.includes("injury") && adj.adjust > 0 && adj.adjust <= 1,
+    "rank, serve, return, surface serve/return, raw form and h2h move strength and stay capped",
+    adj.signals.includes("rank") && adj.signals.includes("serve") && adj.signals.includes("return") &&
+      adj.signals.includes("surface_serve") && adj.signals.includes("surface_return") &&
+      adj.signals.includes("form") && adj.signals.includes("h2h") &&
+      !adj.signals.includes("surface") && !adj.signals.includes("injury") && adj.adjust > 0 && adj.adjust <= 3,
     JSON.stringify(adj)
   );
+  const injuredOnly = skillAdjustment({ ...ctx, rank: null, total_stats: null, surface_stats: null, form_n: 0, fatigue: 0, injury: true }, null);
+  check("injury news is display only and does not move strength", injuredOnly.adjust === 0 && injuredOnly.signals.length === 0, JSON.stringify(injuredOnly));
+  const tiredOnly = skillAdjustment({ ...ctx, rank: null, total_stats: null, surface_stats: null, form_n: 0, fatigue: 8 }, null);
+  check("fatigue is weak and capped at 0.12", tiredOnly.adjust === -0.12 && tiredOnly.signals.includes("fatigue"), JSON.stringify(tiredOnly));
   store.meta.set("player two|ATP", { player_key: "player two", tour: "ATP", player: "Player Two", rank: 20, hand: "L", height: 180, age: 30.1, country: "ESP", rank_points: 1000 });
   const matchup = matchupFor(store, "Player One", "Player Two", "ATP", "Hard");
   check(
@@ -529,6 +548,7 @@ const freshDb = (file) => {
       matchup.me.name === "Player One" &&
       matchup.opp.rank === 20 &&
       matchup.me.serve.surface.serve_points_pct > 60 &&
+      matchup.me.serve.overall.return_points_pct > 35 &&
       matchup.me.form.string === "WWWWWWWW" &&
       matchup.me.news.length === 1 &&
       matchup.h2h.me === 2 &&

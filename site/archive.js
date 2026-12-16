@@ -1,15 +1,17 @@
-// The tennis match archive: one season CSV per tour per year. It gives court
-// surface, ranking, ranking points, country, height, hand, age, head-to-head
-// and per-surface match statistics (serve, break points, set and game counts).
+// The tennis match archive: fresh TennisMyLife season CSVs (ATP tour, ATP
+// Challenger, ATP qualifying and WTA tour) plus return/serve stats, ranking,
+// country, height, hand, age, head-to-head and per-surface records.
 //
-// Source: an archival mirror of Jeff Sackmann's ATP/WTA data, CC BY-NC-SA 4.0.
-// Paper trading is non-commercial use. The mirror ends in May 2026, so these
-// are long-run records, not a count of this season's matches.
+// Source: https://stats.tennismylife.org/tennis-match-database (free for
+// non-commercial research). TennisMyLife has no ITF matches; the Sackmann
+// mirror is kept for pre-2026 ITF research only. TML files use the same
+// column layout as Sackmann, so one parser reads both.
 import { ENRICH_ARCHIVE_YEARS } from "./config.js";
 import { key } from "./context.js";
 import { nowIso, postgresBatchSendCount } from "./db.js";
 import { noteOutbound, outboundLeft } from "./kalshi.js";
 
+export const TML_BASE = "https://stats.tennismylife.org/data";
 export const ARCHIVE = "https://raw.githubusercontent.com/Aneeshers/tennis-sackmann-archive/main";
 const FETCH_TIMEOUT_MS = 20000;
 
@@ -27,15 +29,23 @@ export async function fetchText(url) {
   return res.text();
 }
 
+// Each TML file is a separate job. tier 0 = main tour, 1 = Challenger,
+// 2 = qualifying. The tier is encoded in the season key so the rows do not
+// overwrite or double-count each other in player_stats / h2h_season.
+export function seasonKey(year, tier = 0) {
+  return Number(year) * 10 + Number(tier || 0);
+}
+
 export function seasonJobs(now = new Date()) {
   const year = now.getUTCFullYear();
   const years = [];
   for (let offset = 0; offset < ENRICH_ARCHIVE_YEARS; offset += 1) years.push(year - offset);
   const jobs = [];
-  for (const tour of ["atp", "wta"]) {
-    for (const value of years) {
-      jobs.push({ name: `${tour}_${value}`, tour: tour.toUpperCase(), year: value, file: `${tour}/${tour}_matches_${value}.csv` });
-    }
+  for (const y of years) {
+    jobs.push({ name: `tml_atp_${y}`, tour: "ATP", year: y, tier: 0, file: `${y}.csv` });
+    jobs.push({ name: `tml_challenger_${y}`, tour: "ATP", year: y, tier: 1, file: `${y}_challenger.csv` });
+    jobs.push({ name: `tml_wta_${y}`, tour: "WTA", year: y, tier: 0, file: `${y}_wta.csv` });
+    jobs.push({ name: `tml_atp_quali_${y}`, tour: "ATP", year: y, tier: 2, file: `atp_quali/${y}_atp_quali.csv` });
   }
   return jobs;
 }
@@ -149,13 +159,14 @@ async function writeAll(env, statements) {
 // than once without doubling any count.
 export async function applySeason(env, tour, year, text, stamp = nowIso(), options = {}) {
   const rows = toObjects(parseCsv(text));
-  if (!rows.length) return { matches: 0, players: 0, pairs: 0, tournaments: 0 };
+  const season = seasonKey(year, options.tier || 0);
+  if (!rows.length) return { matches: 0, players: 0, pairs: 0, tournaments: 0, tour, year, season };
 
   const players = new Map();
   const pairs = new Map();
   const tournaments = new Map();
 
-  const addPlayer = (name, surface, won, row, side, prefix, parsed) => {
+  const addPlayer = (name, surface, won, row, side, prefix, oppPrefix, parsed) => {
     const id = key(name);
     if (!id) return;
     if (!players.has(id)) players.set(id, { name, surfaces: new Map(), meta: {} });
@@ -163,6 +174,7 @@ export async function applySeason(env, tour, year, text, stamp = nowIso(), optio
     if (!player.surfaces.has(surface)) {
       player.surfaces.set(surface, {
         matches: 0, wins: 0, aces: 0, df: 0, svpt: 0, first_in: 0, first_won: 0, second_won: 0,
+        ret_won: 0, ret_pt: 0,
         sv_games: 0, bp_saved: 0, bp_faced: 0, minutes: 0, timed: 0, sets: 0, games: 0, straight: 0, deciders: 0,
       });
     }
@@ -175,6 +187,10 @@ export async function applySeason(env, tour, year, text, stamp = nowIso(), optio
     rec.first_in += count(row[`${prefix}_1stin`]);
     rec.first_won += count(row[`${prefix}_1stwon`]);
     rec.second_won += count(row[`${prefix}_2ndwon`]);
+    const oppPt = count(row[`${oppPrefix}_svpt`]);
+    const oppWon = count(row[`${oppPrefix}_1stwon`]) + count(row[`${oppPrefix}_2ndwon`]);
+    rec.ret_pt += oppPt;
+    rec.ret_won += Math.max(0, oppPt - oppWon);
     rec.sv_games += count(row[`${prefix}_svgms`]);
     rec.bp_saved += count(row[`${prefix}_bpsaved`]);
     rec.bp_faced += count(row[`${prefix}_bpfaced`]);
@@ -208,8 +224,8 @@ export async function applySeason(env, tour, year, text, stamp = nowIso(), optio
     if (!winner || !loser) continue;
     if (row.tourney_name && row.surface) tournaments.set(row.tourney_name, surface);
     const parsed = parseScore(row.score, row.best_of);
-    addPlayer(winner, surface, true, row, "winner", "w", parsed);
-    addPlayer(loser, surface, false, row, "loser", "l", parsed);
+    addPlayer(winner, surface, true, row, "winner", "w", "l", parsed);
+    addPlayer(loser, surface, false, row, "loser", "l", "w", parsed);
     const a = key(winner);
     const b = key(loser);
     if (a && b) {
@@ -229,18 +245,20 @@ export async function applySeason(env, tour, year, text, stamp = nowIso(), optio
       statements.push(
         env.DB.prepare(
           `INSERT INTO player_stats(player_key, tour, season, surface, matches, wins, aces, df, svpt, first_in, first_won,
-             second_won, sv_games, bp_saved, bp_faced, minutes, timed, sets_played, games, straight, deciders, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             second_won, ret_won, ret_pt, sv_games, bp_saved, bp_faced, minutes, timed, sets_played, games, straight, deciders, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(player_key, tour, season, surface) DO UPDATE SET
              matches = excluded.matches, wins = excluded.wins, aces = excluded.aces, df = excluded.df,
              svpt = excluded.svpt, first_in = excluded.first_in, first_won = excluded.first_won,
-             second_won = excluded.second_won, sv_games = excluded.sv_games, bp_saved = excluded.bp_saved,
+             second_won = excluded.second_won, ret_won = excluded.ret_won, ret_pt = excluded.ret_pt,
+             sv_games = excluded.sv_games, bp_saved = excluded.bp_saved,
              bp_faced = excluded.bp_faced, minutes = excluded.minutes, timed = excluded.timed,
              sets_played = excluded.sets_played, games = excluded.games, straight = excluded.straight,
              deciders = excluded.deciders, updated_at = excluded.updated_at`
         ).bind(
-          id, tour, year, surface, record.matches, record.wins, record.aces, record.df, record.svpt,
-          record.first_in, record.first_won, record.second_won, record.sv_games, record.bp_saved,
+          id, tour, season, surface, record.matches, record.wins, record.aces, record.df, record.svpt,
+          record.first_in, record.first_won, record.second_won, record.ret_won, record.ret_pt,
+          record.sv_games, record.bp_saved,
           record.bp_faced, record.minutes, record.timed, record.sets, record.games, record.straight,
           record.deciders, stamp
         )
@@ -277,7 +295,7 @@ export async function applySeason(env, tour, year, text, stamp = nowIso(), optio
         `INSERT INTO h2h_season(a_key, b_key, tour, season, a_wins, b_wins, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(a_key, b_key, tour, season) DO UPDATE SET
            a_wins = excluded.a_wins, b_wins = excluded.b_wins, updated_at = excluded.updated_at`
-      ).bind(pair.first, pair.second, tour, year, pair.a_wins, pair.b_wins, stamp)
+      ).bind(pair.first, pair.second, tour, season, pair.a_wins, pair.b_wins, stamp)
     );
   }
   for (const [name, surface] of tournaments) {
@@ -295,5 +313,5 @@ export async function applySeason(env, tour, year, text, stamp = nowIso(), optio
     throw err;
   }
   await writeAll(env, statements);
-  return { matches: rows.length, players: players.size, pairs: pairs.size, tournaments: tournaments.size, tour, year, sends };
+  return { matches: rows.length, players: players.size, pairs: pairs.size, tournaments: tournaments.size, tour, year, season, sends };
 }

@@ -75,17 +75,13 @@ function render(state) {
 
   const p = state.params;
   $("paramsLine").textContent =
-    `Rules: model probability ≥ ${fmtPct(p.min_model_prob ?? 0.65, 0)} · skip prices ${fmtPct(p.skip_price_min ?? 0.4, 0)}–${fmtPct(p.skip_price_max ?? 0.55, 0)} · ` +
-    `edge ≥ ${fmtPct(p.min_edge, 1)} pre-match, ${fmtPct(p.live_min_edge || 0.06, 1)} live · price ${fmtPct(p.min_price)}–${fmtPct(p.max_price)} · ` +
-    `half Kelly capped at ${fmtPct(p.max_stake_fraction)} (live ${fmtPct(p.live_max_stake_fraction || 0.04)}) · ` +
+    `Rules: market-anchored model (max ${fmtPct(p.max_model_shift ?? 0.02, 0)} shift) · ` +
+    `pre-match favorites only, price ${fmtPct(p.min_price)}–${fmtPct(p.max_price)}, no ITF or doubles · ` +
+    `flat ${p.flat_contracts || 1} contract per bet · edge shows net of the Kalshi fee · ` +
+    `hold every bet to settlement (no stop loss, take profit or early sale) · ` +
     `max ${p.max_open_bets} open bets (${p.live_max_open || 12} live) · ` +
-    `pre-match bets open until the match starts · ` +
-    `live window ${Math.round(((p.live_window_minutes || 210) / 60) * 10) / 10}h before the expected end to +${p.live_grace_minutes || 30}min · ` +
-    `one bet per match · ` +
-    `edge is net of the Kalshi fee · high-conviction bets hold to settlement and stop at −${fmtPct(p.stop_loss_return, 0)} · ` +
-    `older low-conviction bets sell at +${fmtPct(p.take_profit_return, 0)} when the edge is gone ` +
-    `(+${fmtPct(p.live_take_profit_return || 0, 0)} live), trail from +${fmtPct(p.trailing_start || 0, 0)} ` +
-    `(+${fmtPct(p.live_trailing_start || 0, 0)} live), or take profit on falling momentum.`;
+    `one bet per match · pre-match bets open until the match starts · ` +
+    `live test: YES at ${p.live_high_fav_mid || 90}c+ mid, ask ≤ ${p.live_high_fav_max_ask || 95}c, flat 1 contract.`;
 
   const notice = $("notice");
   notice.textContent = `Simulated ${fmtMoney(bank.starting)} bankroll. The bot reads live Kalshi prices and records paper bets — no real orders are sent.`;
