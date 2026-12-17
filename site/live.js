@@ -1003,7 +1003,8 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     writes.push(env.DB.prepare("UPDATE bets SET close_cents = ? WHERE id = ?").bind(closeCents, bet.id));
   }
 
-  // --- sell paper bets on a stop, a trailing stop or a take profit ---
+  // --- record exit marks for open model-version bets ---
+  // Every current bet holds to settlement (exitDecision never sells).
   let sold = 0;
   for (const bet of betRows) {
     if (bet.status !== "open") continue;

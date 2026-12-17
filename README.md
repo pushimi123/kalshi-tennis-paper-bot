@@ -80,18 +80,19 @@ the secret it falls back to its D1 binding.
    skill tilt: `sigmoid(logit(market_prob) + weight * (skill_a - skill_b))`.
    `weight` is fitted on resolved predictions with Newton's method and shrunk toward
    zero with a normal prior, so a small or noisy sample cannot create a large made-up
-   edge. The model probability stays within 12c of the market price. Until 60 outcomes
+   edge. The model probability stays within 2c of the market price. Until 60 outcomes
    have resolved, the weight is 0 (the model equals the market).
 3. **Edge and conviction.** Edge = model probability − ask price − Kalshi fee
-   (0.07 × p × (1−p) per contract). The bot buys YES or NO only when the model
-   gives that side at least **65%** (`MIN_MODEL_PROB`), the **net** edge is at least
-   `MIN_EDGE` (5c), the price is between 10c and 85c, and the market has volume. It
-   skips coin-flip prices from 40c to 55c, because low-conviction bets lost money in
-   the ledger and 65%+ bets won.
-4. **Stake** is half Kelly, capped at 8% of equity per bet. At most 25 open bets and
-   one bet per match. `CLV` (closing line value) is recorded for each pre-match bet:
-   the side mid price when the match goes live minus the entry price. Raise the stake
-   cap only after 30 to 50 bets show positive CLV.
+   (0.07 × p × (1−p) per contract). Pre-match, the bot buys YES or NO only on a
+   favorite priced **75c to 85c** (`MIN_PRICE` / `MAX_PRICE`), when the model gives
+   that side at least **65%** (`MIN_MODEL_PROB`), the **net** edge after fee is at
+   least `MIN_EDGE` (0, never negative), the market has volume, and the side does
+   not oppose the de-vigged market price. It skips doubles and ITF singles without
+   archive history for both players.
+4. **Stake** is flat 1 contract per bet (`FLAT_CONTRACTS`). At most 25 open bets
+   and one bet per match. `CLV` (closing line value) is recorded for each pre-match
+   bet: the side mid price when the match goes live minus the entry price. Raise the
+   stake only after 30 to 50 bets show positive CLV.
 5. **Live betting.** Kalshi keeps a tennis match market active during play. The bot
    bets live singles with a small high-favorite forward test: 1 contract, YES at
    90c+ mid, ask at most 92c, spread at most 10c, non-negative net edge after fee,
@@ -101,18 +102,11 @@ the secret it falls back to its D1 binding.
 6. **Settlement** uses the market result from Kalshi. Every prediction is stored with
    the market price, so the model Brier score, the market Brier score and the
    calibration can be compared later.
-7. **Exits.** A **high-conviction** bet (model 65% or more when placed) holds to
-   settlement; early take profits cut winners in the ledger. It still sells on a
-   **stop loss** at −60% of the money at risk. Older low-conviction bets sell early in
-   four cases:
-   - **Stop loss** at −60% of the money at risk.
-   - **Hard trailing stop**: once the position has been up +20%, sell when the return
-     falls 10 points from its peak (the peak is tracked on every step).
-   - **Take profit** at +25% once the model edge has gone (under 5c).
-   - **Momentum take profit**: at +5% or more, when the exit price fell since the last
-     step (negative momentum) and the model edge has gone (under 5c).
-   While the model still sees 5c or more of edge the bot holds, unless the hard
-   trailing stop fires.
+7. **Exits.** Every current bet holds to settlement: no stop loss, take profit,
+   trailing stop or early sale. The only early close is for legacy bets with no
+   model version (see item 8). Selling winners early cut returns in the ledger, and
+   journal work on exchange tennis shows that fast courtside traders take most of
+   the price reaction, so a one-minute bot should not trade quick swings.
 8. **Model recalibration and legacy bets.** The bot stores the de-vigged market
    probability with every prediction. When the fitted skill weight changes, it
    rewrites `model_prob` and `market_prob` of stored predictions, so the calibration
@@ -143,10 +137,11 @@ moves with the score. The bot bets in that window too.
   -$2.26); the new rule avoids them. ITF singles still need both players to pass
   the archive gate.
 - **Hold to settlement.** All current bets, pre-match and live, hold to
-  settlement. The old +15% take profit, +12% trail and −60% stop stay in the code
-  only for older open bets. Journal work on exchange tennis shows that fast
-  courtside traders take 60% to 70% of the price reaction to a set, so a
-  one-minute bot should not trade quick swings or cash out winners early.
+  settlement. The old take profit, trailing stop and stop loss rules are gone;
+  only legacy bets with no model version are closed early at the live bid. Journal
+  work on exchange tennis shows that fast courtside traders take 60% to 70% of
+  the price reaction to a set, so a one-minute bot should not trade quick swings
+  or cash out winners early.
 - **Live swings and one bet per match.** In-play tennis prices swing hard on a
   break of serve or a set. Earlier live bets could open on a match that already
   had a position; pairs of opposite bets on the same match only profit from early
@@ -328,7 +323,7 @@ site/model.js            Elo, provisional skill, market-prior win probability, s
 site/livefeed.js         live window, optional live score feed and player matching
 site/live.js             the one-request engine step: load, price, settle, seed, trade, write
 site/feed.js             group cached markets into match events
-site/trading.js          exit rules: stop loss, hard trailing stop and take profit
+site/trading.js          exit mark and decision: every current bet holds to settlement
 site/state.js            dashboard state, CSV export, health
 site/test_engine.mjs     runs the engine against real Kalshi data on node:sqlite
 site/public/             index.html (dashboard), board.html, dash-*.js, board.js, CSS
@@ -383,14 +378,14 @@ so a retry cannot add a duplicate ledger row.
    next step reads deeper history.
 4. Close legacy bets that have no calibrated model version (sell at the live bid or
    void and return the stake). Recalibrate stored predictions if the fit changed.
-5. Sell an open bet on a stop loss, a hard trailing stop, a take profit whose edge has
-   gone, or a momentum take profit. Track each bet's last and peak exit price.
+5. Track each open bet's last and peak exit price. All versioned bets hold to
+   settlement; only legacy bets with no model version are closed early (step 4).
 6. Fit the skill weight on resolved predictions and price every open match with the
-   same `quote()` and model as the board, then place paper bets: model probability
-   of 65% or more, net edge of 5c or more after the Kalshi fee, 10c to 85c (skip
-   40c to 55c), half Kelly capped at 8% (4% live), at most 25 open bets, one per
-   match, any time before the match starts or while it is live. Record the closing
-   line value of each pre-match bet.
+   same `quote()` and model as the board, then place paper bets: pre-match favorites
+   priced 75c to 85c, model probability of 65% or more, net edge of 0 or more after
+   the Kalshi fee, flat 1 contract, at most 25 open bets, one per match, any time
+   before the match starts or while it is live. Record the closing line value of
+   each pre-match bet.
 7. Write a bankroll snapshot and the activity log.
 8. Read the extra data when it is due: the tennis news feeds every 30 minutes, one
    archive file per step. Each archive file is applied once per version, with
@@ -427,8 +422,9 @@ different on the site, and why:
   double-write bets or ledger rows. The `/api/state` and `/api/tick` responses
   carry `x-db-sends` and `x-kalshi-calls` headers, and a 502 body carries both
   counts, to show what was used.
-- **Exits are paper too.** A take profit or a stop loss sells at the live bid, pays the
-  same fee formula, and is stored as a `sold` bet with its own P&L line.
+- **Legacy closes are paper too.** Only open bets with no model version are closed
+  early: the bot sells them at the live bid (paying the same fee formula) or voids
+  them and returns the stake. Current versioned bets hold to settlement.
 - **The Elo history seed is incremental.** The local bot replays about 25,000 settled
   markets at start-up. The site reads 2 series per step, 3 pages of 1,000 settled
   markets each, and then walks into older pages. Some ITF series hold only a short
@@ -497,13 +493,13 @@ All are environment variables; defaults in `app/config.py` and `site/config.js`.
 | `STARTING_BANKROLL` | 20 | Paper bankroll in dollars |
 | `PORT` | 3000 | Web port |
 | `KALSHI_ENV` | prod | `prod` or `demo` |
-| `POLL_SECONDS` | 60 | Cycle interval |
-| `MIN_EDGE` | 0.05 | Minimum net edge (after fee) to bet |
-| `MIN_PRICE` / `MAX_PRICE` | 0.10 / 0.85 | Allowed price range |
+| `BOT_POLL_SECONDS` | 60 | Dashboard poll interval |
+| `MIN_EDGE` | 0.00 | Minimum net edge (after fee) to bet |
+| `MIN_PRICE` / `MAX_PRICE` | 0.75 / 0.85 | Allowed pre-match price range |
 | `MIN_MODEL_PROB` | 0.65 | Minimum model probability on the chosen side |
-| `SKIP_PRICE_MIN` / `SKIP_PRICE_MAX` | 0.40 / 0.55 | Skipped coin-flip price range |
-| `KELLY_FRACTION` | 0.50 | Fraction of full Kelly |
-| `MAX_STAKE_FRACTION` | 0.08 | Max equity share per pre-match bet |
+| `FLAT_CONTRACTS` | 1 | Flat contracts per bet |
+| `KELLY_FRACTION` | 0.00 | No Kelly sizing |
+| `MAX_STAKE_FRACTION` | 0.00 | No percent-of-equity sizing |
 | `MAX_OPEN_BETS` | 25 | Concurrent open bets |
 | `LIVE_MIN_EDGE` | 0.00 | Minimum net edge (after fee) for a live bet |
 | `LIVE_HIGH_FAV_MID` / `LIVE_HIGH_FAV_MAX_ASK` | 90 / 92 | Live favorite mid and maximum ask in cents |
@@ -516,11 +512,10 @@ All are environment variables; defaults in `app/config.py` and `site/config.js`.
 | `LIVE_PREDICT_SECONDS` | 300 | Store live predictions every 5 minutes |
 | `LIVETENNIS_API_KEY` | (empty) | Optional Live Tennis API key for live status and scores |
 | `LIVE_FEED_TTL` | 900 | Seconds between live score feed reads |
-| `TAKE_PROFIT_RETURN` | 0.25 | Sell a paper bet at +25% once the edge is gone |
-| `TAKE_PROFIT_MIN` | 0.05 | Momentum take profit needs at least +5% |
-| `TRAILING_START` / `TRAILING_GIVEBACK` | 0.20 / 0.10 | Hard trailing stop: arm at +20%, sell 10 points below the peak |
-| `STOP_LOSS_RETURN` | 0.60 | Sell a paper bet at −60% |
-| `HOLD_EDGE` | 0.05 | Edge that keeps a winner in the book |
+| `HOLD_TO_SETTLEMENT` | true | Hold every current bet to settlement |
+| `TAKE_PROFIT_RETURN` / `TAKE_PROFIT_MIN` | null / null | Disabled |
+| `TRAILING_START` / `TRAILING_GIVEBACK` | null / null | Disabled |
+| `STOP_LOSS_RETURN` / `HOLD_EDGE` | null / null | Disabled |
 | `SKILL_PRIOR_VAR` | 1.0 | Prior variance that shrinks the skill weight toward zero |
 | `SKILL_MIN_SAMPLES` | 60 | Resolved outcomes needed before a skill fit is used |
-| `MAX_MODEL_SHIFT` | 0.12 | Maximum distance between model and market price |
+| `MAX_MODEL_SHIFT` | 0.02 | Maximum distance between model and market price |

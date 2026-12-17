@@ -1,7 +1,7 @@
 // Dashboard entry: read /api/state, paint every card, keep it fresh.
 import { $, fmtEdge, fmtMoney, fmtPct, fmtSigned, trendClass } from "./dash-format.js?v=2";
 import { renderCalibration, renderChart } from "./dash-charts.js?v=2";
-import { renderContext, renderHistory, renderLog, renderMatchups, renderNews, renderOpenBets, renderWatchlist } from "./dash-tables.js?v=2";
+import { renderContext, renderHistory, renderLog, renderMatchups, renderNews, renderOpenBets, renderWatchlist } from "./dash-tables.js?v=3";
 import { refreshLive, renderStatus } from "./dash-live.js?v=3";
 
 function render(state) {
@@ -70,7 +70,7 @@ function render(state) {
   renderMatchups(state.matchups || []);
   renderNews(state.news || []);
   renderContext(state.context_markets || [], state.enrich, state.bot);
-  renderHistory(state.history);
+  renderHistory(state.history, state.bankroll);
   renderLog(state.log);
 
   const p = state.params;

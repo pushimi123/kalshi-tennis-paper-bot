@@ -13,6 +13,7 @@ import {
   LIVE_MIN_EDGE,
   LIVE_MIN_VOLUME_CONTRACTS,
   MARKET_TOLERANCE,
+  MIN_EDGE,
   MAX_MODEL_SHIFT,
   MAX_PRICE,
   MIN_MODEL_PROB,
@@ -129,9 +130,10 @@ export function itfDataReady(ctx, min = ITF_MIN_ARCHIVE_MATCHES) {
 
 // Rules: no doubles. ITF singles are allowed only after the archive gate in
 // priceMatches. Pre-match: only favorites priced 75c to 85c, flat 1 contract,
-// model anchored to the market and not allowed to oppose the market side.
-// Live: a small forward test only, buy YES when a live favorite reaches 90c
-// mid (ask <= 95c, spread <= 15c), 1 contract.
+// model anchored to the market and not allowed to oppose the market side, and
+// net edge after fee of at least MIN_EDGE (zero). Live: a small forward test
+// only, buy YES when a live favorite reaches 90c mid (ask <= 92c, spread <=
+// 10c, non-negative net edge after fee), 1 contract.
 export function evaluate(row, modelProb, equity, rules = {}) {
   if (row.status !== "active") return null;
   if (isDoublesRow(row)) return null;
@@ -158,7 +160,6 @@ export function evaluate(row, modelProb, equity, rules = {}) {
     const prob = Number(modelProb);
     const feeRate = 0.07 * price * (1 - price);
     option = { side: "yes", prob, ask, price, edge: prob - price - feeRate, strategy: "live_high_favorite" };
-    if (option.edge < LIVE_MIN_EDGE) return null;
   } else {
     const marketHome =
       row.market_prob === null || row.market_prob === undefined ? null : Number(row.market_prob);
@@ -183,6 +184,9 @@ export function evaluate(row, modelProb, equity, rules = {}) {
     option = best;
   }
   if (!option) return null;
+  // A bet needs a non-negative net edge after fee. The pre-match branch used
+  // to skip this check and could buy a negative-edge favorite.
+  if (option.edge < (live ? LIVE_MIN_EDGE : MIN_EDGE)) return null;
   const contracts = FLAT_CONTRACTS;
   const cost = round(contracts * option.price, 4);
   const fee = round(feeCents(option.ask, contracts) / 100, 4);

@@ -234,13 +234,14 @@ export function renderWatchlist(rows, bot) {
       .join("")}</tbody>`;
 }
 
-export function renderHistory(rows) {
+export function renderHistory(rows, bankroll = null) {
   const table = $("history");
   const empty = $("historyEmpty");
-  const won = rows.filter((r) => r.payout > 0).length;
-  const sold = rows.filter((r) => r.kind === "sold").length;
-  $("historySummary").textContent = rows.length
-    ? `${won} won / ${rows.length} closed${sold ? ` · ${sold} sold early` : ""}`
+  const total = bankroll ? Number(bankroll.settled_bets) : rows.length;
+  const won = bankroll ? Number(bankroll.wins) : rows.filter((r) => r.payout > 0).length;
+  const sold = bankroll ? Number(bankroll.sold_bets) : rows.filter((r) => r.kind === "sold").length;
+  $("historySummary").textContent = total
+    ? `${won} won / ${total} closed${sold ? ` · ${sold} sold early` : ""}`
     : "none";
   if (!rows.length) {
     table.innerHTML = "";

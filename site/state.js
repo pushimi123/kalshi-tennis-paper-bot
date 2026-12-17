@@ -205,8 +205,10 @@ export async function buildState(env, data) {
   const equity = round(cash + openValue, 4);
   const closed = bets.filter((bet) => closedStatus(bet.status));
   const realized = round(closed.reduce((sum, bet) => sum + (Number(bet.pnl) || 0), 0), 4);
-  const wins = settledBets.filter((bet) => Number(bet.payout) > Number(bet.cost) + Number(bet.fee)).length;
-  const soldCount = settledBets.filter((bet) => bet.status === "sold").length;
+  // Count every closed bet, not only the 100-row history slice shown in the
+  // table, so the bankroll stats match the full ledger.
+  const wins = closed.filter((bet) => Number(bet.payout) > Number(bet.cost) + Number(bet.fee)).length;
+  const soldCount = closed.filter((bet) => bet.status === "sold").length;
 
   const totalBets = bets.length;
   const settledCount = closed.length;
