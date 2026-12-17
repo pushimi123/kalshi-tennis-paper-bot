@@ -120,6 +120,16 @@ export const LIVE_SERIES_TTL = 45; // seconds between refreshes for a live serie
 export const LIVE_MAX_PRICE_AGE_SECONDS = 120; // live bets need a confirmed score and a price no older than this
 export const LIVE_PREDICT_SECONDS = 300; // store a live prediction every 5 min
 export const LIVE_FEED_TTL = 900; // score feed cache; free plan allows 100 calls/day
+// Paper-mode add-on logger. Logging only: it never places a bet or changes the
+// ledger. Track pre-match favorites whose pre-start mid is 70-79c. After the
+// match is more than 30 minutes old, log the first live quote where the ask is
+// at least 10c below the pre-match mid while the live mid stays at least 50c.
+export const PAPER_ADDON_RULE = "live_addon_30m_70_79_d10";
+export const PAPER_ADDON_BAND_MIN = 70;
+export const PAPER_ADDON_BAND_MAX = 80;
+export const PAPER_ADDON_AFTER_MINUTES = 30;
+export const PAPER_ADDON_DROP_CENTS = 10;
+export const PAPER_ADDON_MIN_LIVE_MID = 50;
 // Older low-conviction live bets used closer exits: take profit at +15% and a
 // trail from +12% with a 7-point giveback. New high-conviction bets (65% or
 // more) hold to settlement; these levels only apply to old open bets.

@@ -27,6 +27,9 @@ import {
   LOG_KEEP,
   MAX_OPEN_BETS,
   MODEL_VERSION,
+  PAPER_ADDON_BAND_MAX,
+  PAPER_ADDON_BAND_MIN,
+  PAPER_ADDON_RULE,
   PREDICT_SECONDS,
   SEED_PAGES,
   SEED_SERIES_PER_STEP,
@@ -53,6 +56,7 @@ import { groupEvents } from "./feed.js";
 import { budgetLeft, getJson, MAX_CALLS, resetCalls, setOutboundReserve } from "./kalshi.js";
 import { annotateLive, fetchLiveMatches, kalshiLiveRow, liveBetReady, seriesHasLiveWindow } from "./livefeed.js";
 import { calibratedProb, evaluate, fitSkillWeight, isDoublesRow, isItfRow, itfDataReady, skillFor } from "./model.js";
+import { inAddonBand, paperAddonResult, paperAddonTrigger, prematchFavorite } from "./paper_addons.js";
 import { feeCents, playerKey, playerName, quote, skillFromFutures } from "./pricing.js";
 import { CONTEXT_QUERIES, contextFor, contextStoreFromRows, h2hFor, matchupFor, recentNews, skillAdjustment } from "./signals.js";
 import { exitCents, exitDecision } from "./trading.js";
@@ -544,7 +548,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   await env.DB.batch([...cacheWrites, settingStatement(env, "bot_state", JSON.stringify(next))]);
 
   // Everything the cycle reads, in one more batch.
-  const [seedRows, betRows, predRows, settledRows, balanceRows] = await many(env, [
+  const [seedRows, betRows, predRows, settledRows, balanceRows, paperAddonRows] = await many(env, [
     ["SELECT ticker, ts, since, cursor FROM seed_series", []],
     ["SELECT * FROM bets ORDER BY id", []],
     [
@@ -553,6 +557,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     ],
     ["SELECT event_ticker FROM settled_events", []],
     ["SELECT balance FROM ledger ORDER BY id DESC LIMIT 1", []],
+    ["SELECT * FROM paper_addons ORDER BY id", []],
   ]);
 
   const writes = [];
@@ -568,6 +573,9 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   const seedMap = new Map(seedRows.map((row) => [row.ticker, row]));
   const settledSet = new Set(settledRows.map((row) => row.event_ticker));
   const predByTicker = new Map(predRows.map((row) => [row.market_ticker, row]));
+  const paperAddonByEvent = new Map(
+    (paperAddonRows || []).map((row) => [`${row.rule}|${row.event_ticker}`, row])
+  );
   // Fit the skill tilt on every resolved prediction. The prior shrinks the
   // weight toward zero, so a noisy sample cannot create a large made-up edge.
   const skillFit = fitSkillWeight(predRows);
@@ -653,6 +661,31 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     for (const market of markets) {
       const settledMarket = settlementOf(market);
       if (!settledMarket) continue;
+      // Settle the paper-mode add-on log row for this market. No bets or ledger.
+      for (const watcher of paperAddonByEvent.values()) {
+        if (watcher.market_ticker !== market.ticker) continue;
+        if (watcher.status !== "watching" && watcher.status !== "triggered") continue;
+        const result = paperAddonResult(watcher, settledMarket.yesValue);
+        if (!result) continue;
+        watcher.status = result.status;
+        watcher.outcome = result.outcome;
+        watcher.win = result.win;
+        watcher.pnl = result.pnl;
+        watcher.settled_at = stamp;
+        writes.push(
+          env.DB.prepare(
+            "UPDATE paper_addons SET status = ?, outcome = ?, win = ?, pnl = ?, settled_at = ? WHERE id = ? AND status IN ('watching', 'triggered')"
+          ).bind(result.status, result.outcome, result.win, result.pnl, stamp, watcher.id)
+        );
+        if (result.status === "settled") {
+          const won = result.win >= 1 ? "won" : result.win <= 0 ? "lost" : `partial ${result.win}`;
+          addLog(
+            "info",
+            `PAPER ADD-ON SETTLED ${watcher.event_title || watcher.event_ticker}: ${String(watcher.side).toUpperCase()} ${watcher.player} ` +
+              `${won} at ${watcher.trigger_ask}c | paper P&L ${result.pnl >= 0 ? "+" : ""}$${Number(result.pnl).toFixed(2)} (no bet placed)`
+          );
+        }
+      }
       const pred = predByTicker.get(market.ticker);
       if (pred && (pred.outcome === null || pred.outcome === undefined)) {
         pred.outcome = round(settledMarket.yesValue, 6);
@@ -1192,6 +1225,145 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     }
   }
 
+  // --- paper-mode add-on logger (no bets, no stakes, no ledger) ---
+  // Freeze the pre-match 70-79c favorite before the start, then log the first
+  // live quote after minute 30 where the ask is 10c below that pre-match mid
+  // while the live mid stays at least 50c. Rows settle with the match result.
+  let paperTriggered = 0;
+  const paperGroups = new Map();
+  for (const row of data.matches || []) {
+    if (!row.event_ticker) continue;
+    if (!paperGroups.has(row.event_ticker)) paperGroups.set(row.event_ticker, []);
+    paperGroups.get(row.event_ticker).push(row);
+  }
+  for (const [eventTicker, rows] of paperGroups) {
+    const key = `${PAPER_ADDON_RULE}|${eventTicker}`;
+    const existing = paperAddonByEvent.get(key);
+    const ref = prematchFavorite(rows);
+    const isLive = rows.some((row) => row.live);
+    const bandOk = ref && ref.pre_mid >= PAPER_ADDON_BAND_MIN && ref.pre_mid < PAPER_ADDON_BAND_MAX;
+    if (bandOk && !isLive && ref.start_ms > now * 1000) {
+      if (!existing) {
+        const watcher = {
+          rule: PAPER_ADDON_RULE,
+          event_ticker: eventTicker,
+          market_ticker: ref.market_ticker,
+          tour: ref.tour,
+          event_title: ref.event_title,
+          player: ref.player,
+          side: "yes",
+          pre_mid: ref.pre_mid,
+          pre_ask: ref.pre_ask,
+          start_time: ref.start_time,
+          recorded_at: stamp,
+          status: "watching",
+          trigger_at: null,
+          trigger_ts: null,
+          trigger_minute: null,
+          trigger_bid: null,
+          trigger_ask: null,
+          trigger_mid: null,
+          trigger_age: null,
+          fee: null,
+          outcome: null,
+          win: null,
+          pnl: null,
+          settled_at: null,
+        };
+        paperAddonByEvent.set(key, watcher);
+        writes.push(
+          env.DB.prepare(
+            `INSERT INTO paper_addons(rule, event_ticker, market_ticker, tour, event_title, player,
+                side, pre_mid, pre_ask, start_time, recorded_at, status)
+             VALUES (?, ?, ?, ?, ?, ?, 'yes', ?, ?, ?, ?, 'watching')`
+          ).bind(
+            watcher.rule,
+            watcher.event_ticker,
+            watcher.market_ticker,
+            watcher.tour,
+            watcher.event_title,
+            watcher.player,
+            watcher.pre_mid,
+            watcher.pre_ask,
+            watcher.start_time,
+            watcher.recorded_at
+          )
+        );
+      } else if (existing.status === "watching") {
+        if (
+          existing.market_ticker === ref.market_ticker &&
+          existing.player === ref.player &&
+          near(existing.pre_mid, ref.pre_mid, 0.01) &&
+          near(existing.pre_ask, ref.pre_ask, 0.01) &&
+          existing.start_time === ref.start_time &&
+          existing.event_title === ref.event_title
+        ) {
+          continue;
+        }
+        existing.market_ticker = ref.market_ticker;
+        existing.player = ref.player;
+        existing.tour = ref.tour;
+        existing.event_title = ref.event_title;
+        existing.pre_mid = ref.pre_mid;
+        existing.pre_ask = ref.pre_ask;
+        existing.start_time = ref.start_time;
+        existing.recorded_at = stamp;
+        writes.push(
+          env.DB.prepare(
+            `UPDATE paper_addons SET market_ticker = ?, tour = ?, event_title = ?, player = ?,
+                pre_mid = ?, pre_ask = ?, start_time = ?, recorded_at = ?
+             WHERE id = ? AND status = 'watching'`
+          ).bind(
+            existing.market_ticker,
+            existing.tour,
+            existing.event_title,
+            existing.player,
+            existing.pre_mid,
+            existing.pre_ask,
+            existing.start_time,
+            stamp,
+            existing.id
+          )
+        );
+      }
+    } else if (existing && existing.status === "watching" && !isLive && ref && !inAddonBand(ref.pre_mid)) {
+      // The favorite left the 70-79c band before the match started.
+      paperAddonByEvent.delete(key);
+      writes.push(env.DB.prepare("DELETE FROM paper_addons WHERE id = ? AND status = 'watching'").bind(existing.id));
+    }
+  }
+  for (const watcher of paperAddonByEvent.values()) {
+    if (watcher.status !== "watching") continue;
+    const row = matchesByTicker.get(watcher.market_ticker);
+    if (!row) continue;
+    const trigger = paperAddonTrigger(watcher, row, now * 1000);
+    if (!trigger) continue;
+    Object.assign(watcher, trigger, { status: "triggered" });
+    writes.push(
+      env.DB.prepare(
+        `UPDATE paper_addons SET status = 'triggered', trigger_at = ?, trigger_ts = ?, trigger_minute = ?,
+            trigger_bid = ?, trigger_ask = ?, trigger_mid = ?, trigger_age = ?, fee = ?
+         WHERE id = ? AND status = 'watching'`
+      ).bind(
+        watcher.trigger_at,
+        watcher.trigger_ts,
+        watcher.trigger_minute,
+        watcher.trigger_bid,
+        watcher.trigger_ask,
+        watcher.trigger_mid,
+        watcher.trigger_age,
+        watcher.fee,
+        watcher.id
+      )
+    );
+    addLog(
+      "info",
+      `PAPER ADD-ON ${watcher.event_title || watcher.event_ticker}: YES ${watcher.player} pre ${watcher.pre_mid}c -> ` +
+        `ask ${watcher.trigger_ask}c at minute ${watcher.trigger_minute} (mid ${watcher.trigger_mid}c) | logging only, no bet`
+    );
+    paperTriggered += 1;
+  }
+
   // --- place paper bets ---
   let placed = 0;
   let livePlaced = 0;
@@ -1392,7 +1564,10 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   }
   lockReleased = true;
 
-  return { bot: next, summary: { placed, live_placed: livePlaced, settled, sold, legacy_closed: legacyClosed, enrich: null } };
+  return {
+    bot: next,
+    summary: { placed, live_placed: livePlaced, settled, sold, legacy_closed: legacyClosed, paper_triggered: paperTriggered, enrich: null },
+  };
   } finally {
     if (!lockReleased) {
       try {

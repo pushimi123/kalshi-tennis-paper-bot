@@ -6,6 +6,7 @@ import worker from "./worker.js";
 import { quote, skillFromFutures } from "./pricing.js";
 import { calibratedProb, evaluate, fitSkillWeight, itfDataReady } from "./model.js";
 import { annotateLive, kalshiLiveRow, liveScoreText, liveStatsFor, liveWindow } from "./livefeed.js";
+import { inAddonBand, paperAddonResult, paperAddonTrigger, prematchFavorite } from "./paper_addons.js";
 import { exitDecision } from "./trading.js";
 import { normalizeTournament, surfaceFor, tournamentFromRules } from "./context.js";
 import { skillAdjustment } from "./signals.js";
@@ -368,6 +369,65 @@ check(
   "a live high-favorite test bet stays at 1 contract regardless of depth",
   Boolean(liveHighBook) && liveHighBook.contracts === 1,
   JSON.stringify(liveHighBook)
+);
+
+// ------------------------------------------------- paper add-on log checks
+const addonStart = new Date(Date.now() + 2 * 3600 * 1000).toISOString();
+const addonRows = [
+  { ticker: "ADDON-A", event_ticker: "ADDON-E", player: "Fav One", event_title: "Fav One vs Dog Two", tour: "ATP", series: "KXATPMATCH", mid: 75, bid: 74, ask: 76, start_time: addonStart, live: false },
+  { ticker: "ADDON-B", event_ticker: "ADDON-E", player: "Dog Two", event_title: "Fav One vs Dog Two", tour: "ATP", series: "KXATPMATCH", mid: 25, bid: 24, ask: 26, start_time: addonStart, live: false },
+];
+const addonFav = prematchFavorite(addonRows);
+check(
+  "paper add-on picks the 70-79c pre-match favorite",
+  Boolean(addonFav) && addonFav.market_ticker === "ADDON-A" && addonFav.pre_mid === 75 && addonFav.pre_ask === 76 && inAddonBand(addonFav.pre_mid),
+  JSON.stringify(addonFav)
+);
+check(
+  "paper add-on ignores the wrong band and doubles",
+  !inAddonBand(69.9) && !inAddonBand(80) && inAddonBand(70) && inAddonBand(79.9) &&
+    prematchFavorite([
+      { ...addonRows[0], event_title: "Fav One / Dog Two vs Other / Pair", player: "Fav One / Dog Two" },
+      { ...addonRows[1], event_title: "Fav One / Dog Two vs Other / Pair", player: "Other / Pair" },
+    ]) === null,
+  ""
+);
+const addonWatcher = { ...addonFav, status: "watching" };
+const addonStartMs = Date.parse(addonStart);
+const addonLive = { ...addonRows[0], live: true, mid: 64, bid: 63, ask: 65, start_time: addonStart };
+check(
+  "paper add-on waits strictly more than 30 minutes",
+  paperAddonTrigger(addonWatcher, addonLive, addonStartMs + 30 * 60000) === null &&
+    paperAddonTrigger(addonWatcher, addonLive, addonStartMs + 30 * 60000 + 1000) !== null,
+  ""
+);
+const addonTrigger = paperAddonTrigger(addonWatcher, addonLive, addonStartMs + 40 * 60000);
+check(
+  "paper add-on triggers at a 10c drop while still a favorite and charges the fee",
+  Boolean(addonTrigger) &&
+    addonTrigger.trigger_ask === 65 &&
+    addonTrigger.trigger_mid === 64 &&
+    addonTrigger.trigger_minute === 40 &&
+    Math.abs(addonTrigger.fee - 0.02) < 1e-9,
+  JSON.stringify(addonTrigger)
+);
+check(
+  "paper add-on rejects a 9c drop, a mid below 50c, and a non-live row",
+  paperAddonTrigger(addonWatcher, { ...addonLive, mid: 65.5, ask: 66 }, addonStartMs + 40 * 60000) === null &&
+    paperAddonTrigger(addonWatcher, { ...addonLive, mid: 49, ask: 48 }, addonStartMs + 40 * 60000) === null &&
+    paperAddonTrigger(addonWatcher, { ...addonLive, live: false }, addonStartMs + 40 * 60000) === null,
+  ""
+);
+const addonTriggered = { ...addonWatcher, ...addonTrigger, status: "triggered" };
+const addonWin = paperAddonResult(addonTriggered, 1);
+const addonLoss = paperAddonResult(addonTriggered, 0);
+const addonMiss = paperAddonResult(addonWatcher, 1);
+check(
+  "paper add-on settles at 1 contract with the logged ask and fee",
+  addonWin.status === "settled" && Math.abs(addonWin.pnl - 0.33) < 1e-9 &&
+    addonLoss.status === "settled" && Math.abs(addonLoss.pnl + 0.67) < 1e-9 &&
+    addonMiss.status === "no_trigger" && addonMiss.pnl === null,
+  JSON.stringify({ addonWin, addonLoss, addonMiss })
 );
 
 const skills = skillFromFutures([
