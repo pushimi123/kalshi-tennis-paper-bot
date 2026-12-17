@@ -37,8 +37,8 @@ async function getFeed(env, options = {}) {
 const LIVE_MATCH_FIELDS = [
   "ticker", "event_ticker", "event_title", "tour", "series", "player", "country",
   "status", "bid", "ask", "mid", "last", "volume", "open_interest", "live",
-  "live_score", "live_source", "start_time", "close_time", "bid_depth", "ask_depth",
-  "swing_5m", "surface",
+  "live_score", "live_source", "live_stats", "match_status", "start_time", "close_time",
+  "bid_depth", "ask_depth", "swing_5m", "surface",
 ];
 const LIVE_FUTURES_FIELDS = [
   "ticker", "event_ticker", "event_title", "tour", "player", "bid", "ask",

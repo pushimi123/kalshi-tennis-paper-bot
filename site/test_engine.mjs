@@ -5,7 +5,7 @@ import { rmSync } from "node:fs";
 import worker from "./worker.js";
 import { quote, skillFromFutures } from "./pricing.js";
 import { calibratedProb, evaluate, fitSkillWeight, itfDataReady } from "./model.js";
-import { annotateLive, kalshiLiveRow, liveScoreText, liveWindow } from "./livefeed.js";
+import { annotateLive, kalshiLiveRow, liveScoreText, liveStatsFor, liveWindow } from "./livefeed.js";
 import { exitDecision } from "./trading.js";
 import { normalizeTournament, surfaceFor, tournamentFromRules } from "./context.js";
 import { skillAdjustment } from "./signals.js";
@@ -253,6 +253,115 @@ check(
   "Kalshi live data marks the match live with the score",
   kalshiCountsTest.live_events === 1 && kalshiRowsTest[0].live === true && kalshiRowsTest[0].live_source === "kalshi" && kalshiRowsTest[0].live_score.startsWith("3-6 6-6"),
   JSON.stringify({ counts: kalshiCountsTest, row: kalshiRowsTest[0] })
+);
+const kalshiStatsEntry = {
+  milestone_id: "ms2",
+  type: "tennis_tournament_singles",
+  details: {
+    status: "started",
+    match_status: "1st_set",
+    competitor1_id: "c1",
+    competitor2_id: "c2",
+    competitor1_round_scores: [{ outcome: "winner", score: 6 }, { outcome: "ongoing", score: 3 }],
+    competitor2_round_scores: [{ outcome: "loser", score: 4 }, { outcome: "ongoing", score: 2 }],
+    competitor1_overall_score: 1,
+    competitor2_overall_score: 0,
+    competitor1_current_round_score: 30,
+    competitor2_current_round_score: 40,
+    server: "c2",
+    advantage: "",
+    competitor1_statistics: {
+      aces: 3, double_faults: 1, first_serve_successful: 10, first_serve_points_won: 8,
+      second_serve_successful: 5, second_serve_points_won: 3, service_points_won: 11,
+      service_points_lost: 4, points_won: 20, breakpoints_won: 1, total_breakpoints: 2, games_won: 9,
+    },
+    competitor2_statistics: {
+      aces: 1, double_faults: 2, first_serve_successful: 12, first_serve_points_won: 7,
+      second_serve_successful: 4, second_serve_points_won: 2, service_points_won: 9,
+      service_points_lost: 6, points_won: 18, breakpoints_won: 0, total_breakpoints: 1, games_won: 6,
+    },
+  },
+};
+const kalshiStatsRow = kalshiLiveRow(
+  kalshiStatsEntry,
+  new Map([["c1", "John Smith"], ["c2", "Alex Jones"]]),
+  { id: "ms2", title: "John Smith vs Alex Jones", details: { status: "started" } }
+);
+check(
+  "Kalshi live data reads current points and match stats",
+  Boolean(kalshiStatsRow) &&
+    kalshiStatsRow.score.points[0] === 30 &&
+    kalshiStatsRow.score.points[1] === 40 &&
+    kalshiStatsRow.stats &&
+    kalshiStatsRow.stats.p1.aces === 3 &&
+    kalshiStatsRow.stats.p2.double_faults === 2 &&
+    liveScoreText(kalshiStatsRow, "John Smith") === "6-4 3-2 (30-40)" &&
+    liveScoreText(kalshiStatsRow, "Alex Jones") === "4-6 2-3 (40-30) · serve" &&
+    liveStatsFor(kalshiStatsRow, "John Smith").aces === 3 &&
+    liveStatsFor(kalshiStatsRow, "Alex Jones").aces === 1,
+  JSON.stringify({ row: kalshiStatsRow, p1: liveScoreText(kalshiStatsRow, "John Smith"), p2: liveScoreText(kalshiStatsRow, "Alex Jones") })
+);
+const startedRowsTest = [
+  { event_ticker: "K-TEST2", player: "John Smith", close_time: new Date(Date.now() + 30 * 60 * 1000).toISOString(), series: "KXTEST", milestone_status: "live" },
+  { event_ticker: "K-TEST2", player: "Alex Jones", close_time: new Date(Date.now() + 30 * 60 * 1000).toISOString(), series: "KXTEST", milestone_status: "live" },
+];
+const startedCountsTest = annotateLive(
+  startedRowsTest,
+  [],
+  nowSec,
+  new Map([["K-TEST2", { ...kalshiStatsRow, event_ticker: "K-TEST2" }]])
+);
+check(
+  "a live match with Kalshi status started still shows points and stats",
+  startedCountsTest.live_events === 1 &&
+    startedRowsTest[0].live === true &&
+    startedRowsTest[0].live_score === "6-4 3-2 (30-40)" &&
+    startedRowsTest[0].live_stats &&
+    startedRowsTest[0].live_stats.aces === 3 &&
+    startedRowsTest[1].live_score === "4-6 2-3 (40-30) · serve" &&
+    startedRowsTest[1].live_stats.double_faults === 2,
+  JSON.stringify({ counts: startedCountsTest, row: startedRowsTest[0] })
+);
+const notStartedEntry = {
+  ...kalshiStatsEntry,
+  details: {
+    ...kalshiStatsEntry.details,
+    status: "not_started",
+    match_status: "not_started",
+    competitor1_round_scores: [],
+    competitor2_round_scores: [],
+    competitor1_overall_score: 0,
+    competitor2_overall_score: 0,
+    competitor1_current_round_score: 0,
+    competitor2_current_round_score: 0,
+    competitor1_statistics: { games_won: 0 },
+    competitor2_statistics: { games_won: 0 },
+  },
+};
+const notStartedRow = kalshiLiveRow(
+  notStartedEntry,
+  new Map([["c1", "John Smith"], ["c2", "Alex Jones"]]),
+  { id: "ms3", title: "John Smith vs Alex Jones", details: { status: "not_started" } }
+);
+const notStartedRows = [
+  { event_ticker: "K-TEST3", player: "John Smith", close_time: new Date(Date.now() + 30 * 60 * 1000).toISOString(), series: "KXTEST", milestone_status: "live" },
+  { event_ticker: "K-TEST3", player: "Alex Jones", close_time: new Date(Date.now() + 30 * 60 * 1000).toISOString(), series: "KXTEST", milestone_status: "live" },
+];
+const notStartedCounts = annotateLive(
+  notStartedRows,
+  [],
+  nowSec,
+  new Map([["K-TEST3", { ...notStartedRow, event_ticker: "K-TEST3" }]])
+);
+check(
+  "a not started Kalshi row shows no 0-0 score or empty stats",
+  notStartedRows[0].live === true &&
+    notStartedRows[0].live_score === null &&
+    notStartedRows[0].live_stats === null &&
+    notStartedRows[1].live_score === null &&
+    notStartedRows[1].live_stats === null &&
+    notStartedCounts.score_events === 0,
+  JSON.stringify({ counts: notStartedCounts, rows: notStartedRows })
 );
 const liveHighBook = evaluate({ ...liveHigh, bid: 89, ask: 92, mid: 91 }, 0.93, 100, { live: true, depths: { yes: 2, no: 100 } });
 check(

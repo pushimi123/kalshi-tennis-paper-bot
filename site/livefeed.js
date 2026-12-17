@@ -20,6 +20,7 @@ export const LIVE_API_BASE = "https://api.livetennisapi.com/api/public/v1";
 
 const LIVE_STATUSES = new Set(["live", "in_progress", "inprogress"]);
 const DONE_STATUSES = new Set(["finished", "closed", "ended", "completed", "final", "cancelled", "canceled"]);
+const NOT_STARTED_STATUSES = new Set(["not_started", "scheduled", "upcoming", "pre_match"]);
 
 // Is the match in its live window? A live score source can keep a long match
 // live up to LIVE_MAX_MINUTES_AFTER past its expected end. A known start time
@@ -134,6 +135,39 @@ export function indexLiveFeed(rows) {
   return map;
 }
 
+// Keep only the live match stats the board shows, so cached rows stay small.
+const LIVE_STAT_FIELDS = [
+  "aces",
+  "double_faults",
+  "first_serve_successful",
+  "first_serve_points_won",
+  "second_serve_successful",
+  "second_serve_points_won",
+  "service_points_won",
+  "service_points_lost",
+  "points_won",
+  "breakpoints_won",
+  "total_breakpoints",
+  "games_won",
+  "service_games_won",
+  "max_points_in_a_row",
+  "tiebreaks_won",
+];
+
+export function compactLiveStats(stats) {
+  if (!stats || typeof stats !== "object") return null;
+  const out = {};
+  let any = false;
+  for (const field of LIVE_STAT_FIELDS) {
+    const value = Number(stats[field]);
+    if (Number.isFinite(value)) {
+      out[field] = value;
+      any = true;
+    }
+  }
+  return any ? out : null;
+}
+
 // One Kalshi live_data entry -> the compact row shape used by the board.
 // Competitor IDs come from the market custom strike and the milestone.
 export function kalshiLiveRow(entry, namesById = new Map(), milestone = null) {
@@ -158,7 +192,25 @@ export function kalshiLiveRow(entry, namesById = new Map(), milestone = null) {
     : null;
   const server = details.server && details.server === c1 ? 1 : details.server && details.server === c2 ? 2 : null;
   const advantage = details.advantage && details.advantage === c1 ? 1 : details.advantage && details.advantage === c2 ? 2 : null;
-  const score = games1.length || games2.length ? { games: [games1, games2], tiebreak, server } : null;
+  const setsRaw = [details.competitor1_overall_score, details.competitor2_overall_score];
+  const sets = setsRaw.every((value) => value !== undefined && value !== null && value !== "" && Number.isFinite(Number(value)))
+    ? setsRaw.map((value) => Number(value))
+    : null;
+  const pointsRaw = [details.competitor1_current_round_score, details.competitor2_current_round_score];
+  const pointsValid = pointsRaw.every((value) => value !== undefined && value !== null && value !== "" && Number.isFinite(Number(value)));
+  const points = pointsValid ? pointsRaw.map((value) => Number(value)) : null;
+  const showPoints = Boolean(points && (points[0] > 0 || points[1] > 0 || advantage));
+  const stats1 = compactLiveStats(details.competitor1_statistics);
+  const stats2 = compactLiveStats(details.competitor2_statistics);
+  const score = games1.length || games2.length || showPoints
+    ? {
+        sets,
+        games: games1.length || games2.length ? [games1, games2] : null,
+        points: showPoints ? points : null,
+        tiebreak,
+        server,
+      }
+    : null;
   return {
     id: entry.milestone_id || (milestone && milestone.id) || null,
     status: details.status || msDetails.status || null,
@@ -167,6 +219,7 @@ export function kalshiLiveRow(entry, namesById = new Map(), milestone = null) {
     p2,
     score,
     advantage,
+    stats: stats1 || stats2 ? { p1: stats1, p2: stats2 } : null,
     round: msDetails.round || null,
     tournament: msDetails.tournament_name || null,
     best_of: msDetails.best_of ?? null,
@@ -221,6 +274,13 @@ export function liveScoreText(feed, player) {
   return line.trim().slice(0, 48);
 }
 
+// The compact live stats for one player, from the Kalshi live data row.
+export function liveStatsFor(feed, player) {
+  if (!feed || !feed.stats) return null;
+  const p1IsMe = nameSig(feed.p1) === nameSig(player);
+  return p1IsMe ? feed.stats.p1 || null : feed.stats.p2 || null;
+}
+
 // Mark every match row live or not, and attach the score line when available.
 // Kalshi live data by event ticker is the primary source; the external score
 // feed and the clock window are the fallbacks.
@@ -231,6 +291,7 @@ export function annotateLive(rows, feedRows, nowSeconds, kalshiByEvent = null) {
     row.live = false;
     row.live_source = null;
     row.live_score = null;
+    row.live_stats = null;
     row.match_status = null;
     const key = row.event_ticker || `${row.player}|${row.close_time}`;
     if (!byEvent.has(key)) byEvent.set(key, []);
@@ -254,9 +315,16 @@ export function annotateLive(rows, feedRows, nowSeconds, kalshiByEvent = null) {
     const kalshiLive = Boolean(kalshi && LIVE_STATUSES.has(kalshiStatus));
     const kalshiDone = Boolean(kalshi && DONE_STATUSES.has(kalshiStatus));
     const feedLive = kalshiLive || milestoneLive || externalLive;
-    const scoreRow = kalshiLive ? kalshi : externalLive ? external : null;
+    // Kalshi live data also carries the score while the status is "started",
+    // so use it whenever it has started and is not finished, even if the match
+    // is only live through the milestone, the start time or the clock window.
+    // "not_started" rows carry empty 0-0 scores and zeroed stats, so skip them.
+    const kalshiNotStarted =
+      NOT_STARTED_STATUSES.has(kalshiStatus) || String((kalshi && kalshi.match_status) || "").toLowerCase() === "not_started";
+    const kalshiScoreRow = kalshi && !kalshiDone && !kalshiNotStarted ? kalshi : null;
+    const scoreRow = kalshiScoreRow || (externalLive ? external : null);
     if (kalshiLive) kalshiEvents += 1;
-    if (scoreRow) scoreEvents += 1;
+    let groupHasScore = false;
     let anyLive = false;
     for (const row of group) {
       let live = false;
@@ -280,10 +348,13 @@ export function annotateLive(rows, feedRows, nowSeconds, kalshiByEvent = null) {
       row.live = live;
       row.live_source = source;
       row.live_score = live && scoreRow ? liveScoreText(scoreRow, row.player) || null : null;
+      row.live_stats = live && kalshiScoreRow ? liveStatsFor(kalshiScoreRow, row.player) : null;
       row.match_status = live && kalshi ? kalshi.match_status || null : null;
+      if (row.live_score || row.live_stats) groupHasScore = true;
       if (row.live) anyLive = true;
     }
     if (anyLive) liveEvents += 1;
+    if (groupHasScore) scoreEvents += 1;
   }
   const liveRows = (rows || []).filter((row) => row.live);
   return {

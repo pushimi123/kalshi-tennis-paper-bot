@@ -2,7 +2,7 @@
 import { $, fmtEdge, fmtMoney, fmtPct, fmtSigned, trendClass } from "./dash-format.js?v=2";
 import { renderCalibration, renderChart } from "./dash-charts.js?v=2";
 import { renderContext, renderHistory, renderLog, renderMatchups, renderNews, renderOpenBets, renderWatchlist } from "./dash-tables.js?v=3";
-import { refreshLive, renderStatus } from "./dash-live.js?v=3";
+import { refreshLive, renderStatus } from "./dash-live.js?v=5";
 
 function render(state) {
   const bank = state.bankroll;
