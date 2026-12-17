@@ -48,7 +48,7 @@ import {
   round,
   settingStatement,
 } from "./db.js";
-import { surfaceFor } from "./context.js";
+import { surfaceFor, tournamentFromRules } from "./context.js";
 import { groupEvents } from "./feed.js";
 import { budgetLeft, getJson, MAX_CALLS, resetCalls, setOutboundReserve } from "./kalshi.js";
 import { annotateLive, fetchLiveMatches, kalshiLiveRow, liveBetReady, seriesHasLiveWindow } from "./livefeed.js";
@@ -61,7 +61,7 @@ const SERIES_TTL = 180;
 const EMPTY_SERIES_TTL = 3600; // quiet rotation refreshes empty series about every 20 min
 const FUTURES_TTL = 300;
 const SERIES_LIST_TTL = 6 * 3600;
-const MODEL_CACHE_MS = 30000;
+const MODEL_CACHE_MS = 5 * 60 * 1000;
 const MAX_FEED_REFRESH = 4;
 const SEED_RETRY = 120;
 const SETTLE_SERIES_PER_STEP = 3;
@@ -240,6 +240,49 @@ function eventMilestoneMap(milestones, events) {
   return map;
 }
 
+// Keep only what the engine reads, so series_cache stays small. A raw Kalshi
+// market carries long rules text on every row; the cache stores only the
+// parsed tournament name and the price fields.
+export function compactMarket(market) {
+  if (!market) return null;
+  const row = {
+    ticker: market.ticker,
+    event_ticker: market.event_ticker,
+    status: market.status,
+    yes_sub_title: market.yes_sub_title,
+    no_sub_title: market.no_sub_title,
+    title: market.title,
+    yes_bid_dollars: market.yes_bid_dollars,
+    yes_ask_dollars: market.yes_ask_dollars,
+    no_ask_dollars: market.no_ask_dollars,
+    last_price_dollars: market.last_price_dollars,
+    volume_fp: market.volume_fp,
+    volume_24h_fp: market.volume_24h_fp,
+    open_interest_fp: market.open_interest_fp,
+    yes_bid_size_fp: market.yes_bid_size_fp,
+    yes_ask_size_fp: market.yes_ask_size_fp,
+    expected_expiration_time: market.expected_expiration_time,
+    close_time: market.close_time,
+    occurrence_datetime: market.occurrence_datetime,
+    _tournament_name:
+      market._tournament_name || tournamentFromRules(market.rules_primary || market.rules || ""),
+    _competition: market._competition,
+    _milestone_id: market._milestone_id,
+    _milestone_title: market._milestone_title,
+    _start_time: market._start_time || market.occurrence_datetime,
+    _milestone_status: market._milestone_status,
+    _round: market._round,
+    _tournament: market._tournament,
+    _best_of: market._best_of,
+    _competitor_id:
+      market._competitor_id || (market.custom_strike && market.custom_strike.tennis_competitor) || null,
+  };
+  for (const key of Object.keys(row)) {
+    if (row[key] === null || row[key] === undefined) delete row[key];
+  }
+  return row;
+}
+
 // Flatten nested event markets and attach milestone and event metadata.
 function eventMarkets(page) {
   const events = page.events || [];
@@ -252,18 +295,20 @@ function eventMarkets(page) {
     const competition = (event.product_metadata && event.product_metadata.competition) || null;
     for (const market of event.markets || []) {
       if (market.status !== "active") continue;
-      markets.push({
-        ...market,
-        _competition: competition,
-        _milestone_id: ms ? ms.id : null,
-        _milestone_title: ms ? ms.title || "" : "",
-        _start_time: ms ? ms.start_date : null,
-        _milestone_status: msDetails.status || null,
-        _round: msDetails.round || null,
-        _tournament: msDetails.tournament_name || null,
-        _best_of: msDetails.best_of ?? null,
-        _competitor_id: (market.custom_strike && market.custom_strike.tennis_competitor) || null,
-      });
+      markets.push(
+        compactMarket({
+          ...market,
+          _competition: competition,
+          _milestone_id: ms ? ms.id : null,
+          _milestone_title: ms ? ms.title || "" : "",
+          _start_time: ms ? ms.start_date : null,
+          _milestone_status: msDetails.status || null,
+          _round: msDetails.round || null,
+          _tournament: msDetails.tournament_name || null,
+          _best_of: msDetails.best_of ?? null,
+          _competitor_id: (market.custom_strike && market.custom_strike.tennis_competitor) || null,
+        })
+      );
     }
   }
   return markets;
@@ -1575,10 +1620,14 @@ export async function buildLive(env, options = {}) {
       }
       try {
         const page = await getJson("/markets", { series_ticker: ticker, status: "open", limit: 200 });
-        const markets = (page.markets || []).filter((market) => market.status === "active").map((market) => ({
-          ...market,
-          _competitor_id: (market.custom_strike && market.custom_strike.tennis_competitor) || null,
-        }));
+        const markets = (page.markets || [])
+          .filter((market) => market.status === "active")
+          .map((market) =>
+            compactMarket({
+              ...market,
+              _competitor_id: (market.custom_strike && market.custom_strike.tennis_competitor) || null,
+            })
+          );
         saveCache(`series/${ticker}`, markets);
         refreshed += 1;
       } catch (fallbackErr) {

@@ -66,7 +66,7 @@ function renderMatches(data) {
       const names = group.map((row) => row.player).filter(Boolean).slice(0, 2).join(" vs ");
       return (
         `<tr class="group"><td colspan="10">${escapeHtml(names || "match")} · ${escapeHtml(head.tour)}` +
-        `${head.series ? " · " + escapeHtml(head.series) : ""}${head.matchup && head.matchup.surface ? " · " + escapeHtml(head.matchup.surface) : ""}${group.some((row) => row.live) ? " · LIVE" : ""}${head.start_time ? " · start " + fmtDate(head.start_time) : ""} · closes ${fmtDate(head.close_time)}</td></tr>` +
+        `${head.series ? " · " + escapeHtml(head.series) : ""}${head.surface ? " · " + escapeHtml(head.surface) : ""}${group.some((row) => row.live) ? " · LIVE" : ""}${head.start_time ? " · start " + fmtDate(head.start_time) : ""} · closes ${fmtDate(head.close_time)}</td></tr>` +
         group
           .map(
             (row) => `<tr>
@@ -137,7 +137,15 @@ function renderFutures(data) {
   table.innerHTML = `<thead><tr><th>Player</th><th class="right">Bid</th><th class="right">Ask</th><th class="right">Mid</th><th class="right">Last</th><th class="right">Volume</th><th>Closes</th></tr></thead><tbody>${body}</tbody>`;
 }
 
+const BOARD_POLL_ACTIVE_MS = 60000;
+const BOARD_POLL_HIDDEN_MS = 300000;
+let boardTimer = null;
+
 async function refresh() {
+  if (boardTimer) {
+    clearTimeout(boardTimer);
+    boardTimer = null;
+  }
   try {
     const res = await fetch("/api/live", { cache: "no-store" });
     const data = await res.json();
@@ -149,8 +157,12 @@ async function refresh() {
   } catch (err) {
     setStatus(false, `cannot reach Kalshi (${err.message})`);
   } finally {
-    setTimeout(refresh, document.hidden ? 60000 : 20000);
+    boardTimer = setTimeout(refresh, document.hidden ? BOARD_POLL_HIDDEN_MS : BOARD_POLL_ACTIVE_MS);
   }
 }
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) refresh();
+});
 
 refresh();

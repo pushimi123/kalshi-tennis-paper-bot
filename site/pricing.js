@@ -79,7 +79,8 @@ export function quote(market) {
     // end, so the live window and the settlement sweep see the real time.
     close_time: market.expected_expiration_time || market.close_time || null,
     // The tournament name sits in the rules text: it gives the court surface.
-    tournament: tournamentFromRules(market.rules_primary || market.rules || ""),
+    // Cached rows store the parsed name to keep the cache small.
+    tournament: market._tournament_name || tournamentFromRules(market.rules_primary || market.rules || ""),
     // Kalshi event milestones and structured targets.
     start_time: market._start_time || market.occurrence_datetime || null,
     milestone_id: market._milestone_id || null,

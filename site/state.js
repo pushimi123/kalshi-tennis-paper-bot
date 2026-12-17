@@ -29,6 +29,53 @@ import {
 import { all, botSettings, ensureSchema, log, many, nowIso, round } from "./db.js";
 import { SOURCES } from "./external.js";
 
+// Dashboard matchup rows only show a few fields. Keep them compact so
+// /api/state stays small and each poll sends less JSON.
+function compactSide(side) {
+  if (!side) return null;
+  const serve = (side.serve && side.serve.overall) || {};
+  const form = side.form || {};
+  const news = side.news || [];
+  return {
+    name: side.name,
+    rank: side.rank,
+    rank_points: side.rank_points,
+    country: side.country,
+    age: side.age,
+    height: side.height,
+    hand: side.hand,
+    overall: side.overall,
+    surface_record: side.surface_record,
+    serve: {
+      overall: {
+        serve_points_pct: serve.serve_points_pct ?? null,
+        first_in_pct: serve.first_in_pct ?? null,
+        bp_saved_pct: serve.bp_saved_pct ?? null,
+        games_per_match: serve.games_per_match ?? null,
+      },
+    },
+    form: { string: form.string || null },
+    rest_days: side.rest_days,
+    matches_14d: side.matches_14d,
+    injury: Boolean(side.injury),
+    news: news.length
+      ? news.slice(0, 1).map((item) => ({ kind: item.kind, headline: item.headline, link: item.link || null, ts: item.ts }))
+      : [],
+    signals: side.signals || [],
+    adjust: side.adjust,
+  };
+}
+
+function compactMatchup(matchup) {
+  if (!matchup) return null;
+  return {
+    surface: matchup.surface || null,
+    me: compactSide(matchup.me),
+    opp: compactSide(matchup.opp),
+    h2h: matchup.h2h || { me: 0, opp: 0, total: 0 },
+  };
+}
+
 export async function buildState(env, data) {
   if (!env || !env.DB) return { error: "No database: set the DATABASE_URL secret for this site" };
   await ensureSchema(env);
@@ -58,7 +105,7 @@ export async function buildState(env, data) {
     ["SELECT market_ticker, market_price FROM predictions", []],
     ["SELECT balance FROM ledger ORDER BY id DESC LIMIT 1", []],
     ["SELECT model_prob, market_price, market_prob, outcome FROM predictions WHERE outcome IS NOT NULL AND model_prob IS NOT NULL", []],
-    ["SELECT ts, equity FROM snapshots ORDER BY id DESC LIMIT 400", []],
+    ["SELECT ts, equity FROM snapshots ORDER BY id DESC LIMIT 200", []],
     [
       `SELECT market_ticker, event_title, tour, player, model_prob, market_price, close_time, updated_at
        FROM predictions WHERE outcome IS NULL AND model_prob IS NOT NULL AND market_price IS NOT NULL
@@ -66,7 +113,7 @@ export async function buildState(env, data) {
       [],
     ],
     ["SELECT COUNT(*) AS n FROM predictions", []],
-    ["SELECT ts, level, message FROM log ORDER BY id DESC LIMIT 80", []],
+    ["SELECT ts, level, message FROM log ORDER BY id DESC LIMIT 40", []],
     [
       "SELECT AVG((model_prob - outcome) * (model_prob - outcome)) AS brier, AVG((COALESCE(market_prob, market_price / 100.0) - outcome) * (COALESCE(market_prob, market_price / 100.0) - outcome)) AS market_brier, COUNT(*) AS n FROM predictions WHERE outcome IS NOT NULL AND model_prob IS NOT NULL AND market_price IS NOT NULL",
       [],
@@ -92,7 +139,7 @@ export async function buildState(env, data) {
 
   const closedStatus = (status) => status === "settled" || status === "sold" || status === "void";
   const openBets = bets.filter((bet) => bet.status === "open");
-  const settledBets = bets.filter((bet) => closedStatus(bet.status)).slice(0, 200);
+  const settledBets = bets.filter((bet) => closedStatus(bet.status)).slice(0, 100);
   const marks = new Map((data.matches || []).map((row) => [row.ticker, row.mid]));
   const stored = new Map(storedRows.map((row) => [row.market_ticker, row.market_price]));
 
@@ -256,7 +303,7 @@ export async function buildState(env, data) {
       mid: row.mid === undefined ? null : row.mid,
       signals: row.signals || "",
       adj: Number(row.adj) || 0,
-      matchup: row.matchup,
+      matchup: compactMatchup(row.matchup),
     }));
 
   const enrich = {

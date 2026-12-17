@@ -2,7 +2,7 @@
 import { $, fmtEdge, fmtMoney, fmtPct, fmtSigned, trendClass } from "./dash-format.js?v=2";
 import { renderCalibration, renderChart } from "./dash-charts.js?v=2";
 import { renderContext, renderHistory, renderLog, renderMatchups, renderNews, renderOpenBets, renderWatchlist } from "./dash-tables.js?v=2";
-import { refreshLive, renderStatus } from "./dash-live.js?v=2";
+import { refreshLive, renderStatus } from "./dash-live.js?v=3";
 
 function render(state) {
   const bank = state.bankroll;
@@ -91,7 +91,15 @@ function render(state) {
   }
 }
 
+const POLL_ACTIVE_MS = 60000;
+const POLL_HIDDEN_MS = 300000;
+let stateTimer = null;
+
 async function refresh() {
+  if (stateTimer) {
+    clearTimeout(stateTimer);
+    stateTimer = null;
+  }
   try {
     const res = await fetch("/api/state", { cache: "no-store" });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -100,9 +108,13 @@ async function refresh() {
     $("liveText").textContent = "cannot reach bot";
     $("liveState").querySelector(".dot").className = "dot bad";
   } finally {
-    setTimeout(refresh, document.hidden ? 30000 : 10000);
+    stateTimer = setTimeout(refresh, document.hidden ? POLL_HIDDEN_MS : POLL_ACTIVE_MS);
   }
 }
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) refresh();
+});
 
 $("pauseBtn").addEventListener("click", async () => {
   const paused = $("pauseBtn").textContent === "Pause";

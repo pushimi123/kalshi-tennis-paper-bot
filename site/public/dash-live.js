@@ -69,7 +69,7 @@ export function renderLive(data) {
     matchEmpty.hidden = false;
     matchEmpty.innerHTML =
       `<strong>Kalshi returned 0 active tennis match markets.</strong> The bot watched ${counts.series_total || 0} tennis series. ` +
-      `It polls again every 15s and prices matches as soon as they are listed.`;
+      `It polls again every 60s and prices matches as soon as they are listed.`;
   } else {
     matchEmpty.hidden = true;
     const byEvent = new Map();
@@ -107,7 +107,15 @@ export function renderLive(data) {
   }
 }
 
+const LIVE_POLL_ACTIVE_MS = 60000;
+const LIVE_POLL_HIDDEN_MS = 300000;
+let liveTimer = null;
+
 export async function refreshLive() {
+  if (liveTimer) {
+    clearTimeout(liveTimer);
+    liveTimer = null;
+  }
   try {
     const res = await fetch("/api/live", { cache: "no-store" });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -115,9 +123,13 @@ export async function refreshLive() {
   } catch (err) {
     $("liveMeta").textContent = `cannot reach Kalshi feed (${err.message})`;
   } finally {
-    setTimeout(refreshLive, document.hidden ? 60000 : 15000);
+    liveTimer = setTimeout(refreshLive, document.hidden ? LIVE_POLL_HIDDEN_MS : LIVE_POLL_ACTIVE_MS);
   }
 }
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) refreshLive();
+});
 
 export function renderStatus(state) {
   const live = $("liveState");

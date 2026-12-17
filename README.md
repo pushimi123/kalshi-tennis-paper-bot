@@ -302,7 +302,8 @@ the live price board is `site/public/board.html`.
 - Pause / resume, activity log, CSV export of bets and predictions.
 - **Live Kalshi data** card: current bid, ask, mid, last price, volume, open interest and
   model probability for every active tennis match market, plus the tournament markets.
-  `GET /api/live` returns the same JSON.
+  `GET /api/live` returns a compact JSON feed for the board and card. Add `?full=1`
+  for the full rows with the two-player matchup object.
 - The card and the engine call the same function (`app/pricing.py` locally,
   `site/pricing.js` on the site) to read prices and to make model probabilities, so the
   two can never show different numbers for one market.
@@ -469,8 +470,14 @@ Sites has no cron, so the published engine is driven from outside:
 - `.github/workflows/tick.yml` calls `GET /api/tick` every 5 minutes. GitHub can delay
   a schedule, and it turns the schedule off after 60 days of repo inactivity; open the
   Actions tab and re-enable it if that happens.
-- The dashboard polls `/api/state` every 10 seconds and the live card polls `/api/live`
-  every 15 seconds. Each poll runs an engine step when the 55-second gate is open.
+- The dashboard polls `/api/state` every 60 seconds and the live card polls `/api/live`
+  every 60 seconds (every 5 minutes while the tab is hidden). The Worker shares one
+  in-flight feed between both routes and caches it for 45 seconds, so one load does
+  not build the feed twice. Each poll runs an engine step when the 55-second gate is open.
+- To cut Neon transfer, cached series rows keep only the fields the engine reads, the
+  model cache lasts 5 minutes, `/api/live` leaves out the full matchup rows,
+  `/api/state` trims its matchup, history, log and equity curve limits, and the
+  dashboard polls at the slower rate above.
 
 `/api/tick` returns the health object plus the priced, unrated and open market counts,
 so a pinger log shows coverage growing.

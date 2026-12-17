@@ -10,26 +10,88 @@ import { enrichStep } from "./external.js";
 import { buildLive } from "./live.js";
 import { buildState, exportCsv, health, setPaused } from "./state.js";
 
-const FEED_CACHE_MS = 20 * 1000;
+const FEED_CACHE_MS = 45 * 1000;
 
 // One feed for both routes: a dashboard load calls /api/state and /api/live together.
 let feedCache = { ts: 0, result: null };
+let feedInFlight = null;
 
 async function getFeed(env, options = {}) {
   const ttl = Number(env.FEED_CACHE_MS ?? FEED_CACHE_MS);
   const useCache = options.cache !== false;
   if (useCache && feedCache.result && Date.now() - feedCache.ts < ttl) return feedCache.result;
-  const result = await buildLive(env, options);
-  if (useCache) feedCache = { ts: Date.now(), result };
-  return result;
+  if (useCache && feedInFlight) return feedInFlight;
+  const pending = buildLive(env, options);
+  if (useCache) feedInFlight = pending;
+  try {
+    const result = await pending;
+    if (useCache) feedCache = { ts: Date.now(), result };
+    return result;
+  } finally {
+    if (useCache && feedInFlight === pending) feedInFlight = null;
+  }
+}
+
+// Small live feed for the dashboard and board. The full feed also carries the
+// two-player matchup object and extra fields; keep those on /api/live?full=1.
+const LIVE_MATCH_FIELDS = [
+  "ticker", "event_ticker", "event_title", "tour", "series", "player", "country",
+  "status", "bid", "ask", "mid", "last", "volume", "open_interest", "live",
+  "live_score", "live_source", "start_time", "close_time", "bid_depth", "ask_depth",
+  "swing_5m", "surface",
+];
+const LIVE_FUTURES_FIELDS = [
+  "ticker", "event_ticker", "event_title", "tour", "player", "bid", "ask",
+  "mid", "last", "volume", "open_interest", "close_time", "event_total",
+];
+const pick = (row, fields) => {
+  const out = {};
+  for (const field of fields) {
+    if (row[field] !== undefined && row[field] !== null) out[field] = row[field];
+  }
+  return out;
+};
+export function slimLive(data) {
+  const matches = (data.matches || []).map((row) => {
+    const out = pick(row, LIVE_MATCH_FIELDS);
+    // Keep the key even when unrated: clients filter on model_prob === null.
+    out.model_prob = row.model_prob === undefined ? null : row.model_prob;
+    if (!out.surface) {
+      const surface = row.surface || (row.matchup && row.matchup.surface) || null;
+      if (surface) out.surface = surface;
+    }
+    return out;
+  });
+  // The dashboard shows the top 5 markets per tournament. Send only those and
+  // keep the full event total for the group header.
+  const groups = new Map();
+  for (const row of data.futures || []) {
+    const key = row.event_title || "";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+  const futures = [];
+  for (const list of groups.values()) {
+    const total = list[0].event_total || list.length;
+    for (const row of list.slice(0, 5)) futures.push({ ...pick(row, LIVE_FUTURES_FIELDS), event_total: total });
+  }
+  return {
+    fetched_at: data.fetched_at,
+    source: data.source,
+    errors: (data.errors || []).slice(0, 3),
+    counts: data.counts || {},
+    matches,
+    futures,
+  };
 }
 
 const json = (body, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
 
 async function route(url, request, ctx, env) {
   if (url.pathname === "/api/live") {
-    const { data } = await getFeed(ctx);
-    return json(data);
+    // Same reserve as /api/state, so an in-flight feed is safe to share.
+    const { data } = await getFeed(ctx, { reserveAfter: 1 });
+    return json(url.searchParams.get("full") === "1" ? data : slimLive(data));
   }
   // External pinger: one engine step, so the bot trades with no visitor.
   if (url.pathname === "/api/tick") {

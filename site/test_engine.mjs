@@ -516,7 +516,7 @@ check(
 );
 check(
   "closed bet history is complete",
-  state.history.length === Math.min(state.bankroll.settled_bets, 200) &&
+    state.history.length === Math.min(state.bankroll.settled_bets, 100) &&
     state.history.every((bet) => ["settled", "sold", "void"].includes(bet.kind)) &&
     "clv_samples" in state.learning &&
     "clv_cents" in state.learning,
