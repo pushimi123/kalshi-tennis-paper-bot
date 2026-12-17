@@ -27,8 +27,6 @@ import {
   LOG_KEEP,
   MAX_OPEN_BETS,
   MODEL_VERSION,
-  PAPER_ADDON_BAND_MAX,
-  PAPER_ADDON_BAND_MIN,
   PAPER_ADDON_RULE,
   PREDICT_SECONDS,
   SEED_PAGES,
@@ -627,10 +625,18 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     if (row.event_ticker && !activeEvents.has(row.event_ticker)) entry.missing += 1;
   }
   const knownSeries = new Set((data.series || []).map((item) => item.ticker));
+  // Paper add-on watcher series must be swept too, even when they have no
+  // prediction or open bet left to keep them in the rotation.
+  const paperSeries = new Set(
+    [...paperAddonByEvent.values()]
+      .filter((row) => row.status === "watching" || row.status === "triggered")
+      .map((row) => prefixOf(row.event_ticker))
+      .filter(Boolean)
+  );
   // Open-bet series go first and use their own rotation. The rest rotate
   // separately, so an open bet can never fall behind optional series.
   const plan = planSettlementSeries({
-    series: [...knownSeries, ...stats.keys()],
+    series: [...knownSeries, ...stats.keys(), ...paperSeries],
     openBetSeries,
     stats,
     openCursor: next.open_settle_cursor,
@@ -681,7 +687,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
           const won = result.win >= 1 ? "won" : result.win <= 0 ? "lost" : `partial ${result.win}`;
           addLog(
             "info",
-            `PAPER ADD-ON SETTLED ${watcher.event_title || watcher.event_ticker}: ${String(watcher.side).toUpperCase()} ${watcher.player} ` +
+            `PAPER ADD-ON SETTLED ${watcher.event_title || watcher.event_ticker}: YES ${watcher.player} ` +
               `${won} at ${watcher.trigger_ask}c | paper P&L ${result.pnl >= 0 ? "+" : ""}$${Number(result.pnl).toFixed(2)} (no bet placed)`
           );
         }
@@ -1241,7 +1247,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     const existing = paperAddonByEvent.get(key);
     const ref = prematchFavorite(rows);
     const isLive = rows.some((row) => row.live);
-    const bandOk = ref && ref.pre_mid >= PAPER_ADDON_BAND_MIN && ref.pre_mid < PAPER_ADDON_BAND_MAX;
+    const bandOk = Boolean(ref) && inAddonBand(ref.pre_mid);
     if (bandOk && !isLive && ref.start_ms > now * 1000) {
       if (!existing) {
         const watcher = {
@@ -1251,31 +1257,18 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
           tour: ref.tour,
           event_title: ref.event_title,
           player: ref.player,
-          side: "yes",
           pre_mid: ref.pre_mid,
           pre_ask: ref.pre_ask,
           start_time: ref.start_time,
           recorded_at: stamp,
           status: "watching",
-          trigger_at: null,
-          trigger_ts: null,
-          trigger_minute: null,
-          trigger_bid: null,
-          trigger_ask: null,
-          trigger_mid: null,
-          trigger_age: null,
-          fee: null,
-          outcome: null,
-          win: null,
-          pnl: null,
-          settled_at: null,
         };
         paperAddonByEvent.set(key, watcher);
         writes.push(
           env.DB.prepare(
             `INSERT INTO paper_addons(rule, event_ticker, market_ticker, tour, event_title, player,
-                side, pre_mid, pre_ask, start_time, recorded_at, status)
-             VALUES (?, ?, ?, ?, ?, ?, 'yes', ?, ?, ?, ?, 'watching')`
+                pre_mid, pre_ask, start_time, recorded_at, status)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'watching')`
           ).bind(
             watcher.rule,
             watcher.event_ticker,
@@ -1307,11 +1300,10 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
         existing.pre_mid = ref.pre_mid;
         existing.pre_ask = ref.pre_ask;
         existing.start_time = ref.start_time;
-        existing.recorded_at = stamp;
         writes.push(
           env.DB.prepare(
             `UPDATE paper_addons SET market_ticker = ?, tour = ?, event_title = ?, player = ?,
-                pre_mid = ?, pre_ask = ?, start_time = ?, recorded_at = ?
+                pre_mid = ?, pre_ask = ?, start_time = ?
              WHERE id = ? AND status = 'watching'`
           ).bind(
             existing.market_ticker,
@@ -1321,7 +1313,6 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
             existing.pre_mid,
             existing.pre_ask,
             existing.start_time,
-            stamp,
             existing.id
           )
         );

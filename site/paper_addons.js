@@ -36,7 +36,6 @@ export function prematchFavorite(rows) {
     tour: fav.tour || (rows.find((row) => row.tour) || {}).tour || null,
     event_title: title || null,
     player: fav.player || null,
-    side: "yes",
     pre_mid: round(Number(fav.mid), 2),
     pre_ask: Number.isFinite(ask) && ask > 0 ? round(ask, 2) : null,
     start_time: startRaw,
@@ -67,7 +66,7 @@ export function paperAddonTrigger(watcher, row, nowMs) {
   if (!Number.isFinite(ask) || !(ask > 0 && ask < 100)) return null;
   if (!Number.isFinite(mid) || !(mid >= PAPER_ADDON_MIN_LIVE_MID)) return null;
   if (!(ask <= preMid - PAPER_ADDON_DROP_CENTS)) return null;
-  const fee = round(feeCents(ask, 1) / 100, 4);
+  const age = Number(row.series_age);
   return {
     trigger_at: iso(nowMs),
     trigger_ts: Math.floor(nowMs / 1000),
@@ -75,17 +74,14 @@ export function paperAddonTrigger(watcher, row, nowMs) {
     trigger_bid: Number.isFinite(bid) ? round(bid, 2) : null,
     trigger_ask: round(ask, 2),
     trigger_mid: round(mid, 2),
-    trigger_age:
-      row.series_age !== null && row.series_age !== undefined && Number.isFinite(Number(row.series_age))
-        ? Math.round(Number(row.series_age))
-        : null,
-    fee,
+    trigger_age: row.series_age === null || row.series_age === undefined || !Number.isFinite(age) ? null : Math.round(age),
+    fee: round(feeCents(ask, 1) / 100, 4),
   };
 }
 
 // Settle a watcher when the favorite's market gets a Kalshi result.
 // Untriggered watchers become no_trigger; triggered watchers get 1-contract
-// paper P&L at the logged ask plus fee.
+// paper P&L at the logged ask plus fee. The watcher always buys YES.
 export function paperAddonResult(watcher, yesValue) {
   const outcome = Number(yesValue);
   if (!Number.isFinite(outcome)) return null;
@@ -95,8 +91,7 @@ export function paperAddonResult(watcher, yesValue) {
   if (watcher.status !== "triggered") return null;
   const ask = Number(watcher.trigger_ask);
   if (!Number.isFinite(ask)) return null;
-  const win = watcher.side === "no" ? 1 - outcome : outcome;
   const fee = Number(watcher.fee);
-  const pnl = round(win - ask / 100 - (Number.isFinite(fee) ? fee : 0), 4);
-  return { status: "settled", outcome: round(outcome, 6), win: round(win, 6), pnl };
+  const pnl = round(outcome - ask / 100 - (Number.isFinite(fee) ? fee : 0), 4);
+  return { status: "settled", outcome: round(outcome, 6), win: round(outcome, 6), pnl };
 }
