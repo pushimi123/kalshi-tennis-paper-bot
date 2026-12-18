@@ -522,8 +522,13 @@ different on the site, and why:
 - **Exit policy tests.** `site/exits.js` compares hold-to-settlement with take
   profit at +15c, exit when the live model drops 12 points, and hold only while
   the model gives 80%+. It uses the bid for sells and charges both fees, so the
-  comparison is honest. Current bets still hold to settlement; early exits are
-  tested on paper first.
+  comparison is honest. `node site/backtest_exits.mjs` runs it on the 1-minute
+  Kalshi candle file (4,034 settled matches with candles, 3,938 live favorite
+  entries). Hold was least bad at -2.20c per contract; take profit was -3.29c,
+  model exit -3.77c, and hold only at 80%+ -3.72c. The same ranking held in
+  both halves of the sample. Entry at the high-favorite ask has negative edge,
+  so early exits do not fix a weak entry. Current bets still hold to
+  settlement; early exits are tested on paper first.
 
 - **Storage: Neon Postgres.** With the `DATABASE_URL` secret, every query goes to
   Neon over its HTTP SQL endpoint. A batch of writes is one HTTP transaction, so a
