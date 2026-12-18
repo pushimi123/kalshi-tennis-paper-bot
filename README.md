@@ -93,7 +93,8 @@ the secret it falls back to its D1 binding.
    for both players. The small negative edge limit lets the paper book build a
    larger sample while the model stays anchored to the market.
 4. **Stake** is flat 1 contract per bet (`FLAT_CONTRACTS`). At most 40 open bets
-   and one bet per match, pre-match or live. Pre-match bets leave $5 cash free
+   and one pre-match bet plus one live bet per match. A live bet can open on a
+   match that already has a pre-match bet. Pre-match bets leave $5 cash free
    (`LIVE_CASH_RESERVE`) so live bets can still open. `CLV` (closing line value)
    is recorded for each pre-match bet: the side mid price when the match goes live
    minus the entry price. Raise the stake only after 30 to 50 bets show positive
@@ -151,11 +152,11 @@ moves with the score. The bot bets in that window too.
   Journal work on exchange tennis shows that fast courtside traders take 60% to
   70% of the price reaction to a set, so the model bets do not trade quick swings
   or cash out winners early.
-- **Live swings and one bet per match.** In-play tennis prices swing hard on a
-  break of serve or a set. Earlier live bets could open on a match that already
-  had a position; pairs of opposite bets on the same match only profit from early
-  exits and lose the spread and fee when held. Now the bot opens one bet per
-  match, pre-match or live.
+- **Live swings and bet limits per match.** In-play tennis prices swing hard on a
+  break of serve or a set. The bot opens at most one pre-match bet and one live
+  bet per match, so a live bet can follow a pre-match bet on the same match. The
+  bets table keeps a unique index on `(market_ticker, is_live)`, and live bet
+  debits use their own ledger key (`bet:<ticker>:live`).
 - **Live scores from Kalshi.** Kalshi milestones and live data give the real match
   status and score, with no extra key. `GET /events?with_milestones=true` gives one
   milestone per match (start time, round, tournament, status).
@@ -203,7 +204,7 @@ months, series and both halves of the sample.
   `KXATPMATCH` and `KXWTAMATCH`. One contract, one candidate per match per cycle
   (the cheaper side if both sides signal), and max 25 open swing trades. A match
   that already has a model bet can still take a swing trade, but a market that
-  already has a bet is skipped (one bet per market ticker). The 10-minute swing
+  already has a swing trade is skipped. The 10-minute swing
   data must be fresh (`PAPER_SWING_MAX_SIGNAL_AGE_SECONDS`, 300 s). Uses the
   main paper bets book and ledger, so it shows on the dashboard; each bet is
   tagged with `model_version = PAPER_SWING_RULE`. The fee is charged on entry
@@ -451,8 +452,9 @@ so a retry cannot add a duplicate ledger row.
 6. Fit the skill weight on resolved predictions and price every open match with the
    same `quote()` and model as the board, then place paper bets: pre-match favorites
    priced 70c to 90c, model probability of 60% or more, net edge of -2c or more
-   after the Kalshi fee, flat 1 contract, at most 40 open bets, one bet per match,
-   any time before the match starts or while it is live. Live matches go first and
+   after the Kalshi fee, flat 1 contract, at most 40 open bets, one pre-match bet
+   plus one live bet per match, any time before the match starts or while it is
+   live. Live matches go first and
    pre-match bets leave $5 cash free for live bets. Record the closing line value
    of each pre-match bet.
 7. Write a bankroll snapshot and the activity log.

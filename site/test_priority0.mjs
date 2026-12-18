@@ -5,6 +5,7 @@ import { rmSync } from "node:fs";
 import {
   acquireCycleLock,
   all,
+  betEventKey,
   ensureSchema,
   ledgerStatement,
   postgresBatchSendCount,
@@ -273,6 +274,39 @@ const freshDb = (file) => {
     "settlement only updates an open bet once",
     Number(settleOne.meta.changes) === 1 && Number(settleTwo.meta.changes) === 0,
     JSON.stringify({ first: settleOne.meta.changes, second: settleTwo.meta.changes })
+  );
+}
+
+// --------------------------------------- pre-match and live bet on one market
+{
+  const env = freshDb("/tmp/site-priority0-market-live.db");
+  await ensureSchema(env);
+  const insert =
+    `INSERT OR IGNORE INTO bets(created_at, event_ticker, market_ticker, tour, event_title, player,
+      side, price, contracts, cost, fee, model_prob, edge, status, model_version, is_live)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)`;
+  const betArgs = ["2026-12-16T00:00:00Z", "KXTEST-2", "KXTEST-2-A", "ATP", "A vs B", "A", "yes", 0.75, 2, 1.5, 0.02, 0.8, 0.05, "calibrated-market-skill"];
+  const pre = await run(env, insert, [...betArgs, 0]);
+  const live = await run(env, insert, ["2026-12-16T01:00:00Z", ...betArgs.slice(1, 7), 0.85, 2, 1.7, 0.02, 0.9, 0.05, "calibrated-market-skill", 1]);
+  const dup = await run(env, insert, ["2026-12-16T02:00:00Z", ...betArgs.slice(1, 7), 0.85, 2, 1.7, 0.02, 0.9, 0.05, "calibrated-market-skill", 1]);
+  check(
+    "bets allow a pre-match bet and a live bet on the same market",
+    Number(pre.meta.changes) === 1 && Number(live.meta.changes) === 1 && Number(dup.meta.changes) === 0,
+    JSON.stringify({ pre: pre.meta.changes, live: live.meta.changes, dup: dup.meta.changes })
+  );
+  const rows = await all(env, "SELECT * FROM bets ORDER BY id");
+  const keys = rows.map((row) => betEventKey(row.market_ticker, row.is_live));
+  const plan = rebuildLedger({ bets: rows });
+  check(
+    "pre-match and live bets on one market keep separate ledger keys and balanced cash",
+    keys.length === 2 &&
+      keys[0] === "bet:KXTEST-2-A" &&
+      keys[1] === "bet:KXTEST-2-A:live" &&
+      new Set(keys).size === 2 &&
+      plan.rows.length === 2 &&
+      plan.rows.every((row) => row.kind === "bet") &&
+      plan.finalCash === 16.76,
+    JSON.stringify({ keys, rows: plan.rows.length, cash: plan.finalCash })
   );
 }
 

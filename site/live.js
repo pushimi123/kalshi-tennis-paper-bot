@@ -55,6 +55,7 @@ import {
 import {
   acquireCycleLock,
   all,
+  betEventKey,
   botSettings,
   ensureSchema,
   ledgerStatement,
@@ -1734,6 +1735,15 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   let swingOpened = 0;
   const usedEvents = new Set(betRows.map((bet) => bet.event_ticker));
   const betMarkets = new Set(betRows.map((bet) => bet.market_ticker));
+  const betMarketLive = new Set(
+    betRows.map((bet) => `${bet.market_ticker}|${Number(bet.is_live || 0) === 1 ? 1 : 0}`)
+  );
+  const prematchEvents = new Set(
+    betRows.filter((bet) => Number(bet.is_live || 0) !== 1).map((bet) => bet.event_ticker)
+  );
+  const liveEvents = new Set(
+    betRows.filter((bet) => Number(bet.is_live || 0) === 1).map((bet) => bet.event_ticker)
+  );
   const openRowsNow = betRows.filter((bet) => bet.status === "open");
   const swingOpenCount = openRowsNow.filter(
     (bet) => String(bet.model_version || "") === PAPER_SWING_RULE
@@ -1777,7 +1787,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
           amount: -debit,
           balance,
           note: `${cand.side.toUpperCase()} ${cand.contracts}x ${cand.player} @ ${cand.price.toFixed(2)}`,
-          eventKey: `bet:${cand.ticker}`,
+          eventKey: betEventKey(cand.ticker, 1),
         })
       );
       addLog(
@@ -1808,6 +1818,8 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
       });
       usedEvents.add(cand.event_ticker);
       betMarkets.add(cand.ticker);
+      betMarketLive.add(`${cand.ticker}|1`);
+      liveEvents.add(cand.event_ticker);
       swingOpened += 1;
     }
   }
@@ -1843,14 +1855,15 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     );
     for (const [eventTicker, rows] of groupList) {
       if (openCount >= MAX_OPEN_BETS) break;
-      const eventHasBet = usedEvents.has(eventTicker);
+      const prematchUsed = prematchEvents.has(eventTicker);
+      const liveUsed = liveEvents.has(eventTicker);
       let best = null;
       for (const row of rows) {
         if (row.model_prob === null || row.model_prob === undefined) continue;
-        // One bet per match, pre-match or live. A second bet on the other side
-        // only locks in the spread and the fee, and the bets table has one row
-        // per market ticker. High-conviction bets hold to settlement.
-        if (eventHasBet) continue;
+        // One pre-match bet and one live bet per match. A live bet is not
+        // blocked by a pre-match bet on the same match. High-conviction bets
+        // hold to settlement.
+        if (row.live ? liveUsed : prematchUsed) continue;
         // Live bets need a confirmed score/status and a fresh series price.
         // The clock window alone is not enough to trade.
         if (row.live && !liveBetReady(row)) continue;
@@ -1860,8 +1873,9 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
         });
         if (candidate && (!best || candidate.edge > best.edge)) best = { ...candidate, row };
       }
-      if (!best || betMarkets.has(best.row.ticker)) continue;
+      if (!best) continue;
       const isLive = Boolean(best.row.live);
+      if (betMarketLive.has(`${best.row.ticker}|${isLive ? 1 : 0}`)) continue;
       if (isLive && openLiveCount >= LIVE_MAX_OPEN) continue;
       const debit = round(best.cost + best.fee, 4);
       if (debit > cash) continue;
@@ -1902,7 +1916,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
           amount: -debit,
           balance: cash,
           note: `${best.side.toUpperCase()} ${best.contracts}x ${best.row.player} @ ${best.price.toFixed(2)}`,
-          eventKey: `bet:${best.row.ticker}`,
+          eventKey: betEventKey(best.row.ticker, isLive ? 1 : 0),
         })
       );
       const edgeText = `${best.edge >= 0 ? "+" : ""}${(best.edge * 100).toFixed(1)}%`;
@@ -1916,6 +1930,9 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
       );
       usedEvents.add(eventTicker);
       betMarkets.add(best.row.ticker);
+      betMarketLive.add(`${best.row.ticker}|${isLive ? 1 : 0}`);
+      if (isLive) liveEvents.add(eventTicker);
+      else prematchEvents.add(eventTicker);
       betRows.push({
         created_at: stamp,
         event_ticker: eventTicker,
