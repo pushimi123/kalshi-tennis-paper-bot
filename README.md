@@ -86,21 +86,24 @@ the secret it falls back to its D1 binding.
    Kalshi fee. The fee is 0.07 × p × (1−p) per contract, rounded up to a whole
    cent per order, so a 1-contract bet at 80c pays 2c; the edge check uses that
    rounded fee. Pre-match, the bot buys YES or NO only on a
-   favorite priced **75c to 85c** (`MIN_PRICE` / `MAX_PRICE`), when the model gives
-   that side at least **65%** (`MIN_MODEL_PROB`), the **net** edge after fee is at
-   least `MIN_EDGE` (0, never negative), the market has volume, and the side does
-   not oppose the de-vigged market price. It skips doubles and ITF singles without
-   archive history for both players.
-4. **Stake** is flat 1 contract per bet (`FLAT_CONTRACTS`). At most 25 open bets
-   and one bet per match. `CLV` (closing line value) is recorded for each pre-match
-   bet: the side mid price when the match goes live minus the entry price. Raise the
-   stake only after 30 to 50 bets show positive CLV.
+   favorite priced **70c to 90c** (`MIN_PRICE` / `MAX_PRICE`), when the model gives
+   that side at least **60%** (`MIN_MODEL_PROB`), the **net** edge after fee is at
+   least `MIN_EDGE` (-2c), the market has volume, and the side does not oppose the
+   de-vigged market price. It skips doubles and ITF singles without archive history
+   for both players. The small negative edge limit lets the paper book build a
+   larger sample while the model stays anchored to the market.
+4. **Stake** is flat 1 contract per bet (`FLAT_CONTRACTS`). At most 40 open bets
+   and one bet per match, pre-match or live. Pre-match bets leave $5 cash free
+   (`LIVE_CASH_RESERVE`) so live bets can still open. `CLV` (closing line value)
+   is recorded for each pre-match bet: the side mid price when the match goes live
+   minus the entry price. Raise the stake only after 30 to 50 bets show positive
+   CLV.
 5. **Live betting.** Kalshi keeps a tennis match market active during play. The bot
-   bets live singles with a small high-favorite forward test: 1 contract, YES at
-   90c+ mid, ask at most 92c, spread at most 10c, non-negative net edge after fee,
-   and a fresh price. A match counts as live from Kalshi status or score, a passed
-   start time (5+ min), or the live window. At most 12 live bets are open. See
-   **Live (in-play) betting** below.
+   bets live singles with a live favorite rule: 1 contract, YES at 70c+ mid, ask at
+   most 95c, spread at most 12c, net edge after fee at least -3c, and a fresh price.
+   Live matches are checked before pre-match matches. A match counts as live from
+   Kalshi status or score, a passed start time (5+ min), or the live window. At most
+   25 live bets are open. See **Live (in-play) betting** below.
 6. **Settlement** uses the market result from Kalshi. Every prediction is stored with
    the market price, so the model Brier score, the market Brier score and the
    calibration can be compared later.
@@ -130,17 +133,17 @@ moves with the score. The bot bets in that window too.
   expiration is close to the real end of a match (on recent settled tennis markets
   the median was 17 min before settlement), so this covers most of the in-play
   phase. Pre-match bets open at any time before the match starts.
-- **Live rules.** Live singles use a narrow high-favorite forward test: buy YES
-  when the live price reaches 90c mid, the ask is at most 92c, the spread is at
-  most 10c, the net edge after the Kalshi fee is at least zero
-  (`LIVE_MIN_EDGE`), and volume is at least 5 contracts. Stake is flat 1
-  contract. At most 12 live bets are open at once. The model is the same
-  market-anchored model: de-vigged live price plus the fitted, shrunk skill tilt
-  (at most 2c). Research on in-play tennis shows sharp prices and a strong
-  favorite-longshot bias, while our Kalshi sample did better with 90c+ favorites
-  and asks at or below 92c. Earlier low-price live bets lost (9 bets under 50c:
-  -$2.26); the new rule avoids them. ITF singles still need both players to pass
-  the archive gate.
+- **Live rules.** Live singles use a live favorite rule: buy YES when the live
+  price reaches 70c mid, the ask is at most 95c, the spread is at most 12c, the net
+  edge after the Kalshi fee is at least -3c (`LIVE_MIN_EDGE`), and volume is at
+  least 5 contracts. Stake is flat 1 contract. At most 25 live bets are open at
+  once. Live matches are checked before pre-match matches, and pre-match bets
+  leave $5 cash free (`LIVE_CASH_RESERVE`) so live bets can still open. The model
+  is the same market-anchored model: de-vigged live price plus the fitted, shrunk
+  skill tilt (at most 2c). Research on in-play tennis shows sharp prices and a
+  strong favorite-longshot bias. Earlier low-price live bets lost (9 bets under
+  50c: -$2.26), so the rule still avoids longshots. ITF singles still need both
+  players to pass the archive gate.
 - **Hold to settlement.** Model bets, pre-match and live, hold to settlement.
   The old take profit, trailing stop and stop loss rules are gone; only legacy
   bets with no model version are closed early at the live bid. The separate paper
@@ -198,7 +201,7 @@ months, series and both halves of the sample.
     bounce after a further drop, so a stop loss locks in the loss.
 - **Scope.** Singles in `KXATPCHALLENGERMATCH`, `KXWTACHALLENGERMATCH`,
   `KXATPMATCH` and `KXWTAMATCH`. One contract, one candidate per match per cycle
-  (the cheaper side if both sides signal), and max 10 open swing trades. A match
+  (the cheaper side if both sides signal), and max 25 open swing trades. A match
   that already has a model bet can still take a swing trade, but a market that
   already has a bet is skipped (one bet per market ticker). The 10-minute swing
   data must be fresh (`PAPER_SWING_MAX_SIGNAL_AGE_SECONDS`, 300 s). Uses the
@@ -447,10 +450,11 @@ so a retry cannot add a duplicate ledger row.
    settlement; only legacy bets with no model version are closed early (step 4).
 6. Fit the skill weight on resolved predictions and price every open match with the
    same `quote()` and model as the board, then place paper bets: pre-match favorites
-   priced 75c to 85c, model probability of 65% or more, net edge of 0 or more after
-   the Kalshi fee, flat 1 contract, at most 25 open bets, one per match, any time
-   before the match starts or while it is live. Record the closing line value of
-   each pre-match bet.
+   priced 70c to 90c, model probability of 60% or more, net edge of -2c or more
+   after the Kalshi fee, flat 1 contract, at most 40 open bets, one bet per match,
+   any time before the match starts or while it is live. Live matches go first and
+   pre-match bets leave $5 cash free for live bets. Record the closing line value
+   of each pre-match bet.
 7. Write a bankroll snapshot and the activity log.
 8. Read the extra data when it is due: the tennis news feeds every 30 minutes, one
    archive file per step. Each archive file is applied once per version, with
@@ -593,19 +597,20 @@ All are environment variables; defaults in `app/config.py` and `site/config.js`.
 | `PORT` | 3000 | Web port |
 | `KALSHI_ENV` | prod | `prod` or `demo` |
 | `BOT_POLL_SECONDS` | 60 | Dashboard poll interval |
-| `MIN_EDGE` | 0.00 | Minimum net edge (after fee) to bet |
-| `MIN_PRICE` / `MAX_PRICE` | 0.75 / 0.85 | Allowed pre-match price range |
-| `MIN_MODEL_PROB` | 0.65 | Minimum model probability on the chosen side |
+| `MIN_EDGE` | -0.02 | Minimum net edge (after fee) to bet |
+| `MIN_PRICE` / `MAX_PRICE` | 0.70 / 0.90 | Allowed pre-match price range |
+| `MIN_MODEL_PROB` | 0.60 | Minimum model probability on the chosen side |
 | `FLAT_CONTRACTS` | 1 | Flat contracts per bet |
 | `KELLY_FRACTION` | 0.00 | No Kelly sizing |
 | `MAX_STAKE_FRACTION` | 0.00 | No percent-of-equity sizing |
-| `MAX_OPEN_BETS` | 25 | Concurrent open bets |
-| `LIVE_MIN_EDGE` | 0.00 | Minimum net edge (after fee) for a live bet |
-| `LIVE_HIGH_FAV_MID` / `LIVE_HIGH_FAV_MAX_ASK` | 90 / 92 | Live favorite mid and maximum ask in cents |
-| `LIVE_HIGH_FAV_MAX_SPREAD` | 10 | Maximum live bid-ask spread in cents |
+| `MAX_OPEN_BETS` | 40 | Concurrent open bets |
+| `LIVE_MIN_EDGE` | -0.03 | Minimum net edge (after fee) for a live bet |
+| `LIVE_HIGH_FAV_MID` / `LIVE_HIGH_FAV_MAX_ASK` | 70 / 95 | Live favorite mid and maximum ask in cents |
+| `LIVE_HIGH_FAV_MAX_SPREAD` | 12 | Maximum live bid-ask spread in cents |
 | `LIVE_STARTED_MIN_MINUTES` | 5 | Minutes past start_time before the start-time source counts as live |
 | `LIVE_MAX_STAKE_FRACTION` | 0.00 | No percent sizing; live stake is flat 1 contract |
-| `LIVE_MAX_OPEN` | 12 | Concurrent live bets |
+| `LIVE_MAX_OPEN` | 25 | Concurrent live bets |
+| `LIVE_CASH_RESERVE` | 5.00 | Cash kept free for live bets when placing pre-match bets |
 | `LIVE_WINDOW_MINUTES` / `LIVE_GRACE_MINUTES` | 210 / 30 | Live window before and after the expected match end |
 | `LIVE_SERIES_TTL` | 45 | Price cache for a series with a live match (seconds) |
 | `LIVE_PREDICT_SECONDS` | 300 | Store live predictions every 5 minutes |

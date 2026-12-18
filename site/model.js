@@ -129,11 +129,11 @@ export function itfDataReady(ctx, min = ITF_MIN_ARCHIVE_MATCHES) {
 }
 
 // Rules: no doubles. ITF singles are allowed only after the archive gate in
-// priceMatches. Pre-match: only favorites priced 75c to 85c, flat 1 contract,
+// priceMatches. Pre-match: favorites priced 70c to 90c, flat 1 contract,
 // model anchored to the market and not allowed to oppose the market side, and
-// net edge after fee of at least MIN_EDGE (zero). Live: a small forward test
-// only, buy YES when a live favorite reaches 90c mid (ask <= 92c, spread <=
-// 10c, non-negative net edge after fee), 1 contract.
+// net edge after fee of at least MIN_EDGE (-2c). Live: buy YES when a live
+// favorite reaches 70c mid (ask <= 95c, spread <= 12c, net edge after fee at
+// least -3c), 1 contract.
 export function evaluate(row, modelProb, equity, rules = {}) {
   if (row.status !== "active") return null;
   if (isDoublesRow(row)) return null;

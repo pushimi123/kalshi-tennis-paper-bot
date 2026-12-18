@@ -3,14 +3,15 @@
 export const STARTING_BANKROLL = 20.0;
 
 // Market-anchored rules (backtest 2026): no proven edge over closing odds.
-// Only bet clear favorites priced 75c to 85c. ITF singles are allowed only
-// when both players have enough ITF archive matches; doubles are blocked. The
-// model stays close to the Kalshi de-vigged price, so the old 5c "edge" gate
-// is gone.
-export const MIN_EDGE = 0.0;
-export const MIN_PRICE = 0.75;
-export const MAX_PRICE = 0.85;
-export const MIN_MODEL_PROB = 0.65;
+// Bet favorites priced 70c to 90c. The model stays close to the Kalshi
+// de-vigged price, so the fee can make the net edge slightly negative. Allow
+// up to 2c negative after fee to build a larger paper sample. ITF singles are
+// allowed only when both players have enough ITF archive matches; doubles are
+// blocked.
+export const MIN_EDGE = -0.02;
+export const MIN_PRICE = 0.70;
+export const MAX_PRICE = 0.90;
+export const MIN_MODEL_PROB = 0.60;
 export const SKIP_PRICE_MIN = 0.4;
 export const SKIP_PRICE_MAX = 0.55;
 // Flat 1-contract paper stake. No Kelly sizing and no percent-of-equity cap.
@@ -18,7 +19,7 @@ export const FLAT_CONTRACTS = 1;
 export const KELLY_FRACTION = 0.0;
 export const MAX_STAKE_FRACTION = 0.0;
 export const MIN_STAKE = 0.0;
-export const MAX_OPEN_BETS = 25;
+export const MAX_OPEN_BETS = 40;
 // ITF singles need recent ITF match history for both players before the model
 // will price or bet the match. The archive uses season tier 3 for ITF.
 export const ITF_SEASON_TIER = 3;
@@ -86,12 +87,12 @@ export const CONTEXT_SURFACE_SERVE_WEIGHT = 0.8;
 export const CONTEXT_SURFACE_SERVE_CAP = 0.3;
 export const CONTEXT_SURFACE_RETURN_WEIGHT = 0.6;
 export const CONTEXT_SURFACE_RETURN_CAP = 0.3;
-// Live forward test: buy YES when a live favorite reaches 90c mid, with ask at
-// or below 92c, spread no wider than 10c, a non-negative net edge after fee,
-// at 1 contract only. Wide or negative-edge quotes are skipped.
-export const LIVE_HIGH_FAV_MID = 90;
-export const LIVE_HIGH_FAV_MAX_ASK = 92;
-export const LIVE_HIGH_FAV_MAX_SPREAD = 10;
+// Live paper sample: buy YES when a live favorite reaches 70c mid, with ask at
+// or below 95c, spread no wider than 12c, and net edge after fee no worse than
+// -3c, at 1 contract only. Wide quotes are skipped.
+export const LIVE_HIGH_FAV_MID = 70;
+export const LIVE_HIGH_FAV_MAX_ASK = 95;
+export const LIVE_HIGH_FAV_MAX_SPREAD = 12;
 // A match counts as started when Kalshi start_time passed at least this long.
 // This is the fallback when Kalshi live_data or a score feed has no score.
 export const LIVE_STARTED_MIN_MINUTES = 5;
@@ -112,9 +113,11 @@ export const ENRICH_NEWS_DAYS = 21;
 export const LIVE_WINDOW_MINUTES = 210;
 export const LIVE_GRACE_MINUTES = 30;
 export const LIVE_MAX_MINUTES_AFTER = 360;
-export const LIVE_MIN_EDGE = 0.0; // minimum net edge after fee for a live bet
+export const LIVE_MIN_EDGE = -0.03; // minimum net edge after fee for a live bet
 export const LIVE_MAX_STAKE_FRACTION = 0.0;
-export const LIVE_MAX_OPEN = 12;
+export const LIVE_MAX_OPEN = 25;
+// Pre-match bets leave this much cash free so live bets can still open.
+export const LIVE_CASH_RESERVE = 5.0;
 export const LIVE_MIN_VOLUME_CONTRACTS = 5;
 export const LIVE_SERIES_TTL = 45; // seconds between refreshes for a live series
 export const LIVE_MAX_PRICE_AGE_SECONDS = 120; // live bets need a confirmed score and a price no older than this
@@ -183,7 +186,7 @@ export const PAPER_LIVE_SNAPSHOT_KEEP_DAYS = 30;
 // Exit: take profit at +40c, else sell at the bid 60 minutes later, else wait
 // for a valid quote or settle. No stop loss (backtest: a stop loss cuts the
 // edge). Live confirmed matches only, entry 3-50c, spread 5c or less, one
-// contract, max 10 open swing trades. Rule is tagged with its own
+// contract, max 25 open swing trades. Rule is tagged with its own
 // model_version; the existing pre-match and live high-favorite bets keep their
 // hold-to-settlement rule.
 export const PAPER_SWING_RULE = "live_swing_drop25_10m_hold60_v1";
@@ -200,7 +203,7 @@ export const PAPER_SWING_MIN_ENTRY_CENTS = 3;
 export const PAPER_SWING_MAX_ENTRY_CENTS = 50;
 export const PAPER_SWING_MAX_SPREAD = 5;
 export const PAPER_SWING_CONTRACTS = 1;
-export const PAPER_SWING_MAX_OPEN = 10;
+export const PAPER_SWING_MAX_OPEN = 25;
 export const PAPER_SWING_TAKE_PROFIT_CENTS = 40; // sell early when the exit bid is entry + 40c
 export const PAPER_SWING_MAX_SIGNAL_AGE_SECONDS = 300; // 10-minute swing data must be newer than 5 min
 // Older low-conviction live bets used closer exits: take profit at +15% and a

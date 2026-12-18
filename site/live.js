@@ -19,6 +19,7 @@ import {
   KALSHI_LIVE_TTL,
   KALSHI_TARGETS_TTL,
   KALSHI_TRADES_TTL,
+  LIVE_CASH_RESERVE,
   LIVE_FEED_TTL,
   LIVE_MAX_MINUTES_AFTER,
   LIVE_MAX_OPEN,
@@ -1836,14 +1837,19 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     let cash = balance;
     let openValue = round(openValueNow(), 4);
     let equity = round(cash + openValue, 4);
-    for (const [eventTicker, rows] of groups) {
+    // Live matches go first so live bets get cash before pre-match bets.
+    const groupList = [...groups.entries()].sort(
+      (a, b) => Number(b[1].some((row) => row.live)) - Number(a[1].some((row) => row.live))
+    );
+    for (const [eventTicker, rows] of groupList) {
       if (openCount >= MAX_OPEN_BETS) break;
       const eventHasBet = usedEvents.has(eventTicker);
       let best = null;
       for (const row of rows) {
         if (row.model_prob === null || row.model_prob === undefined) continue;
-        // One bet per match. A second bet on the other side only locks in the
-        // spread and the fee, and high-conviction bets hold to settlement.
+        // One bet per match, pre-match or live. A second bet on the other side
+        // only locks in the spread and the fee, and the bets table has one row
+        // per market ticker. High-conviction bets hold to settlement.
         if (eventHasBet) continue;
         // Live bets need a confirmed score/status and a fresh series price.
         // The clock window alone is not enough to trade.
@@ -1859,6 +1865,8 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
       if (isLive && openLiveCount >= LIVE_MAX_OPEN) continue;
       const debit = round(best.cost + best.fee, 4);
       if (debit > cash) continue;
+      // Keep a cash reserve for live bets when placing a pre-match bet.
+      if (!isLive && cash - debit < LIVE_CASH_RESERVE) continue;
       const title = rows[0].event_title || `${best.row.player} match`;
       writes.push(
         env.DB.prepare(
