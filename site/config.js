@@ -234,14 +234,22 @@ export const PAPER_LIVE_SNAPSHOT_KEEP_DAYS = 30;
 // ledger). It is the only rule that opens new bets; pre-match and live
 // high-favorite bets are off.
 // Backtest on settled Kalshi tennis markets (Oct-Dec 2026, 1-minute quotes):
-// after the YES mid moves 25c or more in 10 minutes, buy the side that fell.
-// Exit: take profit at +40c, else sell at the bid 60 minutes later, else wait
-// for a valid quote or settle. No stop loss (backtest: a stop loss cuts the
-// edge). Live confirmed matches only, entry 3-50c, spread 5c or less, one
-// contract, max 25 open swing trades. Rule is tagged with its own
+// after the YES mid moves 20c or more in 10 minutes, buy the side that fell.
+// Entry filter test: drop 20c+ with entry 30c or less made 888 trades,
+// +12.16c average net after fees, total +$107.97, positive in both halves and
+// all months. Exit: take profit at +40c, else sell at the bid 60 minutes
+// later, else wait for a valid quote or settle. No stop loss (backtest: a stop
+// loss cuts the edge). Live confirmed matches only, entry 3-30c, spread 5c or
+// less, one contract, max 25 open swing trades. Rule is tagged with its own
 // model_version; the existing pre-match and live high-favorite bets keep their
 // hold-to-settlement rule.
-export const PAPER_SWING_RULE = "live_swing_drop25_10m_hold60_v1";
+export const PAPER_SWING_RULE = "live_swing_drop20_entry30_10m_hold60_v2";
+// Open v1 swing bets still use the swing exit rule after the filter change.
+export const PAPER_SWING_LEGACY_RULES = ["live_swing_drop25_10m_hold60_v1"];
+export function isPaperSwingRule(version) {
+  const value = String(version || "");
+  return value === PAPER_SWING_RULE || PAPER_SWING_LEGACY_RULES.includes(value);
+}
 export const PAPER_SWING_SERIES = [
   "KXATPCHALLENGERMATCH",
   "KXWTACHALLENGERMATCH",
@@ -249,10 +257,10 @@ export const PAPER_SWING_SERIES = [
   "KXWTAMATCH",
 ];
 export const PAPER_SWING_LOOKBACK_MINUTES = 10;
-export const PAPER_SWING_DROP_CENTS = 25;
+export const PAPER_SWING_DROP_CENTS = 20;
 export const PAPER_SWING_HOLD_MINUTES = 60;
 export const PAPER_SWING_MIN_ENTRY_CENTS = 3;
-export const PAPER_SWING_MAX_ENTRY_CENTS = 50;
+export const PAPER_SWING_MAX_ENTRY_CENTS = 30;
 export const PAPER_SWING_MAX_SPREAD = 5;
 export const PAPER_SWING_CONTRACTS = 1;
 export const PAPER_SWING_MAX_OPEN = 25;

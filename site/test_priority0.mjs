@@ -43,6 +43,9 @@ import {
   PAPER_GULIN_RULE,
   PAPER_LIVE_HIGH_FAV_RULE,
   PAPER_LIVE_SCORE_RULE,
+  PAPER_SWING_DROP_CENTS,
+  PAPER_SWING_LEGACY_RULES,
+  PAPER_SWING_MAX_ENTRY_CENTS,
   PAPER_SWING_RULE,
   PAPER_UNDERDOG_RULE,
   PREMATCH_BETS_ENABLED,
@@ -441,25 +444,30 @@ const freshDb = (file) => {
     live: true,
     live_source: "kalshi",
     series_age: 30,
-    bid: 40,
-    ask: 42,
-    no_ask: 60,
-    mid: 41,
-    swing_10m: -30,
+    bid: 20,
+    ask: 22,
+    no_ask: 78,
+    mid: 21,
+    swing_10m: -20,
     minutes_to_end: 120,
     model_prob: 0.4,
   };
+  check(
+    "live dip swing uses a 20c drop and a 30c entry cap",
+    PAPER_SWING_DROP_CENTS === 20 && PAPER_SWING_MAX_ENTRY_CENTS === 30,
+    JSON.stringify({ drop: PAPER_SWING_DROP_CENTS, maxEntry: PAPER_SWING_MAX_ENTRY_CENTS })
+  );
   const drop = swingCandidate(liveSwing);
   check(
-    "a live 25c drop over 10 minutes buys YES at the ask",
-    Boolean(drop) && drop.side === "yes" && drop.price_cents === 42 && drop.price === 0.42 && drop.contracts === 1 && drop.fee === 0.02 && drop.cost === 0.42,
+    "a live 20c drop over 10 minutes buys YES at the ask",
+    Boolean(drop) && drop.side === "yes" && drop.price_cents === 22 && drop.price === 0.22 && drop.contracts === 1 && drop.fee === 0.02 && drop.cost === 0.22,
     JSON.stringify(drop)
   );
-  const riseRow = { ...liveSwing, ticker: "KXATPCHALLENGERMATCH-26DEC18AAA-A", player: "B Player", bid: 68, ask: 70, no_ask: 99, mid: 69, swing_10m: 30 };
+  const riseRow = { ...liveSwing, ticker: "KXATPCHALLENGERMATCH-26DEC18AAA-A", player: "B Player", bid: 72, ask: 74, no_ask: 28, mid: 73, swing_10m: 20 };
   const rise = swingCandidate(riseRow);
   check(
-    "a live 25c rise over 10 minutes buys NO at 100 - YES bid",
-    Boolean(rise) && rise.side === "no" && rise.price_cents === 32 && rise.price === 0.32,
+    "a live 20c rise over 10 minutes buys NO at 100 - YES bid",
+    Boolean(rise) && rise.side === "no" && rise.price_cents === 28 && rise.price === 0.28,
     JSON.stringify(rise)
   );
   check(
@@ -470,14 +478,16 @@ const freshDb = (file) => {
       swingCandidate({ ...liveSwing, bid: 39, ask: 45 }) === null,
     ""
   );
+  const edgeEntry = swingCandidate({ ...liveSwing, bid: 28, ask: 30, mid: 29, swing_10m: -20 });
   check(
-    "swing entries need a big enough 10-minute move and a price of 50c or less",
-    swingCandidate({ ...liveSwing, swing_10m: -20 }) === null &&
+    "swing entries need a 20c move and a price of 30c or less",
+    swingCandidate({ ...liveSwing, swing_10m: -19 }) === null &&
       swingCandidate({ ...liveSwing, swing_10m: null }) === null &&
-      swingCandidate({ ...liveSwing, bid: 53, ask: 55, mid: 54, swing_10m: -30 }) === null &&
+      swingCandidate({ ...liveSwing, bid: 29, ask: 31, mid: 30, swing_10m: -20 }) === null &&
+      Boolean(edgeEntry) && edgeEntry.price_cents === 30 &&
       swingCandidate({ ...liveSwing, minutes_to_end: 45 }) === null &&
       swingCandidate({ ...liveSwing, minutes_to_end: null }) === null,
-    ""
+    JSON.stringify({ edgeEntry })
   );
   check(
     "swing entries skip series outside ATP/WTA/Challenger singles",
@@ -487,7 +497,7 @@ const freshDb = (file) => {
   );
   const rows = [
     liveSwing,
-    { ...liveSwing, ticker: "KXATPCHALLENGERMATCH-26DEC18AAA-A", player: "B Player", bid: 60, ask: 62, swing_10m: 30 },
+    { ...liveSwing, ticker: "KXATPCHALLENGERMATCH-26DEC18AAA-A", player: "B Player", bid: 80, ask: 82, no_ask: 20, mid: 81, swing_10m: 30 },
     { ...liveSwing, ticker: "OTHER-1", event_ticker: "OTHER", player: "C Player", swing_10m: -40 },
   ];
   const picked = collectSwingEntries(rows);
@@ -495,7 +505,7 @@ const freshDb = (file) => {
     "swing entry picker allows one trade per match and picks the cheaper side",
     picked.length === 2 &&
       picked.filter((item) => item.event_ticker === liveSwing.event_ticker).length === 1 &&
-      picked.find((item) => item.event_ticker === liveSwing.event_ticker).price_cents === 40 &&
+      picked.find((item) => item.event_ticker === liveSwing.event_ticker).price_cents === 20 &&
       picked.find((item) => item.event_ticker === liveSwing.event_ticker).side === "no" &&
       picked[0].event_ticker === "OTHER",
     JSON.stringify(picked.map((item) => [item.event_ticker, item.side, item.price_cents]))
@@ -527,6 +537,17 @@ const freshDb = (file) => {
     "a swing trade sells at the bid after 60 minutes",
     sell.sell === true && sell.cents === 48 && sell.value === 0.48 && Math.abs(sell.pnl - (0.48 - 0.42 - 0.02)) < 1e-9 && expectedFee > 0,
     JSON.stringify(sell)
+  );
+  const legacySell = exitDecision(
+    { ...swingBet, model_version: PAPER_SWING_LEGACY_RULES[0] },
+    { bid: 48, ask: 49 },
+    null,
+    nowSeconds
+  );
+  check(
+    "old v1 swing bets still use the swing exit rule",
+    legacySell.sell === true && legacySell.cents === 48,
+    JSON.stringify(legacySell)
   );
   const noSell = exitDecision({ ...swingBet, side: "no" }, { bid: 65, ask: 68 }, null, nowSeconds);
   check("a NO swing trade sells at the NO bid (100 - YES ask)", noSell.sell === true && noSell.cents === 32, JSON.stringify(noSell));

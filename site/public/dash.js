@@ -76,7 +76,7 @@ function render(state) {
   const p = state.params;
   $("paramsLine").textContent =
     `Rules: in-play only. Pre-match bets are off. Main strategy: live dip swing — ` +
-    `10m YES mid move ≥ ${p.paper_swing_drop_cents ?? 25}c, entry ${p.paper_swing_min_entry_cents ?? 3}-${p.paper_swing_max_entry_cents ?? 50}c, ` +
+    `10m YES mid move ≥ ${p.paper_swing_drop_cents ?? 20}c, entry ${p.paper_swing_min_entry_cents ?? 3}-${p.paper_swing_max_entry_cents ?? 30}c, ` +
     `spread ≤ ${p.paper_swing_max_spread ?? 5}c, 1 contract, take profit +${p.paper_swing_take_profit_cents ?? 40}c or sell after ${p.paper_swing_hold_minutes ?? 60}m, no stop loss, ` +
     `max ${p.paper_swing_max_open ?? 25} open swing trades. ` +
     `Paper-only loggers (no bets, no ledger): live high-favorite YES at ${p.live_high_fav_mid ?? 70}c+ mid, ask ≤ ${p.live_high_fav_max_ask ?? 95}c, ` +

@@ -90,7 +90,7 @@ the secret it falls back to its D1 binding.
 3. **In-play only.** New bets open only during live matches. Pre-match bets are
    off (`PREMATCH_BETS_ENABLED = false`). The main strategy is the live dip swing
    rule (see **Main in-play strategy: live dip swing** below): on a live confirmed
-   match, buy the side that fell 25c or more in 10 minutes, at 3-50c, with a
+   match, buy the side that fell 20c or more in 10 minutes, at 3-30c, with a
    spread of 5c or less. The fee is 0.07 × p × (1−p) per contract, rounded up to a
    whole cent per order, and the fee is charged on entry and exit.
 4. **Stake and limits.** The dip swing uses 1 contract, max 25 open swing trades,
@@ -171,25 +171,27 @@ moves with the score. The bot is now in-play only.
 ### Main in-play strategy: live dip swing
 
 In-play Kalshi tennis prices can jump 20-40c in a few minutes on one break or set.
-A backtest on 4,047 settled ATP, WTA and Challenger matches (Oct 11 to Dec 18,
-2026, 1-minute Kalshi candles) found a mean-reversion rule that held up across
-months, series and both halves of the sample. This rule is now the bot's main
+A backtest on 4,030 settled ATP, WTA and Challenger matches with usable 1-minute
+Kalshi candles (Oct 11 to Dec 18, 2026) found a mean-reversion rule that held up
+across months, series and both halves of the sample. Entry-filter tests then
+selected a 20c drop and a 30c entry cap. This rule is now the bot's main
 strategy and uses the main paper bets ledger.
 
-- **Rule (`PAPER_SWING_RULE = "live_swing_drop25_10m_hold60_v1"`).** On a live
-  confirmed match with a fresh price and spread of 5c or less, watch the YES mid
-  over the last 10 minutes (`swing_10m`). If YES mid falls 25c or more, buy YES at
-  the ask. If YES mid rises 25c or more, buy NO at the NO ask (`100 - YES bid`).
-  Entry price must be 3c to 50c.
+- **Rule (`PAPER_SWING_RULE = "live_swing_drop20_entry30_10m_hold60_v2"`).** On a
+  live confirmed match with a fresh price and spread of 5c or less, watch the YES
+  mid over the last 10 minutes (`swing_10m`). If YES mid falls 20c or more, buy
+  YES at the ask. If YES mid rises 20c or more, buy NO at the NO ask
+  (`100 - YES bid`). Entry price must be 3c to 30c.
 - **Exit system.**
   - **Take profit.** Sell at the bid as soon as the exit bid is entry + 40c
     (`PAPER_SWING_TAKE_PROFIT_CENTS`), with a valid quote (spread 5c or less).
   - **Time exit.** Otherwise sell at the bid after 60 minutes, with a valid quote.
   - **Settlement fallback.** If the quote is wide or missing, wait and try again
     next cycle. If the match settles first, the bet settles normally.
-  - **No stop loss.** A backtest of stop losses at -15c, -20c and -25c cut the
-    average net from +12.15c to +2.82c, +5.49c and +7.28c. These trades often
-    bounce after a further drop, so a stop loss locks in the loss.
+  - **No stop loss.** On the earlier 25c / 50c rule, a backtest of stop losses
+    at -15c, -20c and -25c cut the average net from +12.15c to +2.82c, +5.49c
+    and +7.28c. These trades often bounce after a further drop, so a stop loss
+    locks in the loss.
 - **Scope.** Singles in `KXATPCHALLENGERMATCH`, `KXWTACHALLENGERMATCH`,
   `KXATPMATCH` and `KXWTAMATCH`. One contract, one candidate per match per cycle
   (the cheaper side if both sides signal), and max 25 open swing trades. A match
@@ -197,15 +199,16 @@ strategy and uses the main paper bets ledger.
   already has a swing trade is skipped. The 10-minute swing
   data must be fresh (`PAPER_SWING_MAX_SIGNAL_AGE_SECONDS`, 300 s). Uses the
   main paper bets book and ledger, so it shows on the dashboard; each bet is
-  tagged with `model_version = PAPER_SWING_RULE`. The fee is charged on entry
-  and exit, and the bot opens only this rule during live matches.
-- **Backtest result.** 717 trades after the 50c entry cap (689 matches): 64.2%
-  winners, +12.15c average net after fees, ROI 35%, total +$87.13 with 1 contract
-  over 68 days (~10 trades a day). First half +9.79c and second half +9.66c per
-  trade; all four series and all months positive. Entries 60-180 minutes before
-  the match end (in-play) keep the edge (+12.16c, 700 trades). The 90-120 minute
-  slice was strongest (80.6% winners, +17.17c), while the last hour before the
-  end was weaker (55.4% winners, +9.9c).
+  tagged with `model_version = PAPER_SWING_RULE`. Open v1 swing bets
+  (`live_swing_drop25_10m_hold60_v1`) still use the same swing exit rule. The fee
+  is charged on entry and exit, and the bot opens only this rule during live
+  matches.
+- **Backtest result.** Drop 20c or more with entry 30c or less: 888 trades over
+  68 days (~13 trades a day), 60.5% winners, +12.16c average net after fees, ROI
+  50.7%, total +$107.97 with 1 contract. First half +11.91c and second half
+  +12.57c; all months positive (+12.07c / +11.35c / +14.23c); ATP +12.52c and
+  WTA +11.03c. The earlier 25c drop / 50c entry rule made 809 trades, +10.60c
+  average, total +$85.75.
 - **Entry-filter tests.** `node site/backtest_swing_filters.mjs` tests slices
   of the 809 base entries and entry-rule changes, using the TP40 / hold60 exits.
   Entry price: entries at 25c or less made +16.73c (226 trades), 30c or less
@@ -226,13 +229,14 @@ strategy and uses the main paper bets ledger.
   (+12.07c / +11.35c / +14.23c), ATP +12.52c and WTA +11.03c. Drop 20c+,
   entry 30c or less and 75m+ before close gave 621 trades, +17.00c average,
   total +$105.58, ROI 70.5% (+17.00c in both halves). Drop 25c+ and entry 30c
-  or less gave 436 trades, +15.45c average, total +$67.36. The live rule stays
-  unchanged for now: these are candidates from the same 68-day sample, and the
-  smaller slices are noisy.
-- **Exit backtest.** 809 entries with 5-minute exit checks and settlement
-  fallback: hold 60 minutes = 59.1% winners, +9.79c average net, standard
-  deviation 30.2c, total +$79.17; take profit at +40c = 61.3% winners, +10.60c
-  average, standard deviation 28.6c, total +$85.75. Take profit at +40c was
+  or less gave 436 trades, +15.45c average, total +$67.36. The live rule now
+  uses the drop 20c+ and entry 30c or less filter (`PAPER_SWING_RULE` v2).
+  These results come from the same 68-day sample, and the smaller slices are
+  noisy.
+- **Exit backtest.** On the earlier 25c / 50c rule, 809 entries with 5-minute
+  exit checks and settlement fallback: hold 60 minutes = 59.1% winners, +9.79c
+  average net, standard deviation 30.2c, total +$79.17; take profit at +40c =
+  61.3% winners, +10.60c average, standard deviation 28.6c, total +$85.75. Take profit at +40c was
   positive in both halves, all months and all four series. Holding every trade
   to settlement = 43.9% winners, +9.67c average, standard deviation 49.5c, total
   +$78.21. A trailing stop gave +7.74c to +8.55c. Cheap entries under 20c did
@@ -339,9 +343,10 @@ cap.
   the Kalshi price can move before the next read. The live edge rule (6c) and smaller
   stake cap (4%) allow for that. Without a score feed, the bot cannot see a retirement
   or an injury inside the match; those flags still come from news.
-- **In-play swing results are from a backtest.** The 60-minute drop rule looked
-  positive in 68 days of 1-minute Kalshi quotes, but fills are simulated at the
-  bid/ask with the fee formula, and a live cycle can miss a signal or exit late.
+- **In-play swing results are from a backtest.** The 20c drop / 30c entry rule
+  looked positive in 68 days of 1-minute Kalshi quotes, but fills are simulated
+  at the bid/ask with the fee formula, and a live cycle can miss a signal or
+  exit late.
   The rule is one contract and paper only; it can lose money and has no stop loss.
   The bot is now in-play only, so all new bets come from this rule; live
   high-favorite and live score entries are logged on paper only.

@@ -51,6 +51,7 @@ import {
   PAPER_SWING_MAX_SIGNAL_AGE_SECONDS,
   PAPER_SWING_RULE,
   PREMATCH_BETS_ENABLED,
+  isPaperSwingRule,
   PREDICT_SECONDS,
   SEED_PAGES,
   SEED_SERIES_PER_STEP,
@@ -812,7 +813,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
           }${pnl.toFixed(2)} | balance $${balance.toFixed(2)}`
         );
         settled += 1;
-        if (String(bet.model_version || "") === PAPER_SWING_RULE) swingClosed += 1;
+        if (isPaperSwingRule(bet.model_version)) swingClosed += 1;
       }
       const eventTicker = market.event_ticker || market.ticker;
       if (!byEvent.has(eventTicker)) byEvent.set(eventTicker, []);
@@ -1129,7 +1130,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   let sold = 0;
   for (const bet of betRows) {
     if (bet.status !== "open") continue;
-    const isSwing = String(bet.model_version || "") === PAPER_SWING_RULE;
+    const isSwing = isPaperSwingRule(bet.model_version);
     if (bet.model_version !== MODEL_VERSION && !isSwing) continue;
     const row = matchesByTicker.get(bet.market_ticker);
     if (!row) continue;
@@ -1935,8 +1936,8 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
 
   // --- paper live swing trades (in-play mean reversion) ---
   // Uses the main paper bets book and ledger, tagged with PAPER_SWING_RULE.
-  // One contract, entry 3-50c, live confirmed price, 10-minute YES mid move of
-  // 25c or more. Sells 60 minutes later. A match can already have a model bet;
+  // One contract, entry 3-30c, live confirmed price, 10-minute YES mid move of
+  // 20c or more. Sells 60 minutes later. A match can already have a model bet;
   // only a market that already has a bet is skipped (bets.market_ticker is
   // unique).
   let swingOpened = 0;
@@ -1953,7 +1954,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   );
   const openRowsNow = betRows.filter((bet) => bet.status === "open");
   const swingOpenCount = openRowsNow.filter(
-    (bet) => String(bet.model_version || "") === PAPER_SWING_RULE
+    (bet) => isPaperSwingRule(bet.model_version)
   ).length;
   const swingCapacity = Math.min(PAPER_SWING_MAX_OPEN - swingOpenCount, MAX_OPEN_BETS - openRowsNow.length);
   if (swingCapacity > 0) {

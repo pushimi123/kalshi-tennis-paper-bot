@@ -1,13 +1,13 @@
 // Exit rules for open paper bets. New rules hold every bet to settlement: no
 // stop loss, take profit, trailing stop or early sale. The one exception is
-// the paper live swing rule (PAPER_SWING_RULE): it takes profit at +40c, else
-// sells at the bid after a 60-minute hold. exitCents is kept for the legacy
-// close path (old bets with no model version).
+// the paper live swing rules (current v2 and legacy v1): they take profit at
+// +40c, else sell at the bid after a 60-minute hold. exitCents is kept for the
+// legacy close path (old bets with no model version).
 import {
   PAPER_SWING_HOLD_MINUTES,
   PAPER_SWING_MAX_SPREAD,
-  PAPER_SWING_RULE,
   PAPER_SWING_TAKE_PROFIT_CENTS,
+  isPaperSwingRule,
 } from "./config.js";
 import { round } from "./db.js";
 
@@ -23,7 +23,7 @@ export function exitCents(bet, row) {
 // Every open bet holds to settlement. The function still reports the current
 // mark, value, P&L and edge for the dashboard and tests.
 export function exitDecision(bet, row, modelProb, nowSeconds = Date.now() / 1000) {
-  if (String(bet.model_version || "") === PAPER_SWING_RULE) {
+  if (isPaperSwingRule(bet.model_version)) {
     return swingExitDecision(bet, row, nowSeconds);
   }
   const cents = exitCents(bet, row);

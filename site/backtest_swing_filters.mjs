@@ -3,7 +3,8 @@
 // .scratch/kalshi_inplay_candles.json.
 //
 // Entry rule: in the 10 minutes before entry, YES mid moved at least X cents
-// (default 25). Buy the side that fell at its ask. Entry 3-50c, spread <=5c,
+// (default 25, the original baseline; the live rule now uses X=20 and entry
+// <=30c). Buy the side that fell at its ask. Entry 3-50c, spread <=5c,
 // sampled every 5 minutes (bot cycle). Default window is 60+ minutes before
 // market close. One open trade per match at a time.
 // Exits: take profit at entry + 40c with spread <=5c, else sell at the bid
