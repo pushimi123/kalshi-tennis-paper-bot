@@ -223,6 +223,26 @@ strategy and uses the main paper bets ledger.
   and the $20 bankroll do not bind. These numbers assume the next trades match
   the sample rate and edge; a lower fill quality or fewer signals lowers them.
   The day-resample range covers normal trade luck, not a change in the edge.
+- **Cycle speed and fill sensitivity.** `node site/backtest_sensitivity.mjs`
+  reruns the live-compatible v2 rule on a global cycle clock and with worse
+  fills. The baseline assumes quote fills (buy at the ask, sell at the bid) and
+  5-minute sampling. On a 5-7 minute mixed cycle the sample makes 771 trades
+  (down from 858), +12.08c average net, total +$93.16, or $40.50 per 30 days
+  (-8.4%); a 6-minute cycle gives 768 trades and $92.57 (-9.0%), and a 7-minute
+  cycle gives 693 trades and $87.30 (-14.2%). A 5-minute cycle with a random
+  phase gives $100.45 (-1.2%). A 1-minute cycle, the fastest the 1-minute
+  candles allow, makes 1,371 trades at a lower +8.27c average, total $113.44
+  (+11.5%), and a 2-minute cycle is close at $112.83 (+10.9%). Slower cycles
+  lose trades but the trades they keep have about the same or slightly better
+  edge. Worse fills hurt more: entry +1c cuts profit 8.5%, entry +2c cuts it
+  16.3%, exit -2c cuts it 14.4%, and entry +2c with exit -2c cuts it 30.7%
+  ($70.46 total, $30.63 per 30 days). Entry +5c and exit -5c cuts profit 76.5%.
+  The combined case of a 5-7 minute cycle plus entry +2c and exit -2c gives 771
+  trades, total $64.77, $28.16 per 30 days (-36.3%). Day-resampled 90% ranges
+  (5,000 runs): baseline 90 days $114 to $152; 5-7 minute cycle $106 to $137;
+  5-7 minute cycle with +2c / -2c fills $71 to $98. In production the pinger
+  loop has recently run cycles about every 80 seconds, so the 5-7 minute case
+  is a worst-case delay, not the current rate.
 - **Entry-filter tests.** `node site/backtest_swing_filters.mjs` tests slices
   of the 809 base entries and entry-rule changes, using the TP40 / hold60 exits.
   Entry price: entries at 25c or less made +16.73c (226 trades), 30c or less
