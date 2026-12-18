@@ -4,6 +4,9 @@ import {
   ELO_BLEND,
   ELO_MIN_MATCHES,
   ELO_START,
+  CONVICT_CONTRACTS,
+  CONVICT_MIN_EDGE,
+  CONVICT_MIN_MODEL_PROB,
   FLAT_CONTRACTS,
   ITF_MIN_ARCHIVE_MATCHES,
   LIVE_HIGH_FAV_MAX_ASK,
@@ -129,11 +132,12 @@ export function itfDataReady(ctx, min = ITF_MIN_ARCHIVE_MATCHES) {
 }
 
 // Rules: no doubles. ITF singles are allowed only after the archive gate in
-// priceMatches. Pre-match: favorites priced 70c to 90c, flat 1 contract,
-// model anchored to the market and not allowed to oppose the market side, and
-// net edge after fee of at least MIN_EDGE (-2c). Live: buy YES when a live
-// favorite reaches 70c mid (ask <= 95c, spread <= 12c, net edge after fee at
-// least -3c), 1 contract.
+// priceMatches. Pre-match: favorites priced 70c to 90c, 1 contract, or 2
+// contracts when the model probability is at least CONVICT_MIN_MODEL_PROB and
+// the net edge after fee is not negative. Model anchored to the market and not
+// allowed to oppose the market side, net edge after fee of at least MIN_EDGE
+// (-2c). Live: buy YES when a live favorite reaches 70c mid (ask <= 95c,
+// spread <= 12c, net edge after fee at least -3c), 1 or 2 contracts.
 export function evaluate(row, modelProb, equity, rules = {}) {
   if (row.status !== "active") return null;
   if (isDoublesRow(row)) return null;
@@ -195,22 +199,35 @@ export function evaluate(row, modelProb, equity, rules = {}) {
     option = best;
   }
   if (!option) return null;
-  // A bet needs a non-negative net edge after fee. The pre-match branch used
-  // to skip this check and could buy a negative-edge favorite.
-  if (option.edge < (live ? LIVE_MIN_EDGE : MIN_EDGE)) return null;
-  const contracts = FLAT_CONTRACTS;
-  const cost = round(contracts * option.price, 4);
-  const fee = round(feeCents(option.ask, contracts) / 100, 4);
-  if (cost + fee > equity) return null;
+  const minEdge = live ? LIVE_MIN_EDGE : MIN_EDGE;
+  // A bet needs a net edge after fee of at least minEdge. The pre-match branch
+  // used to skip this check and could buy a negative-edge favorite.
+  const stakeFor = (contracts) => {
+    const fee = round(feeCents(option.ask, contracts) / 100, 4);
+    const cost = round(contracts * option.price, 4);
+    // Edge is per contract, so the order fee is split across the contracts.
+    const edge = round(option.prob - option.price - fee / contracts, 6);
+    return { contracts, cost, fee, edge };
+  };
+  // The most confident bets stake 2 contracts. A 1-contract bet always stays
+  // valid when 2 contracts would fail the edge check or the cash check.
+  const single = stakeFor(FLAT_CONTRACTS);
+  let stake = single;
+  if (option.prob >= CONVICT_MIN_MODEL_PROB && single.edge >= CONVICT_MIN_EDGE) {
+    const double = stakeFor(CONVICT_CONTRACTS);
+    if (double.edge >= minEdge && double.cost + double.fee <= equity) stake = double;
+  }
+  if (stake.edge < minEdge) return null;
+  if (stake.cost + stake.fee > equity) return null;
   return {
     side: option.side,
     price: option.price,
     price_cents: option.ask,
-    contracts,
-    cost,
-    fee,
+    contracts: stake.contracts,
+    cost: stake.cost,
+    fee: stake.fee,
     model_prob: option.prob,
-    edge: round(option.edge, 4),
+    edge: round(stake.edge, 4),
     kelly: 0,
     live,
     strategy: option.strategy,

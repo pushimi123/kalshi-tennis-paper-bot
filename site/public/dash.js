@@ -78,11 +78,11 @@ function render(state) {
     `Rules: market-anchored model (max ${fmtPct(p.max_model_shift ?? 0.02, 0)} shift) · ` +
     `pre-match favorites only, price ${fmtPct(p.min_price)}–${fmtPct(p.max_price)}, edge ≥ ${fmtPct(p.min_edge ?? 0, 1)} after fee, no doubles · ` +
     `ITF singles need ${p.itf_min_archive_matches ?? 8}+ archive matches for both players · ` +
-    `flat ${p.flat_contracts || 1} contract per bet · edge shows net of the Kalshi fee · ` +
+    `${p.flat_contracts || 1} contract per bet, or ${p.convict_contracts || 2} contracts when the model gives ${fmtPct(p.convict_min_model_prob ?? 0.85, 0)}+ and the edge after fee is not negative · edge shows net of the Kalshi fee · ` +
     `hold every bet to settlement (no stop loss, take profit or early sale) · ` +
     `max ${p.max_open_bets} open bets (${p.live_max_open || 25} live, $${p.live_cash_reserve ?? 5} cash kept for live) · ` +
-    `one bet per match · pre-match bets open until the match starts · ` +
-    `live: started singles only, YES at ${p.live_high_fav_mid || 70}c+ mid, ask ≤ ${p.live_high_fav_max_ask || 95}c, spread ≤ ${p.live_high_fav_max_spread || 12}c, edge ≥ ${fmtPct(p.live_min_edge ?? 0, 1)} after fee, flat 1 contract.`;
+    `one pre-match and one live bet per match · pre-match bets open until the match starts · ` +
+    `live: started singles only, YES at ${p.live_high_fav_mid || 70}c+ mid, ask ≤ ${p.live_high_fav_max_ask || 95}c, spread ≤ ${p.live_high_fav_max_spread || 12}c, edge ≥ ${fmtPct(p.live_min_edge ?? 0, 1)} after fee.`;
 
   const notice = $("notice");
   notice.textContent = `Simulated ${fmtMoney(bank.starting)} bankroll. The bot reads live Kalshi prices and records paper bets — no real orders are sent.`;

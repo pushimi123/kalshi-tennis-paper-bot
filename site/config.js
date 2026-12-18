@@ -14,8 +14,14 @@ export const MAX_PRICE = 0.90;
 export const MIN_MODEL_PROB = 0.60;
 export const SKIP_PRICE_MIN = 0.4;
 export const SKIP_PRICE_MAX = 0.55;
-// Flat 1-contract paper stake. No Kelly sizing and no percent-of-equity cap.
+// Base paper stake is 1 contract. The most confident bets stake 2 contracts
+// (CONVICT_CONTRACTS) when the model probability is at least
+// CONVICT_MIN_MODEL_PROB and the net edge after fee is not negative
+// (CONVICT_MIN_EDGE). No Kelly sizing and no percent-of-equity cap.
 export const FLAT_CONTRACTS = 1;
+export const CONVICT_CONTRACTS = 2;
+export const CONVICT_MIN_MODEL_PROB = 0.85;
+export const CONVICT_MIN_EDGE = 0.0;
 export const KELLY_FRACTION = 0.0;
 export const MAX_STAKE_FRACTION = 0.0;
 export const MIN_STAKE = 0.0;

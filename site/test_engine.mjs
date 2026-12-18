@@ -91,6 +91,25 @@ check(
   JSON.stringify(bet)
 );
 check("evaluate uses no Kelly sizing", Boolean(bet) && bet.kelly === 0);
+const convictBet = evaluate(synthetic, 0.86, 20);
+check(
+  "evaluate stakes 2 contracts on an 85%+ confidence bet with non-negative edge",
+  Boolean(convictBet) && convictBet.contracts === 2 && Math.abs(convictBet.cost - 1.6) < 1e-9 && Math.abs(convictBet.fee - 0.03) < 1e-9 && Math.abs(convictBet.edge - 0.045) < 1e-9,
+  JSON.stringify(convictBet)
+);
+const edgeOne = evaluate({ ...synthetic, ask: 86, no_ask: 15, mid: 85, market_prob: 0.84 }, 0.85, 20);
+check(
+  "evaluate keeps 1 contract when the edge after fee is negative",
+  Boolean(edgeOne) && edgeOne.contracts === 1 && edgeOne.edge < 0,
+  JSON.stringify(edgeOne)
+);
+const lowCash = evaluate(synthetic, 0.86, 1.0);
+check(
+  "evaluate falls back to 1 contract when cash cannot cover 2",
+  Boolean(lowCash) && lowCash.contracts === 1,
+  JSON.stringify(lowCash)
+);
+check("evaluate rejects a conviction bet when cash cannot cover 1 contract", evaluate(synthetic, 0.86, 0.7) === null);
 check("evaluate rejects prices below 70c", evaluate({ ...synthetic, ask: 69, mid: 68, no_ask: 33 }, 0.75, 20) === null);
 check("evaluate rejects prices above 90c", evaluate({ ...synthetic, ask: 91, mid: 90, no_ask: 11 }, 0.95, 20) === null);
 check("evaluate rejects a low-conviction bet", evaluate({ ...synthetic, ask: 80, no_ask: 22 }, 0.55, 20) === null);
@@ -177,8 +196,8 @@ const liveNear = new Date(Date.now() + 30 * 60 * 1000).toISOString();
 const liveHigh = { ...synthetic, close_time: liveNear, mid: 91.5, ask: 92, bid: 91, no_ask: 8 };
 const liveBet = evaluate(liveHigh, 0.93, 20, { live: true });
 check(
-  "live favorite test buys YES at 70c+ mid for 1 contract",
-  Boolean(liveBet) && liveBet.side === "yes" && liveBet.live === true && liveBet.contracts === 1 && liveBet.strategy === "live_high_favorite",
+  "live favorite test buys YES at 70c+ mid and doubles at 93% confidence",
+  Boolean(liveBet) && liveBet.side === "yes" && liveBet.live === true && liveBet.contracts === 2 && liveBet.strategy === "live_high_favorite",
   JSON.stringify(liveBet)
 );
 check("live favorite test rejects a mid below 70c", evaluate({ ...liveHigh, mid: 69, ask: 70, bid: 68 }, 0.72, 20, { live: true }) === null);
@@ -187,12 +206,13 @@ check("live favorite test rejects an edge below -3c after fee", evaluate(liveHig
 check("live favorite test allows a small negative edge up to 3c after fee", Boolean(evaluate(liveHigh, 0.91, 20, { live: true })));
 check("live favorite test rejects a wide spread", evaluate({ ...liveHigh, bid: 79, ask: 92, mid: 85.5 }, 0.93, 20, { live: true }) === null);
 check("live high-favorite test allows ITF singles", Boolean(evaluate({ ...liveHigh, series: "KXITFMATCH" }, 0.93, 20, { live: true })));
-const liveRoundedBet = evaluate(liveHigh, 0.93, 20, { live: true });
+const liveRoundedBet = evaluate(liveHigh, 0.91, 20, { live: true });
 check(
   "the live edge check uses the rounded-up 1-contract fee",
   Boolean(liveRoundedBet) &&
+    liveRoundedBet.contracts === 1 &&
     Math.abs(liveRoundedBet.fee - 0.01) < 1e-9 &&
-    Math.abs(liveRoundedBet.edge) < 1e-9 &&
+    Math.abs(liveRoundedBet.edge + 0.02) < 1e-9 &&
     evaluate(liveHigh, 0.8995, 20, { live: true }) === null,
   JSON.stringify({ fee: liveRoundedBet && liveRoundedBet.fee, edge: liveRoundedBet && liveRoundedBet.edge })
 );
@@ -384,9 +404,9 @@ check(
     notStartedCounts.score_events === 0,
   JSON.stringify({ counts: notStartedCounts, rows: notStartedRows })
 );
-const liveHighBook = evaluate({ ...liveHigh, bid: 89, ask: 92, mid: 91 }, 0.93, 100, { live: true, depths: { yes: 2, no: 100 } });
+const liveHighBook = evaluate({ ...liveHigh, bid: 89, ask: 92, mid: 91 }, 0.91, 100, { live: true, depths: { yes: 2, no: 100 } });
 check(
-  "a live high-favorite test bet stays at 1 contract regardless of depth",
+  "a live high-favorite test bet stays at 1 contract below 85% regardless of depth",
   Boolean(liveHighBook) && liveHighBook.contracts === 1,
   JSON.stringify(liveHighBook)
 );
@@ -854,8 +874,8 @@ check(
 );
 check("the dashboard watchlist shows priced markets", state.watchlist.length > 0, `${state.watchlist.length} rows`);
 check(
-  "every open bet is flat 1 contract",
-  state.open_bets.every((bet) => Number(bet.contracts) === 1),
+  "every open bet stakes 1 or 2 contracts",
+  state.open_bets.every((bet) => [1, 2].includes(Number(bet.contracts))),
   JSON.stringify(state.open_bets.map((bet) => bet.contracts))
 );
 check(
@@ -873,6 +893,9 @@ check(
     state.params.min_edge === -0.02 &&
     state.params.min_model_prob === 0.60 &&
     state.params.flat_contracts === 1 &&
+    state.params.convict_contracts === 2 &&
+    state.params.convict_min_model_prob === 0.85 &&
+    state.params.convict_min_edge === 0 &&
     state.params.max_model_shift === 0.02 &&
     state.params.hold_to_settlement === true &&
     state.params.itf_min_archive_matches === 8 &&

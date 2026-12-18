@@ -2,6 +2,9 @@
 // (Neon Postgres, or the D1 binding when no DATABASE_URL secret is set).
 import {
   BOT_POLL_SECONDS,
+  CONVICT_CONTRACTS,
+  CONVICT_MIN_EDGE,
+  CONVICT_MIN_MODEL_PROB,
   FLAT_CONTRACTS,
   HOLD_TO_SETTLEMENT,
   ITF_MIN_ARCHIVE_MATCHES,
@@ -451,6 +454,9 @@ export async function buildState(env, data) {
       max_price: MAX_PRICE,
       itf_min_archive_matches: ITF_MIN_ARCHIVE_MATCHES,
       flat_contracts: FLAT_CONTRACTS,
+      convict_contracts: CONVICT_CONTRACTS,
+      convict_min_model_prob: CONVICT_MIN_MODEL_PROB,
+      convict_min_edge: CONVICT_MIN_EDGE,
       kelly_fraction: KELLY_FRACTION,
       max_stake_fraction: MAX_STAKE_FRACTION,
       max_open_bets: MAX_OPEN_BETS,

@@ -92,16 +92,20 @@ the secret it falls back to its D1 binding.
    de-vigged market price. It skips doubles and ITF singles without archive history
    for both players. The small negative edge limit lets the paper book build a
    larger sample while the model stays anchored to the market.
-4. **Stake** is flat 1 contract per bet (`FLAT_CONTRACTS`). At most 40 open bets
-   and one pre-match bet plus one live bet per match. A live bet can open on a
-   match that already has a pre-match bet. Pre-match bets leave $5 cash free
+4. **Stake** is 1 contract per bet (`FLAT_CONTRACTS`), or 2 contracts
+   (`CONVICT_CONTRACTS`) on the most confident bets: the model gives that side at
+   least 85% (`CONVICT_MIN_MODEL_PROB`) and the net edge after fee is not
+   negative (`CONVICT_MIN_EDGE`). If cash cannot cover 2 contracts, the bet stays
+   at 1. At most 40 open bets and one pre-match bet plus one live bet per match.
+   A live bet can open on a match that already has a pre-match bet. Pre-match bets leave $5 cash free
    (`LIVE_CASH_RESERVE`) so live bets can still open. `CLV` (closing line value)
    is recorded for each pre-match bet: the side mid price when the match goes live
    minus the entry price. Raise the stake only after 30 to 50 bets show positive
    CLV.
 5. **Live betting.** Kalshi keeps a tennis match market active during play. The bot
-   bets live singles with a live favorite rule: 1 contract, YES at 70c+ mid, ask at
-   most 95c, spread at most 12c, net edge after fee at least -3c, and a fresh price.
+   bets live singles with a live favorite rule: 1 contract (2 contracts when the
+   model gives 85%+ and the net edge after fee is not negative), YES at 70c+ mid,
+   ask at most 95c, spread at most 12c, net edge after fee at least -3c, and a fresh price.
    Live matches are checked before pre-match matches. A match counts as live from
    Kalshi status or score, a passed start time (5+ min), or the live window. At most
    25 live bets are open. See **Live (in-play) betting** below.
@@ -137,7 +141,8 @@ moves with the score. The bot bets in that window too.
 - **Live rules.** Live singles use a live favorite rule: buy YES when the live
   price reaches 70c mid, the ask is at most 95c, the spread is at most 12c, the net
   edge after the Kalshi fee is at least -3c (`LIVE_MIN_EDGE`), and volume is at
-  least 5 contracts. Stake is flat 1 contract. At most 25 live bets are open at
+  least 5 contracts. Stake is 1 contract, or 2 contracts when the model gives that
+  side at least 85% and the net edge after fee is not negative. At most 25 live bets are open at
   once. Live matches are checked before pre-match matches, and pre-match bets
   leave $5 cash free (`LIVE_CASH_RESERVE`) so live bets can still open. The model
   is the same market-anchored model: de-vigged live price plus the fitted, shrunk
