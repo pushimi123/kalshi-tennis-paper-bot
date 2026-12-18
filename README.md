@@ -240,9 +240,13 @@ strategy and uses the main paper bets ledger.
   The combined case of a 5-7 minute cycle plus entry +2c and exit -2c gives 771
   trades, total $64.77, $28.16 per 30 days (-36.3%). Day-resampled 90% ranges
   (5,000 runs): baseline 90 days $114 to $152; 5-7 minute cycle $106 to $137;
-  5-7 minute cycle with +2c / -2c fills $71 to $98. In production the pinger
-  loop has recently run cycles about every 80 seconds, so the 5-7 minute case
-  is a worst-case delay, not the current rate.
+  5-7 minute cycle with +2c / -2c fills $71 to $98. Production now aims for
+  a 1-minute cycle: the GitHub pinger starts a tick 5 s after each minute
+  rollover, `/api/enrich` runs in its own job, and the candle cache lasts 45 s
+  so every cycle reads a new 1-minute candle. That puts the expected rate near
+  the 1-minute case (+11.5%), before fill slippage. Worse fills cannot be fixed
+  by speed: in real trading use limit orders, and compare each forward paper
+  fill with the quote.
 - **Entry-filter tests.** `node site/backtest_swing_filters.mjs` tests slices
   of the 809 base entries and entry-rule changes, using the TP40 / hold60 exits.
   Entry price: entries at 25c or less made +16.73c (226 trades), 30c or less
@@ -454,7 +458,7 @@ site/state.js            dashboard state, CSV export, health
 site/test_engine.mjs     runs the engine against real Kalshi data on node:sqlite
 site/public/             index.html (dashboard), board.html, dash-*.js, board.js, CSS
 site/site-id.txt         the site id (not in git)
-.github/workflows/       tick.yml: the 5-minute pinger for /api/tick
+.github/workflows/       tick.yml: 1-minute pinger for /api/tick, separate 5-minute enrich loop
 ```
 
 Steps:
@@ -606,9 +610,10 @@ different on the site, and why:
   JSON settings row, checks the prediction table every 60 minutes, and writes only
   rows whose price, model probability or match details changed.
 - **One step per request, driven from outside.** Sites has no cron and no daemon.
-  `.github/workflows/tick.yml` calls `GET /api/tick` every 5 minutes and then
-  `GET /api/enrich` for one extra-data file, and a page view or the dashboard poll also
-  runs a step. GitHub can delay a scheduled job and turns
+  `.github/workflows/tick.yml` keeps a loop that calls `GET /api/tick` at :05 past
+  every minute, and a second job calls `GET /api/enrich` for one extra-data file
+  every 5 minutes. A page view or the dashboard poll also runs a step. GitHub can
+  delay a scheduled job and turns
   the schedule off after 60 days without repo activity; open the Actions tab and
   re-enable it if that happens.
 - **One Worker invocation has a budget of about 20 outbound requests, and Kalshi
@@ -664,13 +669,15 @@ State lives in `data/bot.db` (SQLite). Back that file up to keep the history.
 
 Sites has no cron, so the published engine is driven from outside:
 
-- `.github/workflows/tick.yml` calls `GET /api/tick` every 5 minutes. GitHub can delay
-  a schedule, and it turns the schedule off after 60 days of repo inactivity; open the
-  Actions tab and re-enable it if that happens.
+- `.github/workflows/tick.yml` starts `GET /api/tick` at :05 past every minute, so a
+  fresh 1-minute candle is ready and cycles are about 60 s apart. `GET /api/enrich`
+  runs in a separate job every 5 minutes and never delays a trading cycle. GitHub can
+  delay a schedule, and it turns the schedule off after 60 days of repo inactivity;
+  open the Actions tab and re-enable it if that happens.
 - The dashboard polls `/api/state` every 60 seconds and the live card polls `/api/live`
   every 60 seconds (every 5 minutes while the tab is hidden). The Worker shares one
   in-flight feed between both routes and caches it for 45 seconds, so one load does
-  not build the feed twice. Each poll runs an engine step when the 55-second gate is open.
+  not build the feed twice. Each poll runs an engine step when the 50-second gate is open.
 - To cut Neon transfer, cached series rows keep only the fields the engine reads, the
   model cache lasts 5 minutes, `/api/live` leaves out the full matchup rows,
   `/api/state` trims its matchup, history, log and equity curve limits, and the

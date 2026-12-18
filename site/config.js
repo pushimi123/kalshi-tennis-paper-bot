@@ -281,12 +281,12 @@ export const KALSHI_BOOK_TTL = 45; // seconds between order book reads
 export const KALSHI_DEPTH_CENTS = 5; // depth counted within this many cents of the best price
 export const KALSHI_CANDLE_MINUTES = 5; // price swing window in minutes
 export const KALSHI_CANDLE_WINDOW_MINUTES = 12; // candle lookback; holds a full 10-minute swing plus the reference close
-export const KALSHI_CANDLE_TTL = 60; // seconds between candlestick reads
+export const KALSHI_CANDLE_TTL = 45; // seconds between candlestick reads; fresh 1-minute candle each cycle
 export const KALSHI_TRADES_TTL = 60; // seconds between trade tape reads
 export const KALSHI_TARGETS_TTL = 6 * 3600; // seconds between player identity reads
 
 export const BOT_POLL_SECONDS = 60;
-export const CYCLE_SECONDS = 55; // one trading step per minute
+export const CYCLE_SECONDS = 50; // one trading step per minute; allows a few seconds of pinger jitter
 export const CYCLE_LOCK_SECONDS = 180; // lease for the atomic cycle lock (released at step end)
 export const PREDICT_SECONDS = 3600; // check the prediction table every 60 min (only changed rows are written)
 export const SNAPSHOT_SECONDS = 600;

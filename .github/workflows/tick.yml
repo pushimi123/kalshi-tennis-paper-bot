@@ -1,35 +1,59 @@
 name: bot tick
 
 # The site has no cron of its own. GitHub's 5-minute schedule is often delayed
-# by hours, so each trigger now keeps a loop alive for about 5 hours: one
-# engine step every minute and one extra-data step every ~5 minutes. Short
-# per-request timeouts stop one slow call from blocking the loop.
+# by hours, so each trigger keeps two short loops alive for about 5 hours:
+#   - tick:   one engine step every minute, started just after :05 so the
+#             fresh 1-minute candle is ready. About 60 s between cycles.
+#   - enrich: one extra-data step every 5 minutes, in its own job so an archive
+#             read or write never delays a trading cycle.
+# Short per-request timeouts stop one slow call from blocking a loop.
 on:
   schedule:
     - cron: "*/5 * * * *"
   workflow_dispatch:
 
-concurrency:
-  group: bot-tick
-  cancel-in-progress: false
-
 jobs:
   tick:
     runs-on: ubuntu-latest
     timeout-minutes: 360
+    concurrency:
+      group: bot-tick
+      cancel-in-progress: false
     steps:
-      - name: Keep the published engine ticking
+      - name: Keep the published engine ticking every minute
         run: |
           end=$((SECONDS + 5 * 3600))
-          i=0
+          while [ $SECONDS -lt $end ]; do
+            # Start at :05 just after the minute rollover. The previous
+            # 1-minute Kalshi candle is closed, and the gap between cycle
+            # starts stays at 60 s even when one request is slow.
+            now=$(date +%s)
+            wait=$(( (65 - now % 60) % 60 ))
+            [ "$wait" -eq 0 ] && wait=1
+            sleep "$wait"
+            stamp=$(date -u +%H:%M:%S)
+            tick_code=$(curl -sS --connect-timeout 10 --max-time 55 -o /dev/null -w "%{http_code}" "https://kalshi-tennis-board-zyqsta.freebuff.site/api/tick" || echo "ERR")
+            echo "$stamp tick $tick_code"
+          done
+
+  enrich:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    concurrency:
+      group: bot-enrich
+      cancel-in-progress: false
+    steps:
+      - name: Refresh extra data every 5 minutes
+        run: |
+          end=$((SECONDS + 5 * 3600))
           while [ $SECONDS -lt $end ]; do
             stamp=$(date -u +%H:%M:%S)
-            tick_code=$(curl -sS --connect-timeout 10 --max-time 60 -o /dev/null -w "%{http_code}" "https://kalshi-tennis-board-zyqsta.freebuff.site/api/tick" || echo "ERR")
-            echo "$stamp tick $tick_code"
-            if [ $((i % 5)) -eq 0 ]; then
-              enrich_code=$(curl -sS --connect-timeout 10 --max-time 60 -o /dev/null -w "%{http_code}" "https://kalshi-tennis-board-zyqsta.freebuff.site/api/enrich" || echo "ERR")
-              echo "$stamp enrich $enrich_code"
-            fi
-            i=$((i + 1))
-            sleep 50
+            enrich_code=$(curl -sS --connect-timeout 10 --max-time 60 -o /dev/null -w "%{http_code}" "https://kalshi-tennis-board-zyqsta.freebuff.site/api/enrich" || echo "ERR")
+            echo "$stamp enrich $enrich_code"
+            # Next run at :20 past the next 5-minute boundary, away from the
+            # minute tick and aligned to the wall clock.
+            now=$(date +%s)
+            wait=$(( (320 - now % 300) % 300 ))
+            [ "$wait" -eq 0 ] && wait=300
+            sleep "$wait"
           done
