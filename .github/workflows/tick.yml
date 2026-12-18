@@ -2,7 +2,8 @@ name: bot tick
 
 # The site has no cron of its own. GitHub's 5-minute schedule is often delayed
 # by hours, so each trigger now keeps a loop alive for about 5 hours: one
-# engine step every ~55 seconds and one extra-data step every ~5 minutes.
+# engine step every minute and one extra-data step every ~5 minutes. Short
+# per-request timeouts stop one slow call from blocking the loop.
 on:
   schedule:
     - cron: "*/5 * * * *"
@@ -22,10 +23,13 @@ jobs:
           end=$((SECONDS + 5 * 3600))
           i=0
           while [ $SECONDS -lt $end ]; do
-            curl -sS --max-time 100 -o /dev/null "https://kalshi-tennis-board-zyqsta.freebuff.site/api/tick" || true
+            stamp=$(date -u +%H:%M:%S)
+            tick_code=$(curl -sS --connect-timeout 10 --max-time 60 -o /dev/null -w "%{http_code}" "https://kalshi-tennis-board-zyqsta.freebuff.site/api/tick" || echo "ERR")
+            echo "$stamp tick $tick_code"
             if [ $((i % 5)) -eq 0 ]; then
-              curl -sS --max-time 100 -o /dev/null "https://kalshi-tennis-board-zyqsta.freebuff.site/api/enrich" || true
+              enrich_code=$(curl -sS --connect-timeout 10 --max-time 60 -o /dev/null -w "%{http_code}" "https://kalshi-tennis-board-zyqsta.freebuff.site/api/enrich" || echo "ERR")
+              echo "$stamp enrich $enrich_code"
             fi
             i=$((i + 1))
-            sleep 55
+            sleep 50
           done
