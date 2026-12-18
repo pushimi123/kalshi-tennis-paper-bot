@@ -7,6 +7,7 @@ import {
   PAPER_ADDON_BAND_MIN,
   PAPER_ADDON_DROP_CENTS,
   PAPER_ADDON_MIN_LIVE_MID,
+  PAPER_LIVE_SNAPSHOT_SERIES,
   PAPER_PREMATCH_ASK_MAX,
   PAPER_PREMATCH_ASK_MIN,
   PAPER_SET1_MAX_AGE_SECONDS,
@@ -313,6 +314,101 @@ export function set1PaperEntries(rows, matchRows, nowMs) {
       start_time: startTime,
       start_ms: startMs,
       underdog_mid: round(dog.q.mid, 2),
+    });
+  }
+  return out;
+}
+
+// --- Paper-only live snapshot logger (ATP Challenger) ----------------------
+// Build one snapshot per live ATP Challenger match for this cycle. Each row
+// holds the score (sets, games, points, tiebreak, server, advantage), serve
+// stats for both players and both live match prices. Logging only: no bets, no
+// stakes, no ledger.
+const numOrNull = (value, digits = 2) => {
+  if (value === null || value === undefined || value === "") return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? round(number, digits) : null;
+};
+const jsonOrNull = (value) => (value === null || value === undefined ? null : JSON.stringify(value));
+
+export function liveSnapshotRows(matches, nowMs) {
+  const allowed = new Set(PAPER_LIVE_SNAPSHOT_SERIES.map((ticker) => String(ticker).toUpperCase()));
+  const groups = new Map();
+  for (const row of matches || []) {
+    if (!row || !row.event_ticker) continue;
+    const series = String(row.series || String(row.event_ticker).split("-")[0] || "").toUpperCase();
+    if (!allowed.has(series)) continue;
+    if (!groups.has(row.event_ticker)) groups.set(row.event_ticker, []);
+    groups.get(row.event_ticker).push(row);
+  }
+  const out = [];
+  for (const [eventTicker, rows] of groups) {
+    if (rows.length < 2) continue;
+    const liveRows = rows.filter((row) => row.live);
+    if (!liveRows.length) continue;
+    const state = rows.map((row) => row.live_state).find(Boolean) || null;
+    const score = state && state.score ? state.score : null;
+    const stats = state && state.stats ? state.stats : null;
+    const hasScore = Boolean(score || stats || liveRows.some((row) => row.live_score || row.live_stats));
+    if (!hasScore) continue;
+    // Keep the score orientation from the live state when its names match the
+    // two market rows. Otherwise use a stable player-name order.
+    let p1Row = null;
+    let p2Row = null;
+    if (state && state.p1 && state.p2) {
+      p1Row = rows.find((row) => playerKey(row.player) === playerKey(state.p1)) || null;
+      p2Row = rows.find((row) => playerKey(row.player) === playerKey(state.p2)) || null;
+    }
+    if (!p1Row || !p2Row) {
+      const sorted = rows.slice().sort((a, b) => playerKey(a.player).localeCompare(playerKey(b.player)));
+      p1Row = sorted[0];
+      p2Row = sorted[1];
+    }
+    const p1 = (state && state.p1 && p1Row && playerKey(p1Row.player) === playerKey(state.p1) ? state.p1 : p1Row.player) || null;
+    const p2 = (state && state.p2 && p2Row && playerKey(p2Row.player) === playerKey(state.p2) ? state.p2 : p2Row.player) || null;
+    const startRaw = (rows.find((row) => row.start_time) || {}).start_time || null;
+    const startMs = Date.parse(String(startRaw || ""));
+    const minute = Number.isFinite(startMs) ? Math.floor((nowMs - startMs) / 60000) : null;
+    const ageRaw = rows.map((row) => numOrNull(row.series_age, 0)).find((value) => value !== null);
+    const price = (row) => ({
+      bid: row ? numOrNull(row.bid) : null,
+      ask: row ? numOrNull(row.ask) : null,
+      mid: row ? numOrNull(row.mid) : null,
+      last: row ? numOrNull(row.last) : null,
+    });
+    const a = price(p1Row);
+    const b = price(p2Row);
+    out.push({
+      ts: iso(nowMs),
+      ts_unix: Math.floor(nowMs / 1000),
+      event_ticker: eventTicker,
+      tour: (rows.find((row) => row.tour) || {}).tour || "ATP",
+      series: (rows.find((row) => row.series) || {}).series || null,
+      event_title: (rows.find((row) => row.event_title) || {}).event_title || null,
+      start_time: startRaw,
+      minute,
+      match_status: (rows.find((row) => row.match_status) || {}).match_status || (state && state.match_status) || null,
+      live_source: (liveRows.find((row) => row.live_source) || {}).live_source || null,
+      p1,
+      p2,
+      sets: jsonOrNull(score && score.sets),
+      games: jsonOrNull(score && score.games),
+      points: jsonOrNull(score && score.points),
+      tiebreak: jsonOrNull(score && score.tiebreak),
+      server: score ? numOrNull(score.server, 0) : null,
+      advantage: state ? numOrNull(state.advantage, 0) : null,
+      stats_p1: jsonOrNull(stats && stats.p1),
+      stats_p2: jsonOrNull(stats && stats.p2),
+      p1_bid: a.bid,
+      p1_ask: a.ask,
+      p1_mid: a.mid,
+      p1_last: a.last,
+      p2_bid: b.bid,
+      p2_ask: b.ask,
+      p2_mid: b.mid,
+      p2_last: b.last,
+      price_age: ageRaw === undefined ? null : ageRaw,
+      live_score: (liveRows.find((row) => row.live_score) || {}).live_score || null,
     });
   }
   return out;

@@ -6,7 +6,7 @@ import worker from "./worker.js";
 import { feeCents, quote, skillFromFutures } from "./pricing.js";
 import { calibratedProb, evaluate, fitSkillWeight, itfDataReady } from "./model.js";
 import { annotateLive, kalshiLiveRow, liveScoreText, liveStatsFor, liveWindow } from "./livefeed.js";
-import { inAddonBand, inPrematchPaperBand, paperAddonResult, paperAddonTrigger, prematchFavorite, prematchPaperEntry, set1EventInfo, set1PaperEntries, setProbFromMatch } from "./paper_addons.js";
+import { inAddonBand, inPrematchPaperBand, liveSnapshotRows, paperAddonResult, paperAddonTrigger, prematchFavorite, prematchPaperEntry, set1EventInfo, set1PaperEntries, setProbFromMatch } from "./paper_addons.js";
 import { exitDecision } from "./trading.js";
 import { normalizeTournament, surfaceFor, tournamentFromRules } from "./context.js";
 import { skillAdjustment } from "./signals.js";
@@ -562,6 +562,52 @@ check(
   JSON.stringify({ setNoWin, setNoLoss })
 );
 
+// --------------------------------------- paper live snapshot logger checks
+const snapNow = Date.parse("2026-12-18T12:00:00Z");
+const snapState = {
+  p1: "Dog Two",
+  p2: "Fav One",
+  score: { sets: [0, 0], games: [[3], [2]], points: [30, 15], tiebreak: null, server: 1 },
+  advantage: 2,
+  stats: { p1: { aces: 1, double_faults: 0 }, p2: { aces: 2, double_faults: 1 } },
+  match_status: "1st_set",
+};
+const snapRows = [
+  { ticker: "SNAP-A", event_ticker: "KXATPCHALLENGERMATCH-26DEC18SNAP", player: "Fav One", tour: "ATP", series: "KXATPCHALLENGERMATCH", event_title: "Fav One vs Dog Two", start_time: "2026-12-18T11:00:00Z", live: true, live_source: "kalshi", bid: 61, ask: 63, mid: 62, last: 62, series_age: 12, match_status: "1st_set", live_score: "2-3 (15-30)", live_state: snapState },
+  { ticker: "SNAP-B", event_ticker: "KXATPCHALLENGERMATCH-26DEC18SNAP", player: "Dog Two", tour: "ATP", series: "KXATPCHALLENGERMATCH", event_title: "Fav One vs Dog Two", start_time: "2026-12-18T11:00:00Z", live: true, live_source: "kalshi", bid: 37, ask: 39, mid: 38, last: 38, series_age: 12, match_status: "1st_set", live_score: "3-2 (30-15)", live_state: snapState },
+];
+const snapOut = liveSnapshotRows(snapRows, snapNow);
+check(
+  "paper live snapshot saves score, serve stats and both prices for one ATP Challenger match",
+  snapOut.length === 1 &&
+    snapOut[0].event_ticker === "KXATPCHALLENGERMATCH-26DEC18SNAP" &&
+    snapOut[0].p1 === "Dog Two" &&
+    snapOut[0].p2 === "Fav One" &&
+    snapOut[0].p1_mid === 38 &&
+    snapOut[0].p2_mid === 62 &&
+    snapOut[0].p1_ask === 39 &&
+    snapOut[0].p2_bid === 61 &&
+    snapOut[0].sets === "[0,0]" &&
+    snapOut[0].games === "[[3],[2]]" &&
+    snapOut[0].points === "[30,15]" &&
+    snapOut[0].server === 1 &&
+    snapOut[0].advantage === 2 &&
+    snapOut[0].stats_p1 === JSON.stringify({ aces: 1, double_faults: 0 }) &&
+    snapOut[0].stats_p2 === JSON.stringify({ aces: 2, double_faults: 1 }) &&
+    snapOut[0].minute === 60 &&
+    snapOut[0].price_age === 12 &&
+    snapOut[0].live_source === "kalshi",
+  JSON.stringify(snapOut)
+);
+check(
+  "paper live snapshot ignores other series, non-live matches, single rows and rows with no score",
+  liveSnapshotRows(snapRows.map((row) => ({ ...row, series: "KXATPMATCH", event_ticker: "KXATPMATCH-26DEC18SNAP" })), snapNow).length === 0 &&
+    liveSnapshotRows(snapRows.map((row) => ({ ...row, live: false })), snapNow).length === 0 &&
+    liveSnapshotRows([snapRows[0]], snapNow).length === 0 &&
+    liveSnapshotRows(snapRows.map((row) => ({ ...row, live_state: null, live_score: null, live_stats: null })), snapNow).length === 0,
+  ""
+);
+
 const skills = skillFromFutures([
   { player: "A", tour: "ATP", event_title: "T", mid: 30 },
   { player: "B", tour: "ATP", event_title: "T", mid: 20 },
@@ -918,12 +964,20 @@ check(
   JSON.stringify(afterLegacy.open_bets.map((bet) => bet.id).slice(0, 5))
 );
 
+// Clear the minute gate so /api/tick runs a real step and returns its summary.
+env.DB.db.prepare("DELETE FROM settings WHERE key = 'bot_state'").run();
+env.DB.db.prepare("DELETE FROM settings WHERE key = 'last_cycle_ts'").run();
 const tickRes = await get("/api/tick");
 const tick = await tickRes.json();
 check(
   "/api/tick runs a step for an external pinger",
   tickRes.status === 200 && typeof tick.match_markets === "number" && typeof tick.priced_markets === "number",
   JSON.stringify(tick).slice(0, 160)
+);
+check(
+  "/api/tick reports the paper live snapshot count",
+  Boolean(tick.cycle) && typeof tick.cycle.paper_live_snapshots === "number",
+  JSON.stringify(tick.cycle || {}).slice(0, 160)
 );
 
 // ------------------------------------------------ extra data live checks
@@ -994,6 +1048,21 @@ check(
   "the paper add-on log CSV downloads",
   addonCsv.status === 200 && (addonText === "\n" || addonText.startsWith("id,rule,")),
   addonText.slice(0, 80)
+);
+
+const snapCsv = await get("/api/export/paper_live_snapshots.csv");
+const snapText = await snapCsv.text();
+check(
+  "the paper live snapshot CSV downloads",
+  snapCsv.status === 200 && (snapText === "\n" || snapText.startsWith("id,ts,")),
+  snapText.slice(0, 80)
+);
+const badSnap = env.DB.db.prepare("SELECT COUNT(*) AS n FROM paper_live_snapshots WHERE series != 'KXATPCHALLENGERMATCH'").get();
+const snapCount = env.DB.db.prepare("SELECT COUNT(*) AS n FROM paper_live_snapshots").get();
+check(
+  "paper live snapshots keep only ATP Challenger rows",
+  Number(badSnap.n) === 0,
+  `${snapCount.n} rows, ${badSnap.n} other`
 );
 
 const board = await get("/board.html");

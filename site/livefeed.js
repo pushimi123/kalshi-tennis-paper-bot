@@ -292,6 +292,7 @@ export function annotateLive(rows, feedRows, nowSeconds, kalshiByEvent = null) {
     row.live_source = null;
     row.live_score = null;
     row.live_stats = null;
+    row.live_state = null;
     row.match_status = null;
     const key = row.event_ticker || `${row.player}|${row.close_time}`;
     if (!byEvent.has(key)) byEvent.set(key, []);
@@ -350,6 +351,19 @@ export function annotateLive(rows, feedRows, nowSeconds, kalshiByEvent = null) {
       row.live_score = live && scoreRow ? liveScoreText(scoreRow, row.player) || null : null;
       row.live_stats = live && kalshiScoreRow ? liveStatsFor(kalshiScoreRow, row.player) : null;
       row.match_status = live && kalshi ? kalshi.match_status || null : null;
+      // Full score and serve stats for the paper snapshot logger. The score
+      // orientation follows p1 and p2, so the logger can map both prices.
+      row.live_state =
+        live && scoreRow
+          ? {
+              p1: scoreRow.p1 || null,
+              p2: scoreRow.p2 || null,
+              score: scoreRow.score || null,
+              advantage: scoreRow.advantage ?? null,
+              stats: scoreRow.stats || null,
+              match_status: scoreRow.match_status || null,
+            }
+          : null;
       if (row.live_score || row.live_stats) groupHasScore = true;
       if (row.live) anyLive = true;
     }

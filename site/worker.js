@@ -137,13 +137,16 @@ async function route(url, request, ctx, env) {
   if (
     url.pathname === "/api/export/bets.csv" ||
     url.pathname === "/api/export/predictions.csv" ||
-    url.pathname === "/api/export/paper_addons.csv"
+    url.pathname === "/api/export/paper_addons.csv" ||
+    url.pathname === "/api/export/paper_live_snapshots.csv"
   ) {
     const table = url.pathname.includes("bets")
       ? "bets"
-      : url.pathname.includes("paper_addons")
-        ? "paper_addons"
-        : "predictions";
+      : url.pathname.includes("paper_live_snapshots")
+        ? "paper_live_snapshots"
+        : url.pathname.includes("paper_addons")
+          ? "paper_addons"
+          : "predictions";
     return new Response(await exportCsv(ctx, table), {
       headers: {
         "content-type": "text/csv; charset=utf-8",

@@ -28,6 +28,7 @@ import {
   MAX_OPEN_BETS,
   MODEL_VERSION,
   PAPER_ADDON_RULE,
+  PAPER_LIVE_SNAPSHOT_KEEP_DAYS,
   PAPER_PREMATCH_RULE,
   PAPER_SET1_RULE,
   PAPER_SET1_SERIES,
@@ -59,7 +60,7 @@ import { groupEvents } from "./feed.js";
 import { budgetLeft, getJson, MAX_CALLS, resetCalls, setOutboundReserve } from "./kalshi.js";
 import { annotateLive, fetchLiveMatches, kalshiLiveRow, liveBetReady, seriesHasLiveWindow } from "./livefeed.js";
 import { calibratedProb, evaluate, fitSkillWeight, isDoublesRow, isItfRow, itfDataReady, skillFor } from "./model.js";
-import { inAddonBand, paperAddonResult, paperAddonTrigger, prematchFavorite, prematchPaperEntry, set1EventInfo, set1PaperEntries } from "./paper_addons.js";
+import { inAddonBand, liveSnapshotRows, paperAddonResult, paperAddonTrigger, prematchFavorite, prematchPaperEntry, set1EventInfo, set1PaperEntries } from "./paper_addons.js";
 import { feeCents, playerKey, playerName, quote, skillFromFutures } from "./pricing.js";
 import { CONTEXT_QUERIES, contextFor, contextStoreFromRows, h2hFor, matchupFor, recentNews, skillAdjustment } from "./signals.js";
 import { exitCents, exitDecision } from "./trading.js";
@@ -1505,6 +1506,59 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     }
   }
 
+  // Paper-only live snapshot logger for ATP Challenger. Saves score, serve
+  // stats and both live match prices once per cycle. Separate table; no bets,
+  // no stakes, no ledger.
+  let liveSnapshots = 0;
+  for (const snap of liveSnapshotRows(data.matches || [], now * 1000)) {
+    writes.push(
+      env.DB.prepare(
+        `INSERT OR IGNORE INTO paper_live_snapshots(ts, ts_unix, event_ticker, tour, series, event_title,
+            start_time, minute, match_status, live_source, p1, p2, sets, games, points, tiebreak,
+            server, advantage, stats_p1, stats_p2, p1_bid, p1_ask, p1_mid, p1_last,
+            p2_bid, p2_ask, p2_mid, p2_last, price_age, live_score)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        snap.ts,
+        snap.ts_unix,
+        snap.event_ticker,
+        snap.tour,
+        snap.series,
+        snap.event_title,
+        snap.start_time,
+        snap.minute,
+        snap.match_status,
+        snap.live_source,
+        snap.p1,
+        snap.p2,
+        snap.sets,
+        snap.games,
+        snap.points,
+        snap.tiebreak,
+        snap.server,
+        snap.advantage,
+        snap.stats_p1,
+        snap.stats_p2,
+        snap.p1_bid,
+        snap.p1_ask,
+        snap.p1_mid,
+        snap.p1_last,
+        snap.p2_bid,
+        snap.p2_ask,
+        snap.p2_mid,
+        snap.p2_last,
+        snap.price_age,
+        snap.live_score
+      )
+    );
+    liveSnapshots += 1;
+  }
+  writes.push(
+    env.DB.prepare("DELETE FROM paper_live_snapshots WHERE ts_unix < ?").bind(
+      now - PAPER_LIVE_SNAPSHOT_KEEP_DAYS * 86400
+    )
+  );
+
   for (const watcher of paperAddonByEvent.values()) {
     if (watcher.status !== "watching") continue;
     const row = matchesByTicker.get(watcher.market_ticker);
@@ -1739,7 +1793,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
 
   return {
     bot: next,
-    summary: { placed, live_placed: livePlaced, settled, sold, legacy_closed: legacyClosed, paper_triggered: paperTriggered, paper_entries: paperEntries, paper_set1_entries: set1Entries, enrich: null },
+    summary: { placed, live_placed: livePlaced, settled, sold, legacy_closed: legacyClosed, paper_triggered: paperTriggered, paper_entries: paperEntries, paper_set1_entries: set1Entries, paper_live_snapshots: liveSnapshots, enrich: null },
   };
   } finally {
     if (!lockReleased) {

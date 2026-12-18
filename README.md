@@ -413,6 +413,13 @@ different on the site, and why:
   logs the favorite YES side when the Set 1 underdog mid is 20-34.9c. The set
   feed never enters the bet loop, so it cannot change bets, stakes or the ledger.
   Download all paper rows at `/api/export/paper_addons.csv`.
+  `paper_live_snapshots` is a paper-only live snapshot logger for ATP Challenger.
+  Once per cycle it saves one row per live match in its own table: the score
+  (sets, games, points, tiebreak, server, advantage), serve stats for both
+  players and both live match prices (bid, ask, mid, last). It keeps 30 days of
+  rows and never places a bet or changes the ledger. Use it to test the
+  break-back and momentum-swing ideas on paper. Download it at
+  `/api/export/paper_live_snapshots.csv`.
 
 - **Storage: Neon Postgres.** With the `DATABASE_URL` secret, every query goes to
   Neon over its HTTP SQL endpoint. A batch of writes is one HTTP transaction, so a

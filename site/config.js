@@ -154,6 +154,13 @@ export const PAPER_SET1_MAX_AGE_SECONDS = 120;
 export const PAPER_SET1_UNDERDOG_MIN = 20;
 export const PAPER_SET1_UNDERDOG_MAX = 35;
 export const PAPER_SET1_SERIES_TTL = 90;
+// Paper-only live snapshot logger for ATP Challenger. Logging only: it writes
+// to its own table and never places a bet or changes the ledger. One row per
+// live match per cycle saves the score (sets, games, points, tiebreak, server,
+// advantage), serve stats for both players and both live match prices. Used to
+// test the break-back and momentum-swing ideas on paper.
+export const PAPER_LIVE_SNAPSHOT_SERIES = ["KXATPCHALLENGERMATCH"];
+export const PAPER_LIVE_SNAPSHOT_KEEP_DAYS = 30;
 // Older low-conviction live bets used closer exits: take profit at +15% and a
 // trail from +12% with a 7-point giveback. New high-conviction bets (65% or
 // more) hold to settlement; these levels only apply to old open bets.

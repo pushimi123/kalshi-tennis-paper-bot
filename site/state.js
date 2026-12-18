@@ -487,6 +487,7 @@ export async function exportCsv(env, table) {
   let rows;
   if (table === "bets") rows = await all(env, "SELECT * FROM bets ORDER BY id");
   else if (table === "paper_addons") rows = await all(env, "SELECT * FROM paper_addons ORDER BY id");
+  else if (table === "paper_live_snapshots") rows = await all(env, "SELECT * FROM paper_live_snapshots ORDER BY id");
   else rows = await all(env, "SELECT * FROM predictions ORDER BY updated_at DESC LIMIT 20000");
   if (!rows.length) return "\n";
   const columns = Object.keys(rows[0]);

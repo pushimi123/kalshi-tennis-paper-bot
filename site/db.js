@@ -23,6 +23,11 @@ export const SCHEMA = [
   // favorite whose YES ask is 50-74c.
   "CREATE TABLE IF NOT EXISTS paper_addons (id INTEGER PRIMARY KEY AUTOINCREMENT, rule TEXT NOT NULL, event_ticker TEXT NOT NULL, market_ticker TEXT NOT NULL, tour TEXT, event_title TEXT, player TEXT, side TEXT NOT NULL DEFAULT 'yes', pre_mid REAL NOT NULL, pre_ask REAL, start_time TEXT, recorded_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'watching', trigger_at TEXT, trigger_ts INTEGER, trigger_minute INTEGER, trigger_bid REAL, trigger_ask REAL, trigger_mid REAL, trigger_age INTEGER, fee REAL, outcome REAL, win REAL, pnl REAL, model_prob REAL, ev REAL, settled_at TEXT, UNIQUE(rule, event_ticker))",
   "CREATE INDEX IF NOT EXISTS idx_paper_addons_status ON paper_addons(status)",
+  // Paper-only live score snapshots (ATP Challenger). One row per live match
+  // per cycle: score, serve stats and both live match prices. Separate from
+  // bets and the ledger.
+  "CREATE TABLE IF NOT EXISTS paper_live_snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, ts_unix INTEGER NOT NULL, event_ticker TEXT NOT NULL, tour TEXT, series TEXT, event_title TEXT, start_time TEXT, minute INTEGER, match_status TEXT, live_source TEXT, p1 TEXT, p2 TEXT, sets TEXT, games TEXT, points TEXT, tiebreak TEXT, server INTEGER, advantage INTEGER, stats_p1 TEXT, stats_p2 TEXT, p1_bid REAL, p1_ask REAL, p1_mid REAL, p1_last REAL, p2_bid REAL, p2_ask REAL, p2_mid REAL, p2_last REAL, price_age INTEGER, live_score TEXT, UNIQUE(event_ticker, ts_unix))",
+  "CREATE INDEX IF NOT EXISTS idx_paper_live_snapshots_ts ON paper_live_snapshots(ts_unix)",
   "CREATE TABLE IF NOT EXISTS elo (player_key TEXT NOT NULL, player TEXT NOT NULL, tour TEXT NOT NULL, rating REAL NOT NULL, matches INTEGER NOT NULL DEFAULT 0, updated_at TEXT, PRIMARY KEY (player_key, tour))",
   "CREATE TABLE IF NOT EXISTS settled_events (event_ticker TEXT PRIMARY KEY, winner TEXT, loser TEXT, settled_at TEXT)",
   "CREATE TABLE IF NOT EXISTS seed_series (ticker TEXT PRIMARY KEY, ts INTEGER NOT NULL, since TEXT)",
