@@ -15,6 +15,7 @@ import {
   LIVE_MAX_MINUTES_AFTER,
   LIVE_MIN_EDGE,
   LIVE_MIN_VOLUME_CONTRACTS,
+  PAPER_LIVE_HIGH_FAV_RULE,
   MARKET_TOLERANCE,
   MIN_EDGE,
   MAX_MODEL_SHIFT,
@@ -231,5 +232,58 @@ export function evaluate(row, modelProb, equity, rules = {}) {
     kelly: 0,
     live,
     strategy: option.strategy,
+  };
+}
+
+// Paper-only live high-favorite logger. Uses the same live rule as the old
+// live bet, but it only logs one hypothetical 1-contract YES buy at the ask
+// plus fee. It never places a bet or touches the ledger.
+export function liveHighFavPaperEntry(rows, nowMs, options = {}) {
+  if (!Array.isArray(rows) || !rows.length) return null;
+  const liveReady = options.liveBetReady || (() => true);
+  let best = null;
+  for (const row of rows || []) {
+    if (!row || !row.live || !row.ticker || !row.event_ticker) continue;
+    if (!liveReady(row)) continue;
+    if (row.model_prob === null || row.model_prob === undefined) continue;
+    const candidate = evaluate(row, row.model_prob, Infinity, {
+      live: true,
+      depths: { yes: row.ask_depth, no: row.bid_depth },
+    });
+    if (!candidate || candidate.side !== "yes") continue;
+    const ask = Number(candidate.price_cents);
+    const bid = Number(row.bid);
+    const mid = Number(row.mid);
+    if (!(bid > 0 && ask > 0 && mid > 0)) continue;
+    const fee = round(feeCents(ask, 1) / 100, 4);
+    const ev = round(Number(candidate.model_prob) - ask / 100 - fee, 6);
+    if (ev < LIVE_MIN_EDGE) continue;
+    if (!best || ev > best.ev) best = { row, ask, bid, mid, fee, ev, model_prob: candidate.model_prob };
+  }
+  if (!best) return null;
+  const { row, ask, bid, mid, fee, ev, model_prob } = best;
+  const startRaw = row.start_time || null;
+  const startMs = Date.parse(String(startRaw || ""));
+  const age = Number(row.series_age);
+  return {
+    rule: PAPER_LIVE_HIGH_FAV_RULE,
+    market_ticker: row.ticker,
+    tour: row.tour || null,
+    event_title: row.event_title || null,
+    player: row.player,
+    side: "yes",
+    pre_mid: round(mid, 2),
+    pre_ask: round(ask, 2),
+    start_time: startRaw,
+    trigger_at: new Date(nowMs).toISOString().replace(/\.\d{3}Z$/, "Z"),
+    trigger_ts: Math.floor(nowMs / 1000),
+    trigger_minute: Number.isFinite(startMs) ? Math.floor((nowMs - startMs) / 60000) : null,
+    trigger_bid: round(bid, 2),
+    trigger_ask: round(ask, 2),
+    trigger_mid: round(mid, 2),
+    trigger_age: Number.isFinite(age) ? Math.round(age) : null,
+    fee,
+    model_prob: round(Number(model_prob), 6),
+    ev,
   };
 }

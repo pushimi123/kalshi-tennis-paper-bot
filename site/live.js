@@ -25,6 +25,7 @@ import {
   LIVE_MAX_OPEN,
   LIVE_PREDICT_SECONDS,
   LIVE_SERIES_TTL,
+  LIVE_HIGH_FAV_BETS_ENABLED,
   LIVE_WINDOW_MINUTES,
   LOG_KEEP,
   MAX_OPEN_BETS,
@@ -33,6 +34,7 @@ import {
   PAPER_GULIN_DOUBLES_RULE,
   PAPER_GULIN_MIN_PRE_MID,
   PAPER_GULIN_RULE,
+  PAPER_LIVE_HIGH_FAV_RULE,
   PAPER_LIVE_SNAPSHOT_KEEP_DAYS,
   PAPER_PREMATCH_DOUBLES_RULE,
   PAPER_PREMATCH_RULE,
@@ -48,6 +50,7 @@ import {
   PAPER_SWING_MAX_OPEN,
   PAPER_SWING_MAX_SIGNAL_AGE_SECONDS,
   PAPER_SWING_RULE,
+  PREMATCH_BETS_ENABLED,
   PREDICT_SECONDS,
   SEED_PAGES,
   SEED_SERIES_PER_STEP,
@@ -74,7 +77,7 @@ import { surfaceFor, tournamentFromRules } from "./context.js";
 import { groupEvents } from "./feed.js";
 import { budgetLeft, getJson, MAX_CALLS, resetCalls, setOutboundReserve } from "./kalshi.js";
 import { annotateLive, fetchLiveMatches, kalshiLiveRow, liveBetReady, seriesHasLiveWindow } from "./livefeed.js";
-import { calibratedProb, evaluate, fitSkillWeight, isDoublesRow, isItfRow, itfDataReady, skillFor } from "./model.js";
+import { calibratedProb, evaluate, fitSkillWeight, isDoublesRow, isItfRow, itfDataReady, liveHighFavPaperEntry, skillFor } from "./model.js";
 import { gulinTrigger, inAddonBand, liveSnapshotRows, paperAddonResult, paperAddonTrigger, prematchFavorite, prematchPaperEntry, set1EventInfo, set1PaperEntries } from "./paper_addons.js";
 import { feeCents, playerKey, playerName, quote, skillFromFutures } from "./pricing.js";
 import { CONTEXT_QUERIES, contextFor, contextStoreFromRows, h2hFor, matchupFor, recentNews, skillAdjustment } from "./signals.js";
@@ -757,7 +760,9 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
                           ? "PAPER UNDERDOG"
                           : watcher.rule === PAPER_LIVE_SCORE_RULE
                             ? "PAPER LIVE SCORE"
-                            : "PAPER ADD-ON";
+                            : watcher.rule === PAPER_LIVE_HIGH_FAV_RULE
+                              ? "PAPER LIVE HIGH-FAV"
+                              : "PAPER ADD-ON";
           addLog(
             "info",
             `${label} SETTLED ${watcher.event_title || watcher.event_ticker}: ${String(watcher.side || "yes").toUpperCase()} ${watcher.player} ` +
@@ -1683,6 +1688,59 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     paperLiveScoreEntries += 1;
   }
 
+  // Paper-only live high-favorite logger. Same live rule as the old live bet,
+  // but logging only: one hypothetical 1-contract YES buy, no bet or ledger.
+  let paperLiveHighFavEntries = 0;
+  for (const [eventTicker, rows] of paperGroups) {
+    const key = `${PAPER_LIVE_HIGH_FAV_RULE}|${eventTicker}`;
+    if (paperAddonByEvent.has(key)) continue;
+    const entry = liveHighFavPaperEntry(rows, now * 1000, { liveBetReady });
+    if (!entry) continue;
+    const watcher = {
+      ...entry,
+      event_ticker: eventTicker,
+      recorded_at: stamp,
+      status: "triggered",
+    };
+    paperAddonByEvent.set(key, watcher);
+    writes.push(
+      env.DB.prepare(
+        `INSERT INTO paper_addons(rule, event_ticker, market_ticker, tour, event_title, player,
+            side, pre_mid, pre_ask, start_time, recorded_at, status, trigger_at, trigger_ts,
+            trigger_minute, trigger_bid, trigger_ask, trigger_mid, trigger_age, fee, model_prob, ev)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'triggered', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        watcher.rule,
+        watcher.event_ticker,
+        watcher.market_ticker,
+        watcher.tour,
+        watcher.event_title,
+        watcher.player,
+        watcher.side,
+        watcher.pre_mid,
+        watcher.pre_ask,
+        watcher.start_time,
+        watcher.recorded_at,
+        watcher.trigger_at,
+        watcher.trigger_ts,
+        watcher.trigger_minute,
+        watcher.trigger_bid,
+        watcher.trigger_ask,
+        watcher.trigger_mid,
+        watcher.trigger_age,
+        watcher.fee,
+        watcher.model_prob,
+        watcher.ev
+      )
+    );
+    addLog(
+      "info",
+      `PAPER LIVE HIGH-FAV ENTRY ${watcher.event_title || eventTicker}: YES ${watcher.player} @ ${watcher.trigger_ask}c ` +
+        `(mid ${watcher.trigger_mid}c, edge ${(watcher.ev * 100).toFixed(1)}% after fee) | 1 contract, paper only, no bet`
+    );
+    paperLiveHighFavEntries += 1;
+  }
+
   // Paper-only Set 1 logger for ATP Challenger. Logging only: no bets, no
   // stakes, no ledger. Set markets stay out of the main match feed. One row per
   // match logs the best-EV side at the real ask after the real fee (1 paper
@@ -1988,7 +2046,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   };
   let openCount = betRows.filter((bet) => bet.status === "open").length;
   let openLiveCount = betRows.filter((bet) => bet.status === "open" && Number(bet.is_live || 0) === 1).length;
-  if (openCount < MAX_OPEN_BETS) {
+  if (openCount < MAX_OPEN_BETS && (PREMATCH_BETS_ENABLED || LIVE_HIGH_FAV_BETS_ENABLED)) {
     const groups = new Map();
     for (const row of data.matches || []) {
       if (!row.event_ticker) continue;
@@ -2008,6 +2066,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
       const liveUsed = liveEvents.has(eventTicker);
       let best = null;
       for (const row of rows) {
+        if (row.live ? !LIVE_HIGH_FAV_BETS_ENABLED : !PREMATCH_BETS_ENABLED) continue;
         if (row.model_prob === null || row.model_prob === undefined) continue;
         // One pre-match bet and one live bet per match. A live bet is not
         // blocked by a pre-match bet on the same match. High-conviction bets
@@ -2185,7 +2244,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
 
   return {
     bot: next,
-    summary: { placed, live_placed: livePlaced, settled, sold, legacy_closed: legacyClosed, swing_opened: swingOpened, swing_closed: swingClosed, paper_triggered: paperTriggered, paper_entries: paperEntries, paper_underdog_entries: paperUnderdogEntries, paper_live_score_entries: paperLiveScoreEntries, paper_set1_entries: set1Entries, paper_gulin_entries: paperGulinEntries, paper_live_snapshots: liveSnapshots, enrich: null },
+    summary: { placed, live_placed: livePlaced, settled, sold, legacy_closed: legacyClosed, swing_opened: swingOpened, swing_closed: swingClosed, paper_triggered: paperTriggered, paper_entries: paperEntries, paper_underdog_entries: paperUnderdogEntries, paper_live_high_fav_entries: paperLiveHighFavEntries, paper_live_score_entries: paperLiveScoreEntries, paper_set1_entries: set1Entries, paper_gulin_entries: paperGulinEntries, paper_live_snapshots: liveSnapshots, enrich: null },
   };
   } finally {
     if (!lockReleased) {

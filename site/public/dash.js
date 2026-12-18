@@ -75,15 +75,14 @@ function render(state) {
 
   const p = state.params;
   $("paramsLine").textContent =
-    `Rules: market-anchored model (max ${fmtPct(p.max_model_shift ?? 0.02, 0)} shift) · ` +
-    `pre-match favorites only, price ${fmtPct(p.min_price)}–${fmtPct(p.max_price)}, edge ≥ ${fmtPct(p.min_edge ?? 0, 1)} after fee, no doubles · ` +
-    `ITF singles need ${p.itf_min_archive_matches ?? 8}+ archive matches for both players · ` +
-    `${p.flat_contracts || 1} contract per bet, or ${p.convict_contracts || 2} contracts when the model gives ${fmtPct(p.convict_min_model_prob ?? 0.85, 0)}+ and the edge after fee is not negative · edge shows net of the Kalshi fee · ` +
-    `hold every bet to settlement (no stop loss, take profit or early sale) · ` +
-    `max ${p.max_open_bets} open bets (${p.live_max_open || 25} live, $${p.live_cash_reserve ?? 5} cash kept for live) · ` +
-    `one pre-match and one live bet per match · pre-match bets open until the match starts · ` +
-    `live: started singles only, YES at ${p.live_high_fav_mid || 70}c+ mid, ask ≤ ${p.live_high_fav_max_ask || 95}c, spread ≤ ${p.live_high_fav_max_spread || 12}c, edge ≥ ${fmtPct(p.live_min_edge ?? 0, 1)} after fee · ` +
-    `paper-only loggers: pre-match underdogs ${p.paper_underdog_min_mid ?? 20}-${p.paper_underdog_max_mid ?? 45}c with strong surface/form, and a live score win model with ${fmtPct(p.paper_live_score_min_edge ?? 0.02, 0)}+ edge after fee (no bets, no ledger).`;
+    `Rules: in-play only. Pre-match bets are off. Main strategy: live dip swing — ` +
+    `10m YES mid move ≥ ${p.paper_swing_drop_cents ?? 25}c, entry ${p.paper_swing_min_entry_cents ?? 3}-${p.paper_swing_max_entry_cents ?? 50}c, ` +
+    `spread ≤ ${p.paper_swing_max_spread ?? 5}c, 1 contract, take profit +${p.paper_swing_take_profit_cents ?? 40}c or sell after ${p.paper_swing_hold_minutes ?? 60}m, no stop loss, ` +
+    `max ${p.paper_swing_max_open ?? 25} open swing trades. ` +
+    `Paper-only loggers (no bets, no ledger): live high-favorite YES at ${p.live_high_fav_mid ?? 70}c+ mid, ask ≤ ${p.live_high_fav_max_ask ?? 95}c, ` +
+    `spread ≤ ${p.live_high_fav_max_spread ?? 12}c, edge ≥ ${fmtPct(p.live_min_edge ?? 0, 1)} after fee; ` +
+    `and the live score win model with ${fmtPct(p.paper_live_score_min_edge ?? 0.02, 0)}+ edge after fee. ` +
+    `Live high-favorite bets are off on the main ledger.`;
 
   const notice = $("notice");
   notice.textContent = `Simulated ${fmtMoney(bank.starting)} bankroll. The bot reads live Kalshi prices and records paper bets — no real orders are sent.`;

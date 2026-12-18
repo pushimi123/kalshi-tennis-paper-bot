@@ -17,7 +17,7 @@ import {
 import { applySeason, fetchText, parseScore, seasonJobs, seasonKey } from "./archive.js";
 import { newsFlags } from "./external.js";
 import { contextFor, contextStoreFromRows, matchupFor, skillAdjustment } from "./signals.js";
-import { itfDataReady } from "./model.js";
+import { itfDataReady, liveHighFavPaperEntry } from "./model.js";
 import {
   buildItfArchive,
   buildWriteQueries,
@@ -38,11 +38,14 @@ import {
 import { advanceSettlementCursor, planSeriesRefresh, planSettlementSeries } from "./live.js";
 import { liveBetReady } from "./livefeed.js";
 import {
+  LIVE_HIGH_FAV_BETS_ENABLED,
   PAPER_GULIN_DOUBLES_RULE,
   PAPER_GULIN_RULE,
+  PAPER_LIVE_HIGH_FAV_RULE,
   PAPER_LIVE_SCORE_RULE,
   PAPER_SWING_RULE,
   PAPER_UNDERDOG_RULE,
+  PREMATCH_BETS_ENABLED,
 } from "./config.js";
 import { gulinTrigger, paperAddonResult, prematchFavorite } from "./paper_addons.js";
 import { collectSwingEntries, swingCandidate } from "./swing.js";
@@ -933,6 +936,48 @@ const freshDb = (file) => {
     "the live score logger picks a value side after the fee",
     Boolean(liveEntry) && liveEntry.rule === PAPER_LIVE_SCORE_RULE && liveEntry.side === "yes" && liveEntry.market_ticker === "LP-1" && liveEntry.ev >= 0.02,
     JSON.stringify(liveEntry)
+  );
+}
+
+// ------------------------------------------------ in-play only rules and live high-fav paper logger
+{
+  check(
+    "in-play only: pre-match and live high-favorite bets are off on the main ledger",
+    PREMATCH_BETS_ENABLED === false && LIVE_HIGH_FAV_BETS_ENABLED === false,
+    JSON.stringify({ PREMATCH_BETS_ENABLED, LIVE_HIGH_FAV_BETS_ENABLED })
+  );
+  const nowMs = Date.now();
+  const favRow = {
+    ticker: "HF-1",
+    event_ticker: "HF-E",
+    player: "Fav One",
+    tour: "ATP",
+    series: "KXATPMATCH",
+    event_title: "Fav One vs Dog Two",
+    status: "active",
+    live: true,
+    live_source: "kalshi",
+    series_age: 10,
+    bid: 82,
+    ask: 84,
+    mid: 83,
+    volume: 20,
+    start_time: new Date(nowMs - 3600 * 1000).toISOString(),
+    close_time: new Date(nowMs + 30 * 60 * 1000).toISOString(),
+    model_prob: 0.88,
+  };
+  const favEntry = liveHighFavPaperEntry([favRow], nowMs, { liveBetReady });
+  check(
+    "live high-favorite paper logger logs a valid live favorite, not a bet",
+    Boolean(favEntry) && favEntry.rule === PAPER_LIVE_HIGH_FAV_RULE && favEntry.side === "yes" && favEntry.trigger_ask === 84 && favEntry.ev >= -0.03,
+    JSON.stringify(favEntry)
+  );
+  check(
+    "live high-favorite paper logger skips stale, pre-match and low-edge rows",
+    liveHighFavPaperEntry([{ ...favRow, series_age: 300 }], nowMs, { liveBetReady }) === null &&
+      liveHighFavPaperEntry([{ ...favRow, live: false }], nowMs, { liveBetReady }) === null &&
+      liveHighFavPaperEntry([{ ...favRow, model_prob: 0.8 }], nowMs, { liveBetReady }) === null,
+    JSON.stringify({ stale: liveHighFavPaperEntry([{ ...favRow, series_age: 300 }], nowMs, { liveBetReady }), pre: liveHighFavPaperEntry([{ ...favRow, live: false }], nowMs, { liveBetReady }) })
   );
 }
 

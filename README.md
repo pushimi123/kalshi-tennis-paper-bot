@@ -5,6 +5,11 @@ A bot that prices Kalshi ATP and WTA match markets, places **simulated** bets fr
 
 No real money is used and no orders are sent. The Kalshi API is read-only here.
 
+The bot is **in-play only**. Pre-match bets are off. The **live dip swing** rule
+is the main strategy, and it uses the main paper bets ledger. The live
+high-favorite and live score rules are paper loggers only: they log rows but
+never place a bet or change the ledger.
+
 ## Live site
 
 - Dashboard: <https://kalshi-tennis-board-zyqsta.freebuff.site/>
@@ -82,44 +87,31 @@ the secret it falls back to its D1 binding.
    zero with a normal prior, so a small or noisy sample cannot create a large made-up
    edge. The model probability stays within 2c of the market price. Until 60 outcomes
    have resolved, the weight is 0 (the model equals the market).
-3. **Edge and conviction.** Edge = model probability − ask price − the actual
-   Kalshi fee. The fee is 0.07 × p × (1−p) per contract, rounded up to a whole
-   cent per order, so a 1-contract bet at 80c pays 2c; the edge check uses that
-   rounded fee. Pre-match, the bot buys YES or NO only on a
-   favorite priced **70c to 90c** (`MIN_PRICE` / `MAX_PRICE`), when the model gives
-   that side at least **60%** (`MIN_MODEL_PROB`), the **net** edge after fee is at
-   least `MIN_EDGE` (-2c), the market has volume, and the side does not oppose the
-   de-vigged market price. It skips doubles and ITF singles without archive history
-   for both players. The small negative edge limit lets the paper book build a
-   larger sample while the model stays anchored to the market.
-4. **Stake** is 1 contract per bet (`FLAT_CONTRACTS`), or 2 contracts
-   (`CONVICT_CONTRACTS`) on the most confident bets: the model gives that side at
-   least 85% (`CONVICT_MIN_MODEL_PROB`) and the net edge after fee is not
-   negative (`CONVICT_MIN_EDGE`). If cash cannot cover 2 contracts, the bet stays
-   at 1. At most 40 open bets and one pre-match bet plus one live bet per match.
-   A live bet can open on a match that already has a pre-match bet. Pre-match bets leave $5 cash free
-   (`LIVE_CASH_RESERVE`) so live bets can still open. `CLV` (closing line value)
-   is recorded for each pre-match bet: the side mid price when the match goes live
-   minus the entry price. Raise the stake only after 30 to 50 bets show positive
-   CLV.
-5. **Live betting.** Kalshi keeps a tennis match market active during play. The bot
-   bets live singles with a live favorite rule: 1 contract (2 contracts when the
-   model gives 85%+ and the net edge after fee is not negative), YES at 70c+ mid,
-   ask at most 95c, spread at most 12c, net edge after fee at least -3c, and a fresh price.
-   Live matches are checked before pre-match matches. A match counts as live from
-   Kalshi status or score, a passed start time (5+ min), or the live window. At most
-   25 live bets are open. See **Live (in-play) betting** below.
+3. **In-play only.** New bets open only during live matches. Pre-match bets are
+   off (`PREMATCH_BETS_ENABLED = false`). The main strategy is the live dip swing
+   rule (see **Main in-play strategy: live dip swing** below): on a live confirmed
+   match, buy the side that fell 25c or more in 10 minutes, at 3-50c, with a
+   spread of 5c or less. The fee is 0.07 × p × (1−p) per contract, rounded up to a
+   whole cent per order, and the fee is charged on entry and exit.
+4. **Stake and limits.** The dip swing uses 1 contract, max 25 open swing trades,
+   and checks a unique market ticker so one market takes one swing trade. Old
+   model versions keep settling in the ledger and hold to settlement. `CLV`
+   (closing line value) is still recorded for historical pre-match bets.
+5. **Paper loggers.** The live high-favorite rule (YES at 70c+ mid, ask at most
+   95c, spread at most 12c, net edge after fee at least -3c, fresh price) now
+   writes a row to `paper_addons` with rule `live_high_fav_paper_v1`; it places no
+   bet and does not touch the ledger (`LIVE_HIGH_FAV_BETS_ENABLED = false`). The
+   live score win model also stays paper-only. See **Live (in-play) betting**
+   below.
 6. **Settlement** uses the market result from Kalshi. Every prediction is stored with
    the market price, so the model Brier score, the market Brier score and the
    calibration can be compared later.
-7. **Exits.** Current model bets (pre-match and live high-favorite) hold to
-   settlement: no stop loss, take profit, trailing stop or early sale. The paper
-   live swing rule is the one exception: it buys a sharp 10-minute price drop and
-   sells after a 60-minute hold (see **Paper live swing trades** below). Legacy
-   bets with no model version are closed early too (see item 8). Selling winners
-   early cut returns in the ledger, and journal work on exchange tennis shows that
-   fast courtside traders take most of the price reaction, so the model bets do
-   not trade quick swings.
+7. **Exits.** The live dip swing rule is the main strategy. It buys a sharp
+   10-minute price drop and takes profit at +40c, otherwise sells after a
+   60-minute hold (see **Main in-play strategy: live dip swing** below). Old
+   model bets hold to settlement: no stop loss, take profit, trailing stop or
+   early sale. Legacy bets with no model version are closed early too (see item
+   8).
 8. **Model recalibration and legacy bets.** The bot stores the de-vigged market
    probability with every prediction. When the fitted skill weight changes, it
    rewrites `model_prob` and `market_prob` of stored predictions, so the calibration
@@ -131,37 +123,29 @@ the secret it falls back to its D1 binding.
 ## Live (in-play) betting
 
 Kalshi keeps a tennis match market active while the match is played, and the price
-moves with the score. The bot bets in that window too.
+moves with the score. The bot is now in-play only.
 
 - **Live window.** A match is live from `LIVE_WINDOW_MINUTES` (210 min, 3.5 h) before
   its expected end until `LIVE_GRACE_MINUTES` (30 min) after it. Kalshi's expected
   expiration is close to the real end of a match (on recent settled tennis markets
   the median was 17 min before settlement), so this covers most of the in-play
-  phase. Pre-match bets open at any time before the match starts.
-- **Live rules.** Live singles use a live favorite rule: buy YES when the live
-  price reaches 70c mid, the ask is at most 95c, the spread is at most 12c, the net
-  edge after the Kalshi fee is at least -3c (`LIVE_MIN_EDGE`), and volume is at
-  least 5 contracts. Stake is 1 contract, or 2 contracts when the model gives that
-  side at least 85% and the net edge after fee is not negative. At most 25 live bets are open at
-  once. Live matches are checked before pre-match matches, and pre-match bets
-  leave $5 cash free (`LIVE_CASH_RESERVE`) so live bets can still open. The model
-  is the same market-anchored model: de-vigged live price plus the fitted, shrunk
-  skill tilt (at most 2c). Research on in-play tennis shows sharp prices and a
-  strong favorite-longshot bias. Earlier low-price live bets lost (9 bets under
-  50c: -$2.26), so the rule still avoids longshots. ITF singles still need both
-  players to pass the archive gate.
-- **Hold to settlement.** Model bets, pre-match and live, hold to settlement.
-  The old take profit, trailing stop and stop loss rules are gone; only legacy
-  bets with no model version are closed early at the live bid. The separate paper
-  live swing rule (below) is the only current rule that sells before settlement.
-  Journal work on exchange tennis shows that fast courtside traders take 60% to
-  70% of the price reaction to a set, so the model bets do not trade quick swings
-  or cash out winners early.
-- **Live swings and bet limits per match.** In-play tennis prices swing hard on a
-  break of serve or a set. The bot opens at most one pre-match bet and one live
-  bet per match, so a live bet can follow a pre-match bet on the same match. The
-  bets table keeps a unique index on `(market_ticker, is_live)`, and live bet
-  debits use their own ledger key (`bet:<ticker>:live`).
+  phase. New pre-match bets are off.
+- **Main strategy: live dip swing.** The bot opens live dip swing trades on the
+  main paper bets ledger. It uses a confirmed live source, a fresh price and a
+  spread of 5c or less. See the section below for the entry, exit and limits.
+- **Paper-only live high-favorite rule.** The old live favorite rule still logs
+  to `paper_addons` but places no bet and does not touch the ledger. It logs YES
+  when the live price reaches 70c mid, the ask is at most 95c, the spread is at
+  most 12c, the net edge after the Kalshi fee is at least -3c (`LIVE_MIN_EDGE`),
+  volume is at least 5 contracts, and the price is fresh. The paper row uses 1
+  contract at the ask plus fee. Rule name: `live_high_fav_paper_v1`.
+- **Paper-only live score rule.** The live score win model logs a paper row when
+  its score-based win chance has at least 2c edge after fee on either side, with
+  a spread of 8c or less. Rule name: `live_score_winprob_v1`. It never places a
+  bet.
+- **Old model bets.** Open bets from earlier model versions still settle. New
+  pre-match and live high-favorite model bets are blocked (`PREMATCH_BETS_ENABLED`
+  and `LIVE_HIGH_FAV_BETS_ENABLED` are false).
 - **Live scores from Kalshi.** Kalshi milestones and live data give the real match
   status and score, with no extra key. `GET /events?with_milestones=true` gives one
   milestone per match (start time, round, tournament, status).
@@ -184,12 +168,13 @@ moves with the score. The bot bets in that window too.
   Brier score and the live sample count. Each live bet has `is_live = 1` and shows a
   LIVE badge.
 
-### Paper live swing trades (in-play buy and sell)
+### Main in-play strategy: live dip swing
 
 In-play Kalshi tennis prices can jump 20-40c in a few minutes on one break or set.
 A backtest on 4,047 settled ATP, WTA and Challenger matches (Oct 11 to Dec 18,
 2026, 1-minute Kalshi candles) found a mean-reversion rule that held up across
-months, series and both halves of the sample.
+months, series and both halves of the sample. This rule is now the bot's main
+strategy and uses the main paper bets ledger.
 
 - **Rule (`PAPER_SWING_RULE = "live_swing_drop25_10m_hold60_v1"`).** On a live
   confirmed match with a fresh price and spread of 5c or less, watch the YES mid
@@ -213,7 +198,7 @@ months, series and both halves of the sample.
   data must be fresh (`PAPER_SWING_MAX_SIGNAL_AGE_SECONDS`, 300 s). Uses the
   main paper bets book and ledger, so it shows on the dashboard; each bet is
   tagged with `model_version = PAPER_SWING_RULE`. The fee is charged on entry
-  and exit.
+  and exit, and the bot opens only this rule during live matches.
 - **Backtest result.** 717 trades after the 50c entry cap (689 matches): 64.2%
   winners, +12.15c average net after fees, ROI 35%, total +$87.13 with 1 contract
   over 68 days (~10 trades a day). First half +9.79c and second half +9.66c per
@@ -335,6 +320,8 @@ cap.
   positive in 68 days of 1-minute Kalshi quotes, but fills are simulated at the
   bid/ask with the fee formula, and a live cycle can miss a signal or exit late.
   The rule is one contract and paper only; it can lose money and has no stop loss.
+  The bot is now in-play only, so all new bets come from this rule; live
+  high-favorite and live score entries are logged on paper only.
 - **Some markets stay unpriced.** A player with no settled Kalshi match, or a doubles
   pair, cannot be priced: the model leaves it `—` and never bets on it. Paper loggers
   still record singles and doubles. The dashboard

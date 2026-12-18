@@ -120,6 +120,11 @@ export const LIVE_WINDOW_MINUTES = 210;
 export const LIVE_GRACE_MINUTES = 30;
 export const LIVE_MAX_MINUTES_AFTER = 360;
 export const LIVE_MIN_EDGE = -0.03; // minimum net edge after fee for a live bet
+// In-play only: stop pre-match bets and stop live high-favorite bets on the
+// main ledger. The live dip swing rule below is the main strategy. Live
+// high-favorite and live score rules run as paper loggers only.
+export const PREMATCH_BETS_ENABLED = false;
+export const LIVE_HIGH_FAV_BETS_ENABLED = false;
 export const LIVE_MAX_STAKE_FRACTION = 0.0;
 export const LIVE_MAX_OPEN = 25;
 // Pre-match bets leave this much cash free so live bets can still open.
@@ -196,6 +201,7 @@ export const PAPER_UNDERDOG_FORM_MIN_MATCHES = 5;
 // player's serve/return stats, then logs one paper entry when the model edge
 // after the real fee is at least 2c on either side, with a fresh live quote
 // and a spread of 8c or less. One contract, paper only.
+export const PAPER_LIVE_HIGH_FAV_RULE = "live_high_fav_paper_v1";
 export const PAPER_LIVE_SCORE_RULE = "live_score_winprob_v1";
 export const PAPER_LIVE_SCORE_MIN_EDGE = 0.02;
 export const PAPER_LIVE_SCORE_MIN_PRICE = 5;
@@ -224,7 +230,9 @@ export const PAPER_LIVE_SNAPSHOT_SERIES = [
   "KXITFWMATCH",
 ];
 export const PAPER_LIVE_SNAPSHOT_KEEP_DAYS = 30;
-// Paper-only in-play swing rule (uses the main paper bets book and ledger).
+// Main in-play strategy: live dip swing (uses the main paper bets book and
+// ledger). It is the only rule that opens new bets; pre-match and live
+// high-favorite bets are off.
 // Backtest on settled Kalshi tennis markets (Oct-Dec 2026, 1-minute quotes):
 // after the YES mid moves 25c or more in 10 minutes, buy the side that fell.
 // Exit: take profit at +40c, else sell at the bid 60 minutes later, else wait
