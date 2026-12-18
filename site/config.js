@@ -161,6 +161,28 @@ export const PAPER_SET1_SERIES_TTL = 90;
 // test the break-back and momentum-swing ideas on paper.
 export const PAPER_LIVE_SNAPSHOT_SERIES = ["KXATPCHALLENGERMATCH"];
 export const PAPER_LIVE_SNAPSHOT_KEEP_DAYS = 30;
+// Paper-only in-play swing rule (uses the main paper bets book and ledger).
+// Backtest on settled Kalshi tennis markets (Oct-Dec 2026, 1-minute quotes):
+// after the YES mid moves 25c or more in 10 minutes, buy the side that fell,
+// then sell at the bid 60 minutes later. Live confirmed matches only, entry
+// 3-50c, spread 5c or less, one contract, one open position per match, max 10
+// open swing trades. Rule is tagged with its own model_version; the existing
+// pre-match and live high-favorite bets keep their hold-to-settlement rule.
+export const PAPER_SWING_RULE = "live_swing_drop25_10m_hold60_v1";
+export const PAPER_SWING_SERIES = [
+  "KXATPCHALLENGERMATCH",
+  "KXWTACHALLENGERMATCH",
+  "KXATPMATCH",
+  "KXWTAMATCH",
+];
+export const PAPER_SWING_LOOKBACK_MINUTES = 10;
+export const PAPER_SWING_DROP_CENTS = 25;
+export const PAPER_SWING_HOLD_MINUTES = 60;
+export const PAPER_SWING_MIN_ENTRY_CENTS = 3;
+export const PAPER_SWING_MAX_ENTRY_CENTS = 50;
+export const PAPER_SWING_MAX_SPREAD = 5;
+export const PAPER_SWING_CONTRACTS = 1;
+export const PAPER_SWING_MAX_OPEN = 10;
 // Older low-conviction live bets used closer exits: take profit at +15% and a
 // trail from +12% with a 7-point giveback. New high-conviction bets (65% or
 // more) hold to settlement; these levels only apply to old open bets.
@@ -175,6 +197,7 @@ export const KALSHI_LIVE_TTL = 45; // seconds between Kalshi live score reads
 export const KALSHI_BOOK_TTL = 45; // seconds between order book reads
 export const KALSHI_DEPTH_CENTS = 5; // depth counted within this many cents of the best price
 export const KALSHI_CANDLE_MINUTES = 5; // price swing window in minutes
+export const KALSHI_CANDLE_WINDOW_MINUTES = 12; // candle lookback; holds a full 10-minute swing plus the reference close
 export const KALSHI_CANDLE_TTL = 60; // seconds between candlestick reads
 export const KALSHI_TRADES_TTL = 60; // seconds between trade tape reads
 export const KALSHI_TARGETS_TTL = 6 * 3600; // seconds between player identity reads

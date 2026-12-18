@@ -1,6 +1,9 @@
 // Exit rules for open paper bets. New rules hold every bet to settlement: no
-// stop loss, take profit, trailing stop or early sale. exitCents is kept for
-// the legacy close path (old bets with no model version).
+// stop loss, take profit, trailing stop or early sale. The one exception is
+// the paper live swing rule (PAPER_SWING_RULE): it sells at the bid after a
+// 60-minute hold. exitCents is kept for the legacy close path (old bets with no
+// model version).
+import { PAPER_SWING_HOLD_MINUTES, PAPER_SWING_MAX_SPREAD, PAPER_SWING_RULE } from "./config.js";
 import { round } from "./db.js";
 
 // The cents a holder gets for selling now: the YES bid, or the NO bid
@@ -14,7 +17,10 @@ export function exitCents(bet, row) {
 
 // Every open bet holds to settlement. The function still reports the current
 // mark, value, P&L and edge for the dashboard and tests.
-export function exitDecision(bet, row, modelProb) {
+export function exitDecision(bet, row, modelProb, nowSeconds = Date.now() / 1000) {
+  if (String(bet.model_version || "") === PAPER_SWING_RULE) {
+    return swingExitDecision(bet, row, nowSeconds);
+  }
   const cents = exitCents(bet, row);
   const stake = Number(bet.cost) + Number(bet.fee);
   const contracts = Number(bet.contracts);
@@ -55,5 +61,54 @@ export function exitDecision(bet, row, modelProb) {
     peakRet,
     lastCents: cents,
     live: Boolean(Number(bet.is_live || 0)),
+  };
+}
+
+// Paper live swing exit: sell at the bid once the 60-minute hold is done and
+// the quote is valid (two-sided, spread 5c or less). If the quote is missing,
+// wide or the match has not settled, the trade stays open and tries again.
+export function swingExitDecision(bet, row, nowSeconds = Date.now() / 1000) {
+  const cents = exitCents(bet, row);
+  const stake = Number(bet.cost) + Number(bet.fee);
+  const contracts = Number(bet.contracts);
+  if (cents === null || cents <= 0) {
+    return {
+      sell: false,
+      reason: "waiting for swing exit quote",
+      cents: null,
+      pnl: 0,
+      ret: 0,
+      lastCents: bet.last_cents ?? null,
+      peakCents: bet.peak_cents ?? null,
+    };
+  }
+  const entryCents = Number(bet.price) * 100;
+  const peakCents = Math.max(Number(bet.peak_cents) || 0, entryCents, cents);
+  const value = round((contracts * cents) / 100, 4);
+  const pnl = round(value - stake, 4);
+  const ret = stake ? round(pnl / stake, 4) : 0;
+  const opened = Date.parse(bet.created_at || "");
+  const heldMinutes = Number.isFinite(opened) ? (nowSeconds * 1000 - opened) / 60000 : NaN;
+  const bid = Number(row && row.bid);
+  const ask = Number(row && row.ask);
+  const spread = Number.isFinite(ask) && Number.isFinite(bid) ? ask - bid : NaN;
+  const heldReady = Number.isFinite(heldMinutes) && heldMinutes >= PAPER_SWING_HOLD_MINUTES;
+  const spreadReady = Number.isFinite(spread) && spread <= PAPER_SWING_MAX_SPREAD && Number.isFinite(bid) && bid > 0 && Number.isFinite(ask) && ask > 0;
+  const sell = heldReady && spreadReady;
+  const reason = !heldReady ? `swing hold ${PAPER_SWING_HOLD_MINUTES}m` : spreadReady ? `swing ${PAPER_SWING_HOLD_MINUTES}m exit` : "swing waiting for spread";
+  return {
+    sell,
+    reason,
+    cents,
+    value,
+    pnl,
+    ret,
+    edgeNow: null,
+    momentum: 0,
+    peakCents,
+    peakRet: stake ? round(((contracts * peakCents) / 100 - stake) / stake, 4) : 0,
+    lastCents: cents,
+    live: Boolean(Number(bet.is_live || 0)),
+    heldMinutes: Number.isFinite(heldMinutes) ? round(heldMinutes, 1) : null,
   };
 }

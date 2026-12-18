@@ -16,6 +16,7 @@
     { "name": "trading.js", "type": "esm", "path": "trading.js" },
     { "name": "livefeed.js", "type": "esm", "path": "livefeed.js" },
     { "name": "paper_addons.js", "type": "esm", "path": "paper_addons.js" },
+    { "name": "swing.js", "type": "esm", "path": "swing.js" },
     { "name": "live.js", "type": "esm", "path": "live.js" },
     { "name": "state.js", "type": "esm", "path": "state.js" }
   ],

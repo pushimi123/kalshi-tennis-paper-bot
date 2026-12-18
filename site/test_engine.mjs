@@ -979,6 +979,11 @@ check(
   Boolean(tick.cycle) && typeof tick.cycle.paper_live_snapshots === "number",
   JSON.stringify(tick.cycle || {}).slice(0, 160)
 );
+check(
+  "/api/tick reports paper swing trades",
+  Boolean(tick.cycle) && typeof tick.cycle.swing_opened === "number" && typeof tick.cycle.swing_closed === "number",
+  JSON.stringify(tick.cycle || {}).slice(0, 160)
+);
 
 // ------------------------------------------------ extra data live checks
 const fixture = [

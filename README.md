@@ -104,11 +104,14 @@ the secret it falls back to its D1 binding.
 6. **Settlement** uses the market result from Kalshi. Every prediction is stored with
    the market price, so the model Brier score, the market Brier score and the
    calibration can be compared later.
-7. **Exits.** Every current bet holds to settlement: no stop loss, take profit,
-   trailing stop or early sale. The only early close is for legacy bets with no
-   model version (see item 8). Selling winners early cut returns in the ledger, and
-   journal work on exchange tennis shows that fast courtside traders take most of
-   the price reaction, so a one-minute bot should not trade quick swings.
+7. **Exits.** Current model bets (pre-match and live high-favorite) hold to
+   settlement: no stop loss, take profit, trailing stop or early sale. The paper
+   live swing rule is the one exception: it buys a sharp 10-minute price drop and
+   sells after a 60-minute hold (see **Paper live swing trades** below). Legacy
+   bets with no model version are closed early too (see item 8). Selling winners
+   early cut returns in the ledger, and journal work on exchange tennis shows that
+   fast courtside traders take most of the price reaction, so the model bets do
+   not trade quick swings.
 8. **Model recalibration and legacy bets.** The bot stores the de-vigged market
    probability with every prediction. When the fitted skill weight changes, it
    rewrites `model_prob` and `market_prob` of stored predictions, so the calibration
@@ -138,11 +141,12 @@ moves with the score. The bot bets in that window too.
   and asks at or below 92c. Earlier low-price live bets lost (9 bets under 50c:
   -$2.26); the new rule avoids them. ITF singles still need both players to pass
   the archive gate.
-- **Hold to settlement.** All current bets, pre-match and live, hold to
-  settlement. The old take profit, trailing stop and stop loss rules are gone;
-  only legacy bets with no model version are closed early at the live bid. Journal
-  work on exchange tennis shows that fast courtside traders take 60% to 70% of
-  the price reaction to a set, so a one-minute bot should not trade quick swings
+- **Hold to settlement.** Model bets, pre-match and live, hold to settlement.
+  The old take profit, trailing stop and stop loss rules are gone; only legacy
+  bets with no model version are closed early at the live bid. The separate paper
+  live swing rule (below) is the only current rule that sells before settlement.
+  Journal work on exchange tennis shows that fast courtside traders take 60% to
+  70% of the price reaction to a set, so the model bets do not trade quick swings
   or cash out winners early.
 - **Live swings and one bet per match.** In-play tennis prices swing hard on a
   break of serve or a set. Earlier live bets could open on a match that already
@@ -170,6 +174,39 @@ moves with the score. The bot bets in that window too.
   match rows every 5 minutes (`LIVE_PREDICT_SECONDS`). The dashboard reports the live
   Brier score and the live sample count. Each live bet has `is_live = 1` and shows a
   LIVE badge.
+
+### Paper live swing trades (in-play buy and sell)
+
+In-play Kalshi tennis prices can jump 20-40c in a few minutes on one break or set.
+A backtest on 4,047 settled ATP, WTA and Challenger matches (Oct 11 to Dec 18,
+2026, 1-minute Kalshi candles) found a mean-reversion rule that held up across
+months, series and both halves of the sample.
+
+- **Rule (`PAPER_SWING_RULE = "live_swing_drop25_10m_hold60_v1"`).** On a live
+  confirmed match with a fresh price and spread of 5c or less, watch the YES mid
+  over the last 10 minutes (`swing_10m`). If YES mid falls 25c or more, buy YES at
+  the ask. If YES mid rises 25c or more, buy NO at the NO ask (`100 - YES bid`).
+  Entry price must be 3c to 50c. Hold 60 minutes, then sell at the bid when the
+  quote is valid (spread 5c or less); if the quote is wide or missing, wait and
+  try again next cycle. If the match settles first, the bet settles normally.
+- **Scope.** Singles in `KXATPCHALLENGERMATCH`, `KXWTACHALLENGERMATCH`,
+  `KXATPMATCH` and `KXWTAMATCH`. One contract, one open position per match, one
+  candidate per match per cycle (the cheaper side if both sides signal), max 10
+  open swing trades, and the event must have no other open bet. Uses the main
+  paper bets book and ledger, so it shows on the dashboard; each bet is tagged
+  with `model_version = PAPER_SWING_RULE`. The fee is charged on entry and exit.
+- **Backtest result.** 717 trades after the 50c entry cap (689 matches): 64.2%
+  winners, +12.15c average net after fees, ROI 35%, total +$87.13 with 1 contract
+  over 68 days (~10 trades a day). First half +9.79c and second half +9.66c per
+  trade; all four series and all months positive. Entries 60-180 minutes before
+  the match end (in-play) keep the edge (+12.16c, 700 trades). The 90-120 minute
+  slice was strongest (80.6% winners, +17.17c), while the last hour before the
+  end was weaker (55.4% winners, +9.9c).
+- **Risk.** This is still a paper test. One bad retirement or late swing can wipe
+  out several wins (worst match in the sample -$0.58), the live price can move
+  before the next cycle, and the bot only sees signals when a cycle runs (about
+  every 5-7 minutes in production). No stop loss. Do not raise size until a
+  forward sample shows the same edge after real fills.
 
 ## Kalshi API endpoints for tennis
 
@@ -264,6 +301,10 @@ cap.
   the Kalshi price can move before the next read. The live edge rule (6c) and smaller
   stake cap (4%) allow for that. Without a score feed, the bot cannot see a retirement
   or an injury inside the match; those flags still come from news.
+- **In-play swing results are from a backtest.** The 60-minute drop rule looked
+  positive in 68 days of 1-minute Kalshi quotes, but fills are simulated at the
+  bid/ask with the fee formula, and a live cycle can miss a signal or exit late.
+  The rule is one contract and paper only; it can lose money and has no stop loss.
 - **Some markets stay unpriced.** A player with no settled Kalshi match, or a doubles
   pair, cannot be priced: the model leaves it `—` and never bets on it. The dashboard
   shows how many live singles markets are priced, how many wait for a rating, and how
