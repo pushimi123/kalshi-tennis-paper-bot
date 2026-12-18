@@ -506,6 +506,19 @@ different on the site, and why:
   lost at closing odds: all underdogs -10.1% ROI over 48,065 bets, and the best
   filter (25-45c, stat edge, favourite not hot) still lost -4.8% over 3,950
   bets. The paper underdog logger is a forward test, not a proven edge.
+- **Long-run odds backtest.** `node site/backtest_history.mjs` runs the old
+  pre-match rules on 2002-2019 Bet365 odds (ATP and WTA), 2004-2019 Pinnacle
+  odds, and 2021-2026 Valuebetennis odds (about 610,000 match sides). All
+  sources lost: favourite 70-90% ROI was -3.4% (n=29,108), -0.3% (n=25,410),
+  -3.1% (n=68,837) and -3.6% (n=87,444); underdog 20-45% ROI was -10.2%
+  (n=52,324), -5.1% (n=44,309), -7.9% (n=130,534) and -9.0% (n=161,796).
+  Every underdog year lost. Pinnacle favourite 70-90% was near break-even
+  before fees (-0.3%) but still negative, so it is not a proven edge. Free match
+  odds start in 2000 for ATP and 2007 for WTA; no historical in-play odds exist
+  for the 1990s. A separate score check on 205,988 matches from 1990-2026 found
+  the higher-ranked player came back after losing set one 29.0% of the time
+  (1990s 29.4%, 2000s 28.7%, 2010s 29.3%, 2020s 28.1%). That is stable, but it
+  is not a profit test without live prices.
 - **Exit policy tests.** `site/exits.js` compares hold-to-settlement with take
   profit at +15c, exit when the live model drops 12 points, and hold only while
   the model gives 80%+. It uses the bid for sells and charges both fees, so the
