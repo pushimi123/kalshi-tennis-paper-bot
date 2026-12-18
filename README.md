@@ -496,13 +496,34 @@ different on the site, and why:
   ledger row. It tests the Gulin pattern on all singles matches.
   `live_fav_drop20_hold_doubles_v1` runs the same Gulin rule on doubles pairs with
   the same filters, so the pattern can be tested on doubles on paper first.
-  `paper_live_snapshots` is a paper-only live snapshot logger for ATP Challenger.
-  Once per cycle it saves one row per live match in its own table: the score
-  (sets, games, points, tiebreak, server, advantage), serve stats for both
-  players and both live match prices (bid, ask, mid, last). It keeps 30 days of
-  rows and never places a bet or changes the ledger. Use it to test the
-  break-back and momentum-swing ideas on paper. Download it at
-  `/api/export/paper_live_snapshots.csv`.
+  `paper_live_snapshots` is a paper-only live snapshot logger for ATP, WTA,
+  Challenger and ITF singles. Once per cycle it saves one row per live match
+  in its own table: the score (sets, games, points, tiebreak, server,
+  advantage), serve stats for both players and both live match prices (bid,
+  ask, mid, last). It keeps 30 days of rows and never places a bet or changes
+  the ledger. Use it to test the break-back and momentum-swing ideas on paper.
+  Download it at `/api/export/paper_live_snapshots.csv`.
+  `prematch_underdog_stats_v1` is a paper-only pre-match underdog logger. It
+  logs one contract YES on a singles underdog priced 20-45c when the underdog
+  has a surface win rate of 55%+ (5+ matches) or recent form of 60%+ in the
+  last 5+ matches. It holds to settlement and never touches the ledger.
+  `live_score_winprob_v1` is a paper-only live model logger. It turns the live
+  score and each player's serve rates into a point -> game -> set -> match win
+  chance, blends live serve stats with the pre-match rate, then logs the best
+  side when the edge after the real fee is at least 2c with a fresh live quote
+  and spread of 8c or less. It holds to settlement, logs one line, and never
+  places a bet or touches the ledger.
+- **Underdog backtest.** `node site/backtest_underdogs.mjs [csv]` runs the
+  Valuebetennis season file with Pinnacle closing odds. It builds surface and
+  form records from earlier days only. On the 2026 file all underdog filters
+  lost at closing odds: all underdogs -10.1% ROI over 48,065 bets, and the best
+  filter (25-45c, stat edge, favourite not hot) still lost -4.8% over 3,950
+  bets. The paper underdog logger is a forward test, not a proven edge.
+- **Exit policy tests.** `site/exits.js` compares hold-to-settlement with take
+  profit at +15c, exit when the live model drops 12 points, and hold only while
+  the model gives 80%+. It uses the bid for sells and charges both fees, so the
+  comparison is honest. Current bets still hold to settlement; early exits are
+  tested on paper first.
 
 - **Storage: Neon Postgres.** With the `DATABASE_URL` secret, every query goes to
   Neon over its HTTP SQL endpoint. A batch of writes is one HTTP transaction, so a

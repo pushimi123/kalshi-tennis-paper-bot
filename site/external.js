@@ -65,6 +65,42 @@ export const SOURCES = [
     url: "https://news.google.com",
   },
   {
+    name: "Tennis Abstract",
+    use: "player serve/return stats, surface filters, head-to-head and Elo ratings for research",
+    licence: "Public pages; reuse terms not confirmed",
+    url: "https://tennisabstract.com/",
+  },
+  {
+    name: "Jeff Sackmann ATP/WTA datasets",
+    use: "historical match results and match statistics for offline backtests",
+    licence: "CC BY-NC-SA 4.0 for the Match Charting Project",
+    url: "https://github.com/JeffSackmann/tennis_MatchChartingProject",
+  },
+  {
+    name: "Tennis-Data.co.uk",
+    use: "historical bookmaker odds and results for offline backtests (private use only)",
+    licence: "Private individuals only",
+    url: "http://www.tennis-data.co.uk/data.php",
+  },
+  {
+    name: "API-Tennis (paid option)",
+    use: "fixtures, live scores, point-by-point stats and in-play odds on higher plans",
+    licence: "API-Tennis terms",
+    url: "https://api-tennis.com/",
+  },
+  {
+    name: "Tennis Database API (paid option)",
+    use: "Elo, pre-match prices, live scores and point-by-point data",
+    licence: "Tennis Database API terms",
+    url: "https://tennisdatabaseapi.com/",
+  },
+  {
+    name: "The Odds API tennis (odds only)",
+    use: "upcoming and in-play tennis odds from supported books",
+    licence: "The Odds API terms",
+    url: "https://the-odds-api.com/sports/tennis-odds.html",
+  },
+  {
     name: "Live Tennis API (optional)",
     use: "live match status and score line when LIVETENNIS_API_KEY is set",
     licence: "Live Tennis API terms",

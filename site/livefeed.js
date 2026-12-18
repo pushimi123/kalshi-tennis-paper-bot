@@ -362,6 +362,7 @@ export function annotateLive(rows, feedRows, nowSeconds, kalshiByEvent = null) {
               advantage: scoreRow.advantage ?? null,
               stats: scoreRow.stats || null,
               match_status: scoreRow.match_status || null,
+              best_of: scoreRow.best_of ?? null,
             }
           : null;
       if (row.live_score || row.live_stats) groupHasScore = true;

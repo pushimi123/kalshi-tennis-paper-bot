@@ -40,6 +40,9 @@ import {
   PAPER_SET1_SERIES,
   PAPER_SET1_SERIES_TTL,
   PAPER_SET1_UNDERDOG_RULE,
+  PAPER_LIVE_SCORE_RULE,
+  PAPER_UNDERDOG_RULE,
+  LIVE_SERVE_PRIOR_POINTS,
   PAPER_SWING_HOLD_MINUTES,
   PAPER_SWING_LOOKBACK_MINUTES,
   PAPER_SWING_MAX_OPEN,
@@ -77,6 +80,8 @@ import { feeCents, playerKey, playerName, quote, skillFromFutures } from "./pric
 import { CONTEXT_QUERIES, contextFor, contextStoreFromRows, h2hFor, matchupFor, recentNews, skillAdjustment } from "./signals.js";
 import { collectSwingEntries } from "./swing.js";
 import { exitCents, exitDecision } from "./trading.js";
+import { prematchUnderdogEntry } from "./underdog.js";
+import { liveServeRates, liveScorePaperEntry, liveWinProbability } from "./winprob.js";
 
 const SERIES_TTL = 180;
 const EMPTY_SERIES_TTL = 3600; // quiet rotation refreshes empty series about every 20 min
@@ -410,6 +415,36 @@ function priceMatches(data, futures, elo, store, skillWeight) {
       // surface record, news and head-to-head.
       row.matchup = matchupFor(store, row.player, opponent, row.tour, surface);
     }
+    // In-play win chance from the live score and the serve rates. The model
+    // is attached to both rows for display and for the paper live logger.
+    const liveState = rows.map((row) => row.live_state).find((item) => item && item.score);
+    if (liveState) {
+      const r1 = rows.find((row) => playerKey(row.player) === playerKey(liveState.p1)) || null;
+      const r2 = rows.find((row) => playerKey(row.player) === playerKey(liveState.p2)) || null;
+      if (r1 && r2) {
+        const servePct = (row) => {
+          const raw = row.matchup && row.matchup.me && row.matchup.me.serve && row.matchup.me.serve.overall
+            ? row.matchup.me.serve.overall.serve_points_pct
+            : null;
+          if (raw === null || raw === undefined || raw === "") return 0.62;
+          const value = Number(raw);
+          return Number.isFinite(value) && value > 0 ? value / 100 : 0.62;
+        };
+        const [serve1, serve2] = liveServeRates(
+          servePct(r1),
+          servePct(r2),
+          liveState.stats,
+          LIVE_SERVE_PRIOR_POINTS
+        );
+        const p1 = liveWinProbability(liveState.score, {
+          serveA: serve1,
+          serveB: serve2,
+          bestOf: Number(liveState.best_of) === 5 ? 5 : 3,
+        });
+        r1.live_model_prob = p1;
+        r2.live_model_prob = round(1 - p1, 6);
+      }
+    }
   }
   const eloRated = [...elo.values()].filter((entry) => entry.matches >= ELO_MIN_MATCHES).length;
   const provisional = [...elo.values()].filter((entry) => entry.matches > 0 && entry.matches < ELO_MIN_MATCHES).length;
@@ -718,7 +753,11 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
                       ? "PAPER SET 1"
                       : watcher.rule === PAPER_SET1_UNDERDOG_RULE
                         ? "PAPER SET 1 UNDERDOG"
-                        : "PAPER ADD-ON";
+                        : watcher.rule === PAPER_UNDERDOG_RULE
+                          ? "PAPER UNDERDOG"
+                          : watcher.rule === PAPER_LIVE_SCORE_RULE
+                            ? "PAPER LIVE SCORE"
+                            : "PAPER ADD-ON";
           addLog(
             "info",
             `${label} SETTLED ${watcher.event_title || watcher.event_ticker}: ${String(watcher.side || "yes").toUpperCase()} ${watcher.player} ` +
@@ -1534,6 +1573,116 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     paperEntries += 1;
   }
 
+  // Paper-only pre-match underdog logger. Logging only: no bets, no stakes,
+  // no ledger. One row per match when a singles underdog priced 20-45c has a
+  // strong surface record or strong recent form. Holds to settlement.
+  let paperUnderdogEntries = 0;
+  for (const [eventTicker, rows] of paperGroups) {
+    const entry = prematchUnderdogEntry(rows, now * 1000);
+    if (!entry) continue;
+    const key = `${entry.rule}|${eventTicker}`;
+    if (paperAddonByEvent.has(key)) continue;
+    const watcher = {
+      ...entry,
+      event_ticker: eventTicker,
+      recorded_at: stamp,
+      status: "triggered",
+    };
+    paperAddonByEvent.set(key, watcher);
+    writes.push(
+      env.DB.prepare(
+        `INSERT INTO paper_addons(rule, event_ticker, market_ticker, tour, event_title, player,
+            side, pre_mid, pre_ask, start_time, recorded_at, status, trigger_at, trigger_ts,
+            trigger_minute, trigger_bid, trigger_ask, trigger_mid, trigger_age, fee, model_prob, ev)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'triggered', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        watcher.rule,
+        watcher.event_ticker,
+        watcher.market_ticker,
+        watcher.tour,
+        watcher.event_title,
+        watcher.player,
+        watcher.side,
+        watcher.pre_mid,
+        watcher.pre_ask,
+        watcher.start_time,
+        watcher.recorded_at,
+        watcher.trigger_at,
+        watcher.trigger_ts,
+        watcher.trigger_minute,
+        watcher.trigger_bid,
+        watcher.trigger_ask,
+        watcher.trigger_mid,
+        watcher.trigger_age,
+        watcher.fee,
+        watcher.model_prob,
+        watcher.ev
+      )
+    );
+    addLog(
+      "info",
+      `PAPER UNDERDOG ENTRY ${watcher.event_title || eventTicker}: YES ${watcher.player} @ ${watcher.trigger_ask}c ` +
+        `(mid ${watcher.trigger_mid}c, ${watcher.stats_note}) | 1 contract, paper only, no bet`
+    );
+    paperUnderdogEntries += 1;
+  }
+
+  // Paper-only live score model logger. Logging only: no bets, no stakes, no
+  // ledger. Builds a live win chance from the score and serve rates, then logs
+  // the best side when the edge after fee is at least 2c.
+  let paperLiveScoreEntries = 0;
+  for (const [eventTicker, rows] of paperGroups) {
+    const key = `${PAPER_LIVE_SCORE_RULE}|${eventTicker}`;
+    if (paperAddonByEvent.has(key)) continue;
+    const entry = liveScorePaperEntry(rows, now * 1000, { liveBetReady });
+    if (!entry) continue;
+    const watcher = {
+      ...entry,
+      event_ticker: eventTicker,
+      recorded_at: stamp,
+      status: "triggered",
+    };
+    paperAddonByEvent.set(key, watcher);
+    writes.push(
+      env.DB.prepare(
+        `INSERT INTO paper_addons(rule, event_ticker, market_ticker, tour, event_title, player,
+            side, pre_mid, pre_ask, start_time, recorded_at, status, trigger_at, trigger_ts,
+            trigger_minute, trigger_bid, trigger_ask, trigger_mid, trigger_age, fee, model_prob, ev)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'triggered', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        watcher.rule,
+        watcher.event_ticker,
+        watcher.market_ticker,
+        watcher.tour,
+        watcher.event_title,
+        watcher.player,
+        watcher.side,
+        watcher.pre_mid,
+        watcher.pre_ask,
+        watcher.start_time,
+        watcher.recorded_at,
+        watcher.trigger_at,
+        watcher.trigger_ts,
+        watcher.trigger_minute,
+        watcher.trigger_bid,
+        watcher.trigger_ask,
+        watcher.trigger_mid,
+        watcher.trigger_age,
+        watcher.fee,
+        watcher.model_prob,
+        watcher.ev
+      )
+    );
+    addLog(
+      "info",
+      `PAPER LIVE SCORE ENTRY ${watcher.event_title || eventTicker}: ` +
+        `${String(watcher.side).toUpperCase()} ${watcher.player} @ ${watcher.trigger_ask}c ` +
+        `(model ${(watcher.model_prob * 100).toFixed(1)}%, edge ${(watcher.ev * 100).toFixed(1)}%, score ${watcher.score_line || "-"}) ` +
+        `| 1 contract, paper only, no bet`
+    );
+    paperLiveScoreEntries += 1;
+  }
+
   // Paper-only Set 1 logger for ATP Challenger. Logging only: no bets, no
   // stakes, no ledger. Set markets stay out of the main match feed. One row per
   // match logs the best-EV side at the real ask after the real fee (1 paper
@@ -2036,7 +2185,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
 
   return {
     bot: next,
-    summary: { placed, live_placed: livePlaced, settled, sold, legacy_closed: legacyClosed, swing_opened: swingOpened, swing_closed: swingClosed, paper_triggered: paperTriggered, paper_entries: paperEntries, paper_set1_entries: set1Entries, paper_gulin_entries: paperGulinEntries, paper_live_snapshots: liveSnapshots, enrich: null },
+    summary: { placed, live_placed: livePlaced, settled, sold, legacy_closed: legacyClosed, swing_opened: swingOpened, swing_closed: swingClosed, paper_triggered: paperTriggered, paper_entries: paperEntries, paper_underdog_entries: paperUnderdogEntries, paper_live_score_entries: paperLiveScoreEntries, paper_set1_entries: set1Entries, paper_gulin_entries: paperGulinEntries, paper_live_snapshots: liveSnapshots, enrich: null },
   };
   } finally {
     if (!lockReleased) {

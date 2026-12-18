@@ -179,12 +179,50 @@ export const PAPER_SET1_MAX_AGE_SECONDS = 120;
 export const PAPER_SET1_UNDERDOG_MIN = 20;
 export const PAPER_SET1_UNDERDOG_MAX = 35;
 export const PAPER_SET1_SERIES_TTL = 90;
+// Paper-only pre-match underdog logger. Logging only: never places a bet or
+// changes the ledger. Logs the first pre-match quote of a singles underdog
+// priced 20-45c when the underdog has a strong surface record (55%+ with 5+
+// matches) or strong recent form (60%+ in the last 5+ matches). One contract,
+// yes side, at the real ask plus the real fee. Holds to settlement.
+export const PAPER_UNDERDOG_RULE = "prematch_underdog_stats_v1";
+export const PAPER_UNDERDOG_MIN_MID = 20;
+export const PAPER_UNDERDOG_MAX_MID = 45;
+export const PAPER_UNDERDOG_SURFACE_MIN_PCT = 55;
+export const PAPER_UNDERDOG_SURFACE_MIN_MATCHES = 5;
+export const PAPER_UNDERDOG_FORM_MIN_PCT = 60;
+export const PAPER_UNDERDOG_FORM_MIN_MATCHES = 5;
+// Paper-only live score model logger. Logging only: never places a bet or
+// changes the ledger. Builds a live win chance from the score and each
+// player's serve/return stats, then logs one paper entry when the model edge
+// after the real fee is at least 2c on either side, with a fresh live quote
+// and a spread of 8c or less. One contract, paper only.
+export const PAPER_LIVE_SCORE_RULE = "live_score_winprob_v1";
+export const PAPER_LIVE_SCORE_MIN_EDGE = 0.02;
+export const PAPER_LIVE_SCORE_MIN_PRICE = 5;
+export const PAPER_LIVE_SCORE_MAX_PRICE = 95;
+export const PAPER_LIVE_SCORE_MAX_SPREAD = 8;
+// Exit policy test constants (paper analysis only).
+export const EXIT_TAKE_PROFIT_CENTS = 15;
+export const EXIT_MODEL_DROP = 0.12;
+export const EXIT_CONVICTION_PROB = 0.8;
+export const EXIT_MAX_SPREAD = 8;
+// Live serve stats are blended with the pre-match serve rate with this many
+// serve points of prior weight, so a short live sample cannot dominate.
+export const LIVE_SERVE_PRIOR_POINTS = 30;
+
 // Paper-only live snapshot logger for ATP Challenger. Logging only: it writes
 // to its own table and never places a bet or changes the ledger. One row per
 // live match per cycle saves the score (sets, games, points, tiebreak, server,
 // advantage), serve stats for both players and both live match prices. Used to
 // test the break-back and momentum-swing ideas on paper.
-export const PAPER_LIVE_SNAPSHOT_SERIES = ["KXATPCHALLENGERMATCH"];
+export const PAPER_LIVE_SNAPSHOT_SERIES = [
+  "KXATPMATCH",
+  "KXWTAMATCH",
+  "KXATPCHALLENGERMATCH",
+  "KXWTACHALLENGERMATCH",
+  "KXITFMATCH",
+  "KXITFWMATCH",
+];
 export const PAPER_LIVE_SNAPSHOT_KEEP_DAYS = 30;
 // Paper-only in-play swing rule (uses the main paper bets book and ledger).
 // Backtest on settled Kalshi tennis markets (Oct-Dec 2026, 1-minute quotes):

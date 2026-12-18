@@ -82,7 +82,8 @@ function render(state) {
     `hold every bet to settlement (no stop loss, take profit or early sale) · ` +
     `max ${p.max_open_bets} open bets (${p.live_max_open || 25} live, $${p.live_cash_reserve ?? 5} cash kept for live) · ` +
     `one pre-match and one live bet per match · pre-match bets open until the match starts · ` +
-    `live: started singles only, YES at ${p.live_high_fav_mid || 70}c+ mid, ask ≤ ${p.live_high_fav_max_ask || 95}c, spread ≤ ${p.live_high_fav_max_spread || 12}c, edge ≥ ${fmtPct(p.live_min_edge ?? 0, 1)} after fee.`;
+    `live: started singles only, YES at ${p.live_high_fav_mid || 70}c+ mid, ask ≤ ${p.live_high_fav_max_ask || 95}c, spread ≤ ${p.live_high_fav_max_spread || 12}c, edge ≥ ${fmtPct(p.live_min_edge ?? 0, 1)} after fee · ` +
+    `paper-only loggers: pre-match underdogs ${p.paper_underdog_min_mid ?? 20}-${p.paper_underdog_max_mid ?? 45}c with strong surface/form, and a live score win model with ${fmtPct(p.paper_live_score_min_edge ?? 0.02, 0)}+ edge after fee (no bets, no ledger).`;
 
   const notice = $("notice");
   notice.textContent = `Simulated ${fmtMoney(bank.starting)} bankroll. The bot reads live Kalshi prices and records paper bets — no real orders are sent.`;

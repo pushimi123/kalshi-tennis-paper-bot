@@ -37,10 +37,19 @@ import {
 } from "./kalshi.js";
 import { advanceSettlementCursor, planSeriesRefresh, planSettlementSeries } from "./live.js";
 import { liveBetReady } from "./livefeed.js";
-import { PAPER_GULIN_DOUBLES_RULE, PAPER_GULIN_RULE, PAPER_SWING_RULE } from "./config.js";
+import {
+  PAPER_GULIN_DOUBLES_RULE,
+  PAPER_GULIN_RULE,
+  PAPER_LIVE_SCORE_RULE,
+  PAPER_SWING_RULE,
+  PAPER_UNDERDOG_RULE,
+} from "./config.js";
 import { gulinTrigger, paperAddonResult, prematchFavorite } from "./paper_addons.js";
 import { collectSwingEntries, swingCandidate } from "./swing.js";
 import { exitDecision } from "./trading.js";
+import { blendedServePct, liveScorePaperEntry, liveWinProbability, parseLiveScore } from "./winprob.js";
+import { compareExitPolicies, summarizeExitPolicies } from "./exits.js";
+import { backtestUnderdogs, prematchUnderdogEntry } from "./underdog.js";
 
 const problems = [];
 const check = (label, ok, detail = "") => {
@@ -867,6 +876,135 @@ const freshDb = (file) => {
       writeQueries.some((q) => q.query.includes("INSERT INTO player_recent")) &&
       writeQueries.some((q) => q.query.includes("itf_archive_summary")),
     String(writeQueries.length)
+  );
+}
+
+// ------------------------------------------------ live score win model
+{
+  const even = liveWinProbability(
+    { sets: [0, 0], games: [[0], [0]], points: [0, 0], server: 1 },
+    { serveA: 0.62, serveB: 0.62, bestOf: 3 }
+  );
+  check("the live score model starts near 50% on an even match", even > 0.45 && even < 0.55, String(even));
+  const ahead = liveWinProbability(
+    { sets: [1, 1], games: [[6, 2, 3], [4, 6, 0]], points: [40, 0], server: 1 },
+    { serveA: 0.62, serveB: 0.62, bestOf: 3 }
+  );
+  check("the live score model gives a big lead a high win chance", ahead > 0.85, String(ahead));
+  const behind = liveWinProbability(
+    { sets: [0, 1], games: [[0], [0]], points: [0, 0], server: 2 },
+    { serveA: 0.62, serveB: 0.62, bestOf: 3 }
+  );
+  check("the live score model puts a set down below 50%", behind < 0.5, String(behind));
+  const parsed = parseLiveScore({ sets: [1, 0], games: [[6, 3], [4, 2]], points: ["30", "15"], server: 2 }, 3);
+  check(
+    "parseLiveScore reads sets, current games, points and server",
+    parsed.setsA === 1 && parsed.setsB === 0 && parsed.gamesA === 3 && parsed.gamesB === 2 && parsed.points[0] === 2 && parsed.points[1] === 1 && parsed.server === 2,
+    JSON.stringify(parsed)
+  );
+  const blended = blendedServePct(60, 10, 10, 30);
+  check("live serve stats blend with the pre-match rate", blended > 0.55 && blended < 0.57, String(blended));
+
+  const liveState = {
+    p1: "Alpha One",
+    p2: "Beta Two",
+    score: { sets: [0, 0], games: [[0], [0]], points: [0, 0], server: 1 },
+    stats: null,
+    best_of: 3,
+  };
+  const serveMatchup = (name, opp) => ({
+    me: { name, serve: { overall: { serve_points_pct: 62 } } },
+    opp: { name: opp, serve: { overall: { serve_points_pct: 62 } } },
+  });
+  const liveRows = [
+    {
+      ticker: "LP-1", event_ticker: "LP-E", player: "Alpha One", tour: "ATP", event_title: "Alpha One vs Beta Two",
+      live: true, live_source: "kalshi", series_age: 10, bid: 42, ask: 44, mid: 43, no_ask: 58,
+      start_time: new Date(Date.now() + 3600 * 1000).toISOString(), live_state: liveState, matchup: serveMatchup("Alpha One", "Beta Two"), live_score: "0-0",
+    },
+    {
+      ticker: "LP-2", event_ticker: "LP-E", player: "Beta Two", tour: "ATP", event_title: "Alpha One vs Beta Two",
+      live: true, live_source: "kalshi", series_age: 10, bid: 56, ask: 58, mid: 57, no_ask: 44,
+      start_time: new Date(Date.now() + 3600 * 1000).toISOString(), live_state: liveState, matchup: serveMatchup("Beta Two", "Alpha One"), live_score: "0-0",
+    },
+  ];
+  const liveEntry = liveScorePaperEntry(liveRows, Date.now(), { liveBetReady });
+  check(
+    "the live score logger picks a value side after the fee",
+    Boolean(liveEntry) && liveEntry.rule === PAPER_LIVE_SCORE_RULE && liveEntry.side === "yes" && liveEntry.market_ticker === "LP-1" && liveEntry.ev >= 0.02,
+    JSON.stringify(liveEntry)
+  );
+}
+
+// ------------------------------------------------ exit policy comparison
+{
+  const entry = {
+    entryCents: 40,
+    entryProb: 0.5,
+    settleWin: false,
+    quotes: [
+      { ts: 1, bid: 56, ask: 58, spread: 2, modelProb: 0.6 },
+      { ts: 2, bid: 30, ask: 32, spread: 2, modelProb: 0.3 },
+    ],
+  };
+  const rows = compareExitPolicies(entry);
+  const byPolicy = Object.fromEntries(rows.map((row) => [row.policy, row]));
+  check(
+    "exit test: hold loses the stake, take profit sells at +15c",
+    byPolicy.hold.pnl === -42 && byPolicy.take_profit.exit === "take_profit" && byPolicy.take_profit.pnl === 12,
+    JSON.stringify(rows)
+  );
+  check(
+    "exit test: model drop exits at the bid and charges both fees",
+    byPolicy.model_exit.exit === "model_drop" && byPolicy.model_exit.pnl === -14,
+    JSON.stringify(byPolicy.model_exit)
+  );
+  check(
+    "exit test: hold only when 80%+ sure takes the profit when the model is not convinced",
+    byPolicy.hold_conviction.exit === "take_profit" && byPolicy.hold_conviction.pnl === 12,
+    JSON.stringify(byPolicy.hold_conviction)
+  );
+  const summary = summarizeExitPolicies([entry]);
+  check(
+    "exit policy summary has one row per policy",
+    summary.length === 4 && summary.every((row) => row.n === 1),
+    JSON.stringify(summary)
+  );
+}
+
+// ------------------------------------------------ underdog backtest and logger
+{
+  const header = "match_id;date;tournoi;categorie;genre;surface;joueur1;joueur1_id;joueur2;joueur2_id;cote1_ouverture;cote2_ouverture;cote1_cloture;cote2_cloture;vainqueur_id;score;duree_min";
+  const rows = [];
+  for (let i = 1; i <= 5; i += 1) {
+    rows.push(`${i};2026-01-0${i};Test;ITF;atp;terre battue;"Alpha One";"1";"Filler ${i}";"9${i}";;;2.0;1.8;"1";"6-4 6-4";"60"`);
+  }
+  rows.push('6;2026-01-09;Test;ITF;atp;terre battue;"Alpha One";"1";"Beta Two";"2";;;2.5;1.5;"1";"6-4 6-4";"60"');
+  const results = backtestUnderdogs([header, ...rows].join("\n"));
+  const surfaceRule = results.find((row) => row.rule === "underdog surface 55%+");
+  check(
+    "underdog backtest builds surface history only from earlier days",
+    Boolean(surfaceRule) && surfaceRule.n === 1 && surfaceRule.win_pct === 100,
+    JSON.stringify(results)
+  );
+  const start = new Date(Date.now() + 3600 * 1000).toISOString();
+  const dogRows = [
+    {
+      ticker: "DOG-1", event_ticker: "DOG-E", player: "Dog One", tour: "ATP", event_title: "Dog One vs Fav Two",
+      mid: 30, bid: 28, ask: 32, live: false, start_time: start, series: "KXATPMATCH", series_age: 20, model_prob: 0.34,
+      matchup: { me: { surface_record: { matches: 10, win_pct: 60 }, form: { n: 10, win_pct: 50 } } },
+    },
+    {
+      ticker: "DOG-2", event_ticker: "DOG-E", player: "Fav Two", tour: "ATP", event_title: "Dog One vs Fav Two",
+      mid: 70, bid: 68, ask: 72, live: false, start_time: start, series: "KXATPMATCH", series_age: 20, model_prob: 0.66,
+      matchup: { me: { surface_record: { matches: 10, win_pct: 70 }, form: { n: 10, win_pct: 70 } } },
+    },
+  ];
+  const entry = prematchUnderdogEntry(dogRows, Date.now());
+  check(
+    "the paper underdog logger picks a 20-45c underdog with a strong surface record",
+    Boolean(entry) && entry.rule === PAPER_UNDERDOG_RULE && entry.market_ticker === "DOG-1" && entry.trigger_ask === 32 && entry.side === "yes",
+    JSON.stringify(entry)
   );
 }
 
