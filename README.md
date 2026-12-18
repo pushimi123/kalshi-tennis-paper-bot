@@ -82,8 +82,10 @@ the secret it falls back to its D1 binding.
    zero with a normal prior, so a small or noisy sample cannot create a large made-up
    edge. The model probability stays within 2c of the market price. Until 60 outcomes
    have resolved, the weight is 0 (the model equals the market).
-3. **Edge and conviction.** Edge = model probability − ask price − Kalshi fee
-   (0.07 × p × (1−p) per contract). Pre-match, the bot buys YES or NO only on a
+3. **Edge and conviction.** Edge = model probability − ask price − the actual
+   Kalshi fee. The fee is 0.07 × p × (1−p) per contract, rounded up to a whole
+   cent per order, so a 1-contract bet at 80c pays 2c; the edge check uses that
+   rounded fee. Pre-match, the bot buys YES or NO only on a
    favorite priced **75c to 85c** (`MIN_PRICE` / `MAX_PRICE`), when the model gives
    that side at least **65%** (`MIN_MODEL_PROB`), the **net** edge after fee is at
    least `MIN_EDGE` (0, never negative), the market has volume, and the side does
@@ -393,6 +395,15 @@ so a retry cannot add a duplicate ledger row.
 
 Same rules, same prices, same $20 paper bankroll as the local bot. What is
 different on the site, and why:
+
+- **Paper-only logs.** Two logging-only rules sit beside the bets and never change
+  bets, stakes or the ledger. `live_addon_30m_70_79_d10` freezes the pre-match
+  70-79c favorite and logs a hypothetical 1-contract YES buy at the first live ask
+  after 30 minutes that is 10c below the pre-match mid while the live mid is at
+  least 50c. `prematch_fav_ask_50_74` logs a hypothetical 1-contract YES buy at
+  the real ask when a pre-match singles favorite's YES ask is 50-74c. Both settle
+  with the match result in `paper_addons`, write a line to the activity log, and
+  add no ledger row. Download them at `/api/export/paper_addons.csv`.
 
 - **Storage: Neon Postgres.** With the `DATABASE_URL` secret, every query goes to
   Neon over its HTTP SQL endpoint. A batch of writes is one HTTP transaction, so a

@@ -484,10 +484,10 @@ export async function setPaused(env, paused) {
 
 export async function exportCsv(env, table) {
   await ensureSchema(env);
-  const rows =
-    table === "bets"
-      ? await all(env, "SELECT * FROM bets ORDER BY id")
-      : await all(env, "SELECT * FROM predictions ORDER BY updated_at DESC LIMIT 20000");
+  let rows;
+  if (table === "bets") rows = await all(env, "SELECT * FROM bets ORDER BY id");
+  else if (table === "paper_addons") rows = await all(env, "SELECT * FROM paper_addons ORDER BY id");
+  else rows = await all(env, "SELECT * FROM predictions ORDER BY updated_at DESC LIMIT 20000");
   if (!rows.length) return "\n";
   const columns = Object.keys(rows[0]);
   const escape = (value) => {

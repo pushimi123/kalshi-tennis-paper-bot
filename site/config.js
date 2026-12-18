@@ -130,6 +130,13 @@ export const PAPER_ADDON_BAND_MAX = 80;
 export const PAPER_ADDON_AFTER_MINUTES = 30;
 export const PAPER_ADDON_DROP_CENTS = 10;
 export const PAPER_ADDON_MIN_LIVE_MID = 50;
+// Paper-only pre-match logger for the 50-74c ask band. Logging only: it never
+// places a bet or changes the ledger. When a pre-match singles favorite's real
+// YES ask is from 50c up to (but not including) 75c, it logs one hypothetical
+// 1-contract YES buy at that ask. Rows settle with the match result.
+export const PAPER_PREMATCH_RULE = "prematch_fav_ask_50_74";
+export const PAPER_PREMATCH_ASK_MIN = 50;
+export const PAPER_PREMATCH_ASK_MAX = 75;
 // Older low-conviction live bets used closer exits: take profit at +15% and a
 // trail from +12% with a 7-point giveback. New high-conviction bets (65% or
 // more) hold to settlement; these levels only apply to old open bets.

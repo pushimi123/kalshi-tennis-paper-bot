@@ -1,11 +1,14 @@
-// Paper-mode add-on tracker for the 30-minute slice (70-79c pre-match favorite).
-// Logging only: this module never places a bet and never touches the ledger.
+// Paper-mode logs. They never place a bet and never touch the ledger.
+// 1. 30-minute add-on slice: a 70-79c pre-match favorite that drops 10c live.
+// 2. Pre-match ask slice: a pre-match favorite whose YES ask is 50-74c.
 import {
   PAPER_ADDON_AFTER_MINUTES,
   PAPER_ADDON_BAND_MAX,
   PAPER_ADDON_BAND_MIN,
   PAPER_ADDON_DROP_CENTS,
   PAPER_ADDON_MIN_LIVE_MID,
+  PAPER_PREMATCH_ASK_MAX,
+  PAPER_PREMATCH_ASK_MIN,
 } from "./config.js";
 import { round } from "./db.js";
 import { feeCents } from "./pricing.js";
@@ -46,6 +49,51 @@ export function prematchFavorite(rows) {
 export function inAddonBand(preMid) {
   const value = Number(preMid);
   return Number.isFinite(value) && value >= PAPER_ADDON_BAND_MIN && value < PAPER_ADDON_BAND_MAX;
+}
+
+export function inPrematchPaperBand(ask) {
+  const value = Number(ask);
+  return Number.isFinite(value) && value >= PAPER_PREMATCH_ASK_MIN && value < PAPER_PREMATCH_ASK_MAX;
+}
+
+// One paper entry per match: the first pre-match quote whose real YES ask is in
+// the 50-74c band. The paper buy is 1 contract YES at that ask plus the real
+// rounded-up fee. Returns null when the match is live, started, out of band or
+// has no usable ask.
+export function prematchPaperEntry(rows, nowMs) {
+  const ref = prematchFavorite(rows);
+  if (!ref) return null;
+  if (!(nowMs < ref.start_ms)) return null;
+  if ((rows || []).some((row) => row.live)) return null;
+  const ask = Number(ref.pre_ask);
+  if (!Number.isFinite(ask) || !(ask > 0 && ask < 100)) return null;
+  if (!inPrematchPaperBand(ask)) return null;
+  const fav = (rows || []).find((row) => row.ticker === ref.market_ticker) || {};
+  const bid = Number(fav.bid);
+  const age = Number(fav.series_age);
+  const modelProb = Number(fav.model_prob);
+  return {
+    side: "yes",
+    market_ticker: ref.market_ticker,
+    tour: ref.tour,
+    event_title: ref.event_title,
+    player: ref.player,
+    pre_mid: round(Number(ref.pre_mid), 2),
+    pre_ask: round(ask, 2),
+    start_time: ref.start_time,
+    trigger_at: iso(nowMs),
+    trigger_ts: Math.floor(nowMs / 1000),
+    trigger_minute: null,
+    trigger_bid: fav.bid === null || fav.bid === undefined || !Number.isFinite(bid) ? null : round(bid, 2),
+    trigger_ask: round(ask, 2),
+    trigger_mid: round(Number(ref.pre_mid), 2),
+    trigger_age: fav.series_age === null || fav.series_age === undefined || !Number.isFinite(age) ? null : Math.round(age),
+    fee: round(feeCents(ask, 1) / 100, 4),
+    model_prob:
+      fav.model_prob === null || fav.model_prob === undefined || !Number.isFinite(modelProb)
+        ? null
+        : round(modelProb, 6),
+  };
 }
 
 // Trigger when the match is more than 30 minutes past its start, the favorite's

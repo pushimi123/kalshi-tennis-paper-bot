@@ -15,10 +15,13 @@ export const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, kind TEXT NOT NULL, amount REAL NOT NULL, balance REAL NOT NULL, note TEXT, event_key TEXT)",
   "CREATE TABLE IF NOT EXISTS bets (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, event_ticker TEXT NOT NULL, market_ticker TEXT NOT NULL UNIQUE, tour TEXT, event_title TEXT, player TEXT, side TEXT NOT NULL, price REAL NOT NULL, contracts REAL NOT NULL, cost REAL NOT NULL, fee REAL NOT NULL DEFAULT 0, model_prob REAL, edge REAL, status TEXT NOT NULL DEFAULT 'open', payout REAL, pnl REAL, settled_at TEXT, last_cents REAL, peak_cents REAL, model_version TEXT, is_live INTEGER NOT NULL DEFAULT 0, close_cents REAL)",
   "CREATE TABLE IF NOT EXISTS predictions (market_ticker TEXT PRIMARY KEY, event_ticker TEXT NOT NULL, tour TEXT, event_title TEXT, player TEXT, opponent TEXT, side_skill_diff REAL, model_prob REAL, market_price REAL, market_prob REAL, is_live INTEGER NOT NULL DEFAULT 0, close_time TEXT, updated_at TEXT, outcome REAL, resolved_at TEXT)",
-  // Paper-mode add-on log. One row per pre-match 70-79c favorite match;
-  // records the pre-match reference, the first post-30-minute trigger, and
-  // the 1-contract paper result. It is separate from bets and the ledger.
-  "CREATE TABLE IF NOT EXISTS paper_addons (id INTEGER PRIMARY KEY AUTOINCREMENT, rule TEXT NOT NULL, event_ticker TEXT NOT NULL, market_ticker TEXT NOT NULL, tour TEXT, event_title TEXT, player TEXT, side TEXT NOT NULL DEFAULT 'yes', pre_mid REAL NOT NULL, pre_ask REAL, start_time TEXT, recorded_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'watching', trigger_at TEXT, trigger_ts INTEGER, trigger_minute INTEGER, trigger_bid REAL, trigger_ask REAL, trigger_mid REAL, trigger_age INTEGER, fee REAL, outcome REAL, win REAL, pnl REAL, settled_at TEXT, UNIQUE(rule, event_ticker))",
+  // Paper-mode log. One row per rule and match; records the pre-match
+  // reference, the logged paper entry (trigger fields), the model probability
+  // when known, and the 1-contract paper result. It is separate from bets and
+  // the ledger. Rule live_addon_30m_70_79_d10 watches a 70-79c favorite and
+  // logs the first live drop; rule prematch_fav_ask_50_74 logs a pre-match
+  // favorite whose YES ask is 50-74c.
+  "CREATE TABLE IF NOT EXISTS paper_addons (id INTEGER PRIMARY KEY AUTOINCREMENT, rule TEXT NOT NULL, event_ticker TEXT NOT NULL, market_ticker TEXT NOT NULL, tour TEXT, event_title TEXT, player TEXT, side TEXT NOT NULL DEFAULT 'yes', pre_mid REAL NOT NULL, pre_ask REAL, start_time TEXT, recorded_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'watching', trigger_at TEXT, trigger_ts INTEGER, trigger_minute INTEGER, trigger_bid REAL, trigger_ask REAL, trigger_mid REAL, trigger_age INTEGER, fee REAL, outcome REAL, win REAL, pnl REAL, model_prob REAL, settled_at TEXT, UNIQUE(rule, event_ticker))",
   "CREATE INDEX IF NOT EXISTS idx_paper_addons_status ON paper_addons(status)",
   "CREATE TABLE IF NOT EXISTS elo (player_key TEXT NOT NULL, player TEXT NOT NULL, tour TEXT NOT NULL, rating REAL NOT NULL, matches INTEGER NOT NULL DEFAULT 0, updated_at TEXT, PRIMARY KEY (player_key, tour))",
   "CREATE TABLE IF NOT EXISTS settled_events (event_ticker TEXT PRIMARY KEY, winner TEXT, loser TEXT, settled_at TEXT)",
@@ -322,6 +325,7 @@ export async function ensureSchema(env) {
     statements.push(env.DB.prepare("ALTER TABLE player_news ADD COLUMN IF NOT EXISTS player TEXT"));
     statements.push(env.DB.prepare("ALTER TABLE player_stats ADD COLUMN IF NOT EXISTS ret_won INTEGER NOT NULL DEFAULT 0"));
     statements.push(env.DB.prepare("ALTER TABLE player_stats ADD COLUMN IF NOT EXISTS ret_pt INTEGER NOT NULL DEFAULT 0"));
+    statements.push(env.DB.prepare("ALTER TABLE paper_addons ADD COLUMN IF NOT EXISTS model_prob REAL"));
   }
   await env.DB.batch(statements);
   if (!isPg) {
@@ -340,6 +344,7 @@ export async function ensureSchema(env) {
       "ALTER TABLE player_news ADD COLUMN player TEXT",
       "ALTER TABLE player_stats ADD COLUMN ret_won INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE player_stats ADD COLUMN ret_pt INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE paper_addons ADD COLUMN model_prob REAL",
     ]) {
       try {
         await env.DB.prepare(text).run();

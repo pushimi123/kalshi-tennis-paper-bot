@@ -3,10 +3,10 @@
 import { DatabaseSync } from "node:sqlite";
 import { rmSync } from "node:fs";
 import worker from "./worker.js";
-import { quote, skillFromFutures } from "./pricing.js";
+import { feeCents, quote, skillFromFutures } from "./pricing.js";
 import { calibratedProb, evaluate, fitSkillWeight, itfDataReady } from "./model.js";
 import { annotateLive, kalshiLiveRow, liveScoreText, liveStatsFor, liveWindow } from "./livefeed.js";
-import { inAddonBand, paperAddonResult, paperAddonTrigger, prematchFavorite } from "./paper_addons.js";
+import { inAddonBand, inPrematchPaperBand, paperAddonResult, paperAddonTrigger, prematchFavorite, prematchPaperEntry } from "./paper_addons.js";
 import { exitDecision } from "./trading.js";
 import { normalizeTournament, surfaceFor, tournamentFromRules } from "./context.js";
 import { skillAdjustment } from "./signals.js";
@@ -111,6 +111,14 @@ check(
   Boolean(noBet) && noBet.side === "no" && noBet.contracts === 1 && noBet.cost === 0.8,
   JSON.stringify(noBet)
 );
+check(
+  "the edge check uses the rounded-up 1-contract fee",
+  Boolean(bet) &&
+    Math.abs(bet.fee - 0.02) < 1e-9 &&
+    Math.abs(bet.edge) < 1e-9 &&
+    evaluate({ ...synthetic, ask: 80, mid: 79, bid: 78, no_ask: 22 }, 0.815, 20) === null,
+  JSON.stringify({ fee: bet && bet.fee, edge: bet && bet.edge })
+);
 const nearMarket = calibratedProb(0.5, 0.25, 0);
 check("a zero skill weight keeps the model at the market price", Math.abs(nearMarket - 0.25) < 1e-6, String(nearMarket));
 const shifted = calibratedProb(3, 0.25, 1);
@@ -176,6 +184,15 @@ check("live high-favorite test rejects an ask above 92c", evaluate({ ...liveHigh
 check("live high-favorite test rejects a negative edge after fee", evaluate(liveHigh, 0.92, 20, { live: true }) === null);
 check("live high-favorite test rejects a wide spread", evaluate({ ...liveHigh, bid: 78, ask: 92, mid: 85 }, 0.9, 20, { live: true }) === null);
 check("live high-favorite test allows ITF singles", Boolean(evaluate({ ...liveHigh, series: "KXITFMATCH" }, 0.93, 20, { live: true })));
+const liveRoundedBet = evaluate(liveHigh, 0.93, 20, { live: true });
+check(
+  "the live edge check uses the rounded-up 1-contract fee",
+  Boolean(liveRoundedBet) &&
+    Math.abs(liveRoundedBet.fee - 0.01) < 1e-9 &&
+    Math.abs(liveRoundedBet.edge) < 1e-9 &&
+    evaluate(liveHigh, 0.9252, 20, { live: true }) === null,
+  JSON.stringify({ fee: liveRoundedBet && liveRoundedBet.fee, edge: liveRoundedBet && liveRoundedBet.edge })
+);
 const nowSec = Math.floor(Date.now() / 1000);
 const windowLive = liveWindow(new Date(Date.now() + 60 * 60 * 1000).toISOString(), nowSec);
 check("the clock window marks a match near its expected end live", windowLive.live === true && windowLive.source === "window", JSON.stringify(windowLive));
@@ -428,6 +445,51 @@ check(
     addonLoss.status === "settled" && Math.abs(addonLoss.pnl + 0.67) < 1e-9 &&
     addonMiss.status === "no_trigger" && addonMiss.pnl === null,
   JSON.stringify({ addonWin, addonLoss, addonMiss })
+);
+
+// ------------------------------------------ paper pre-match ask-band checks
+const preStart = new Date(Date.now() + 2 * 3600 * 1000).toISOString();
+const preStartMs = Date.parse(preStart);
+const preRows = [
+  { ticker: "PRE-A", event_ticker: "PRE-E", player: "Fav One", event_title: "Fav One vs Dog Two", tour: "ATP", series: "KXITFMATCH", mid: 60, bid: 59, ask: 61, start_time: preStart, live: false, series_age: 12, model_prob: 0.62 },
+  { ticker: "PRE-B", event_ticker: "PRE-E", player: "Dog Two", event_title: "Fav One vs Dog Two", tour: "ATP", series: "KXITFMATCH", mid: 40, bid: 39, ask: 41, start_time: preStart, live: false, series_age: 12, model_prob: 0.38 },
+];
+const preEntry = prematchPaperEntry(preRows, preStartMs - 60000);
+check(
+  "paper pre-match logger picks a 50-74c ask favorite and charges the real ask and fee",
+  Boolean(preEntry) &&
+    preEntry.market_ticker === "PRE-A" &&
+    preEntry.side === "yes" &&
+    preEntry.trigger_ask === 61 &&
+    preEntry.trigger_bid === 59 &&
+    preEntry.trigger_mid === 60 &&
+    Math.abs(preEntry.fee - feeCents(61, 1) / 100) < 1e-9 &&
+    Math.abs(preEntry.fee - 0.02) < 1e-9 &&
+    Math.abs(preEntry.model_prob - 0.62) < 1e-9,
+  JSON.stringify(preEntry)
+);
+check(
+  "paper pre-match ask band is 50c up to but not including 75c",
+  inPrematchPaperBand(50) && inPrematchPaperBand(74.9) && !inPrematchPaperBand(49.9) && !inPrematchPaperBand(75),
+  ""
+);
+check(
+  "paper pre-match logger rejects a live, started, wide or missing-ask match",
+  prematchPaperEntry(preRows.map((row) => ({ ...row, live: true })), preStartMs - 60000) === null &&
+    prematchPaperEntry(preRows, preStartMs) === null &&
+    prematchPaperEntry([{ ...preRows[0], ask: 76, mid: 64 }, preRows[1]], preStartMs - 60000) === null &&
+    prematchPaperEntry(preRows.map((row) => ({ ...row, ask: null })), preStartMs - 60000) === null,
+  ""
+);
+const preWatcher = { ...preEntry, rule: "prematch_fav_ask_50_74", status: "triggered" };
+const preWin = paperAddonResult(preWatcher, 1);
+const preLoss = paperAddonResult(preWatcher, 0);
+check(
+  "paper pre-match entry settles at 1 contract with the logged ask and fee",
+  Boolean(preEntry) &&
+    preWin.status === "settled" && Math.abs(preWin.pnl - 0.37) < 1e-9 &&
+    preLoss.status === "settled" && Math.abs(preLoss.pnl + 0.63) < 1e-9,
+  JSON.stringify({ preWin, preLoss })
 );
 
 const skills = skillFromFutures([
@@ -856,6 +918,13 @@ console.log(
 const csv = await get("/api/export/predictions.csv");
 const text = await csv.text();
 check("the predictions CSV downloads", csv.status === 200 && text.split("\n").length > 1, `${text.split("\n").length} lines`);
+const addonCsv = await get("/api/export/paper_addons.csv");
+const addonText = await addonCsv.text();
+check(
+  "the paper add-on log CSV downloads",
+  addonCsv.status === 200 && (addonText === "\n" || addonText.startsWith("id,rule,")),
+  addonText.slice(0, 80)
+);
 
 const board = await get("/board.html");
 check("board.html is served from the assets", board.status === 200, String(board.status));

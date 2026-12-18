@@ -158,8 +158,18 @@ export function evaluate(row, modelProb, equity, rules = {}) {
     if (!Number.isFinite(bid) || bid <= 0 || ask - bid > LIVE_HIGH_FAV_MAX_SPREAD) return null;
     const price = ask / 100;
     const prob = Number(modelProb);
-    const feeRate = 0.07 * price * (1 - price);
-    option = { side: "yes", prob, ask, price, edge: prob - price - feeRate, strategy: "live_high_favorite" };
+    // Kalshi rounds the order fee up to the next whole cent. The edge check
+    // must use the fee that the actual 1-contract order pays, not the
+    // unrounded rate.
+    const fee = feeCents(ask, FLAT_CONTRACTS) / 100;
+    option = {
+      side: "yes",
+      prob,
+      ask,
+      price,
+      edge: round(prob - price - fee, 6),
+      strategy: "live_high_favorite",
+    };
   } else {
     const marketHome =
       row.market_prob === null || row.market_prob === undefined ? null : Number(row.market_prob);
@@ -175,8 +185,9 @@ export function evaluate(row, modelProb, equity, rules = {}) {
       if (!(prob >= MIN_MODEL_PROB)) continue;
       // The model stays anchored to the market and may not oppose the side.
       if (sideMarket !== null && Number.isFinite(sideMarket) && prob < sideMarket - MARKET_TOLERANCE) continue;
-      const feeRate = 0.07 * price * (1 - price);
-      const edge = prob - price - feeRate;
+      // Use the actual rounded-up fee for the flat 1-contract order.
+      const fee = feeCents(ask, FLAT_CONTRACTS) / 100;
+      const edge = round(prob - price - fee, 6);
       if (best === null || edge > best.edge) {
         best = { side, prob, ask, price, edge, strategy: "favorite-band" };
       }

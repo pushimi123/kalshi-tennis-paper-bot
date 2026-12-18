@@ -134,8 +134,16 @@ async function route(url, request, ctx, env) {
     await setPaused(ctx, paused);
     return json({ paused });
   }
-  if (url.pathname === "/api/export/bets.csv" || url.pathname === "/api/export/predictions.csv") {
-    const table = url.pathname.includes("bets") ? "bets" : "predictions";
+  if (
+    url.pathname === "/api/export/bets.csv" ||
+    url.pathname === "/api/export/predictions.csv" ||
+    url.pathname === "/api/export/paper_addons.csv"
+  ) {
+    const table = url.pathname.includes("bets")
+      ? "bets"
+      : url.pathname.includes("paper_addons")
+        ? "paper_addons"
+        : "predictions";
     return new Response(await exportCsv(ctx, table), {
       headers: {
         "content-type": "text/csv; charset=utf-8",

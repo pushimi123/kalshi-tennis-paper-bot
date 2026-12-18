@@ -28,6 +28,7 @@ import {
   MAX_OPEN_BETS,
   MODEL_VERSION,
   PAPER_ADDON_RULE,
+  PAPER_PREMATCH_RULE,
   PREDICT_SECONDS,
   SEED_PAGES,
   SEED_SERIES_PER_STEP,
@@ -54,7 +55,7 @@ import { groupEvents } from "./feed.js";
 import { budgetLeft, getJson, MAX_CALLS, resetCalls, setOutboundReserve } from "./kalshi.js";
 import { annotateLive, fetchLiveMatches, kalshiLiveRow, liveBetReady, seriesHasLiveWindow } from "./livefeed.js";
 import { calibratedProb, evaluate, fitSkillWeight, isDoublesRow, isItfRow, itfDataReady, skillFor } from "./model.js";
-import { inAddonBand, paperAddonResult, paperAddonTrigger, prematchFavorite } from "./paper_addons.js";
+import { inAddonBand, paperAddonResult, paperAddonTrigger, prematchFavorite, prematchPaperEntry } from "./paper_addons.js";
 import { feeCents, playerKey, playerName, quote, skillFromFutures } from "./pricing.js";
 import { CONTEXT_QUERIES, contextFor, contextStoreFromRows, h2hFor, matchupFor, recentNews, skillAdjustment } from "./signals.js";
 import { exitCents, exitDecision } from "./trading.js";
@@ -685,9 +686,10 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
         );
         if (result.status === "settled") {
           const won = result.win >= 1 ? "won" : result.win <= 0 ? "lost" : `partial ${result.win}`;
+          const label = watcher.rule === PAPER_PREMATCH_RULE ? "PAPER PREMATCH" : "PAPER ADD-ON";
           addLog(
             "info",
-            `PAPER ADD-ON SETTLED ${watcher.event_title || watcher.event_ticker}: YES ${watcher.player} ` +
+            `${label} SETTLED ${watcher.event_title || watcher.event_ticker}: YES ${watcher.player} ` +
               `${won} at ${watcher.trigger_ask}c | paper P&L ${result.pnl >= 0 ? "+" : ""}$${Number(result.pnl).toFixed(2)} (no bet placed)`
           );
         }
@@ -1231,10 +1233,12 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     }
   }
 
-  // --- paper-mode add-on logger (no bets, no stakes, no ledger) ---
-  // Freeze the pre-match 70-79c favorite before the start, then log the first
-  // live quote after minute 30 where the ask is 10c below that pre-match mid
-  // while the live mid stays at least 50c. Rows settle with the match result.
+  // --- paper-mode loggers (no bets, no stakes, no ledger) ---
+  // Rule 1: freeze the pre-match 70-79c favorite before the start, then log
+  // the first live quote after minute 30 where the ask is 10c below that
+  // pre-match mid while the live mid stays at least 50c.
+  // Rule 2 (below): log the first pre-match quote whose real YES ask is 50-74c.
+  // Rows settle with the match result.
   let paperTriggered = 0;
   const paperGroups = new Map();
   for (const row of data.matches || []) {
@@ -1323,6 +1327,76 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
       writes.push(env.DB.prepare("DELETE FROM paper_addons WHERE id = ? AND status = 'watching'").bind(existing.id));
     }
   }
+
+  // Paper-only pre-match logger for the 50-74c ask band. One hypothetical
+  // 1-contract YES buy at the real ask, logged at the first pre-match quote in
+  // the band. No bets, no stakes, no ledger.
+  let paperEntries = 0;
+  for (const [eventTicker, rows] of paperGroups) {
+    const key = `${PAPER_PREMATCH_RULE}|${eventTicker}`;
+    if (paperAddonByEvent.has(key)) continue;
+    const entry = prematchPaperEntry(rows, now * 1000);
+    if (!entry) continue;
+    const watcher = {
+      rule: PAPER_PREMATCH_RULE,
+      event_ticker: eventTicker,
+      market_ticker: entry.market_ticker,
+      tour: entry.tour,
+      event_title: entry.event_title,
+      player: entry.player,
+      side: "yes",
+      pre_mid: entry.pre_mid,
+      pre_ask: entry.pre_ask,
+      start_time: entry.start_time,
+      recorded_at: stamp,
+      status: "triggered",
+      trigger_at: entry.trigger_at,
+      trigger_ts: entry.trigger_ts,
+      trigger_minute: entry.trigger_minute,
+      trigger_bid: entry.trigger_bid,
+      trigger_ask: entry.trigger_ask,
+      trigger_mid: entry.trigger_mid,
+      trigger_age: entry.trigger_age,
+      fee: entry.fee,
+      model_prob: entry.model_prob,
+    };
+    paperAddonByEvent.set(key, watcher);
+    writes.push(
+      env.DB.prepare(
+        `INSERT INTO paper_addons(rule, event_ticker, market_ticker, tour, event_title, player,
+            side, pre_mid, pre_ask, start_time, recorded_at, status, trigger_at, trigger_ts,
+            trigger_minute, trigger_bid, trigger_ask, trigger_mid, trigger_age, fee, model_prob)
+         VALUES (?, ?, ?, ?, ?, ?, 'yes', ?, ?, ?, ?, 'triggered', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        watcher.rule,
+        watcher.event_ticker,
+        watcher.market_ticker,
+        watcher.tour,
+        watcher.event_title,
+        watcher.player,
+        watcher.pre_mid,
+        watcher.pre_ask,
+        watcher.start_time,
+        watcher.recorded_at,
+        watcher.trigger_at,
+        watcher.trigger_ts,
+        watcher.trigger_minute,
+        watcher.trigger_bid,
+        watcher.trigger_ask,
+        watcher.trigger_mid,
+        watcher.trigger_age,
+        watcher.fee,
+        watcher.model_prob
+      )
+    );
+    addLog(
+      "info",
+      `PAPER PREMATCH ENTRY ${watcher.event_title || watcher.event_ticker}: YES ${watcher.player} @ ${watcher.trigger_ask}c ` +
+        `(mid ${watcher.trigger_mid}c, bid ${watcher.trigger_bid === null ? "-" : watcher.trigger_bid}c) | paper only, no bet`
+    );
+    paperEntries += 1;
+  }
+
   for (const watcher of paperAddonByEvent.values()) {
     if (watcher.status !== "watching") continue;
     const row = matchesByTicker.get(watcher.market_ticker);
@@ -1557,7 +1631,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
 
   return {
     bot: next,
-    summary: { placed, live_placed: livePlaced, settled, sold, legacy_closed: legacyClosed, paper_triggered: paperTriggered, enrich: null },
+    summary: { placed, live_placed: livePlaced, settled, sold, legacy_closed: legacyClosed, paper_triggered: paperTriggered, paper_entries: paperEntries, enrich: null },
   };
   } finally {
     if (!lockReleased) {
