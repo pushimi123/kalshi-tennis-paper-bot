@@ -91,11 +91,11 @@ export function swingExitDecision(bet, row, nowSeconds = Date.now() / 1000) {
   const heldMinutes = Number.isFinite(opened) ? (nowSeconds * 1000 - opened) / 60000 : NaN;
   const bid = Number(row && row.bid);
   const ask = Number(row && row.ask);
-  const spread = Number.isFinite(ask) && Number.isFinite(bid) ? ask - bid : NaN;
+  const spread = ask - bid;
   const heldReady = Number.isFinite(heldMinutes) && heldMinutes >= PAPER_SWING_HOLD_MINUTES;
-  const spreadReady = Number.isFinite(spread) && spread <= PAPER_SWING_MAX_SPREAD && Number.isFinite(bid) && bid > 0 && Number.isFinite(ask) && ask > 0;
-  const sell = heldReady && spreadReady;
-  const reason = !heldReady ? `swing hold ${PAPER_SWING_HOLD_MINUTES}m` : spreadReady ? `swing ${PAPER_SWING_HOLD_MINUTES}m exit` : "swing waiting for spread";
+  const quoteReady = bid > 0 && ask > 0 && Number.isFinite(spread) && spread <= PAPER_SWING_MAX_SPREAD;
+  const sell = heldReady && quoteReady;
+  const reason = !heldReady ? `swing hold ${PAPER_SWING_HOLD_MINUTES}m` : quoteReady ? `swing ${PAPER_SWING_HOLD_MINUTES}m exit` : "swing waiting for spread";
   return {
     sell,
     reason,

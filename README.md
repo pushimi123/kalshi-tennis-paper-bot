@@ -190,11 +190,14 @@ months, series and both halves of the sample.
   quote is valid (spread 5c or less); if the quote is wide or missing, wait and
   try again next cycle. If the match settles first, the bet settles normally.
 - **Scope.** Singles in `KXATPCHALLENGERMATCH`, `KXWTACHALLENGERMATCH`,
-  `KXATPMATCH` and `KXWTAMATCH`. One contract, one open position per match, one
-  candidate per match per cycle (the cheaper side if both sides signal), max 10
-  open swing trades, and the event must have no other open bet. Uses the main
-  paper bets book and ledger, so it shows on the dashboard; each bet is tagged
-  with `model_version = PAPER_SWING_RULE`. The fee is charged on entry and exit.
+  `KXATPMATCH` and `KXWTAMATCH`. One contract, one candidate per match per cycle
+  (the cheaper side if both sides signal), and max 10 open swing trades. A match
+  that already has a model bet can still take a swing trade, but a market that
+  already has a bet is skipped (one bet per market ticker). The 10-minute swing
+  data must be fresh (`PAPER_SWING_MAX_SIGNAL_AGE_SECONDS`, 300 s). Uses the
+  main paper bets book and ledger, so it shows on the dashboard; each bet is
+  tagged with `model_version = PAPER_SWING_RULE`. The fee is charged on entry
+  and exit.
 - **Backtest result.** 717 trades after the 50c entry cap (689 matches): 64.2%
   winners, +12.15c average net after fees, ROI 35%, total +$87.13 with 1 contract
   over 68 days (~10 trades a day). First half +9.79c and second half +9.66c per

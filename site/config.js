@@ -183,6 +183,7 @@ export const PAPER_SWING_MAX_ENTRY_CENTS = 50;
 export const PAPER_SWING_MAX_SPREAD = 5;
 export const PAPER_SWING_CONTRACTS = 1;
 export const PAPER_SWING_MAX_OPEN = 10;
+export const PAPER_SWING_MAX_SIGNAL_AGE_SECONDS = 300; // 10-minute swing data must be newer than 5 min
 // Older low-conviction live bets used closer exits: take profit at +15% and a
 // trail from +12% with a 7-point giveback. New high-conviction bets (65% or
 // more) hold to settlement; these levels only apply to old open bets.

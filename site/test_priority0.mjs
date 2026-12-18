@@ -408,10 +408,10 @@ const freshDb = (file) => {
     Boolean(drop) && drop.side === "yes" && drop.price_cents === 42 && drop.price === 0.42 && drop.contracts === 1 && drop.fee === 0.02 && drop.cost === 0.42,
     JSON.stringify(drop)
   );
-  const riseRow = { ...liveSwing, ticker: "KXATPCHALLENGERMATCH-26DEC18AAA-A", player: "B Player", bid: 68, ask: 70, no_ask: 32, mid: 69, swing_10m: 30 };
+  const riseRow = { ...liveSwing, ticker: "KXATPCHALLENGERMATCH-26DEC18AAA-A", player: "B Player", bid: 68, ask: 70, no_ask: 99, mid: 69, swing_10m: 30 };
   const rise = swingCandidate(riseRow);
   check(
-    "a live 25c rise over 10 minutes buys NO at the NO ask",
+    "a live 25c rise over 10 minutes buys NO at 100 - YES bid",
     Boolean(rise) && rise.side === "no" && rise.price_cents === 32 && rise.price === 0.32,
     JSON.stringify(rise)
   );
@@ -428,18 +428,19 @@ const freshDb = (file) => {
     swingCandidate({ ...liveSwing, swing_10m: -20 }) === null &&
       swingCandidate({ ...liveSwing, swing_10m: null }) === null &&
       swingCandidate({ ...liveSwing, bid: 53, ask: 55, mid: 54, swing_10m: -30 }) === null &&
-      swingCandidate({ ...liveSwing, minutes_to_end: 45 }) === null,
+      swingCandidate({ ...liveSwing, minutes_to_end: 45 }) === null &&
+      swingCandidate({ ...liveSwing, minutes_to_end: null }) === null,
     ""
   );
   check(
-    "swing entries skip doubles and series outside ATP/WTA/Challenger",
-    swingCandidate({ ...liveSwing, event_title: "A Player / C Player vs B Player / D Player" }) === null &&
+    "swing entries skip series outside ATP/WTA/Challenger singles",
+    swingCandidate({ ...liveSwing, series: "KXATPCHALLENGERDOUBLES" }) === null &&
       swingCandidate({ ...liveSwing, series: "KXITFMATCH" }) === null,
     ""
   );
   const rows = [
     liveSwing,
-    { ...liveSwing, ticker: "KXATPCHALLENGERMATCH-26DEC18AAA-A", player: "B Player", bid: 58, ask: 60, no_ask: 42, swing_10m: 30 },
+    { ...liveSwing, ticker: "KXATPCHALLENGERMATCH-26DEC18AAA-A", player: "B Player", bid: 60, ask: 62, swing_10m: 30 },
     { ...liveSwing, ticker: "OTHER-1", event_ticker: "OTHER", player: "C Player", swing_10m: -40 },
   ];
   const picked = collectSwingEntries(rows);
@@ -447,13 +448,14 @@ const freshDb = (file) => {
     "swing entry picker allows one trade per match and picks the cheaper side",
     picked.length === 2 &&
       picked.filter((item) => item.event_ticker === liveSwing.event_ticker).length === 1 &&
-      picked.find((item) => item.event_ticker === liveSwing.event_ticker).price_cents === 42 &&
+      picked.find((item) => item.event_ticker === liveSwing.event_ticker).price_cents === 40 &&
+      picked.find((item) => item.event_ticker === liveSwing.event_ticker).side === "no" &&
       picked[0].event_ticker === "OTHER",
     JSON.stringify(picked.map((item) => [item.event_ticker, item.side, item.price_cents]))
   );
   check(
-    "swing entry picker skips events and markets already used",
-    collectSwingEntries(rows, { excludeEvents: new Set(["OTHER"]), excludeMarkets: new Set([liveSwing.ticker]), limit: 5 }).length === 1 &&
+    "swing entry picker keeps matches that already have a bet and respects the limit",
+    collectSwingEntries(rows, { limit: 5 }).length === 2 &&
       collectSwingEntries(rows, { limit: 1 })[0].event_ticker === "OTHER",
     ""
   );

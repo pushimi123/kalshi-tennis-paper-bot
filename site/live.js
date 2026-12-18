@@ -38,6 +38,7 @@ import {
   PAPER_SWING_HOLD_MINUTES,
   PAPER_SWING_LOOKBACK_MINUTES,
   PAPER_SWING_MAX_OPEN,
+  PAPER_SWING_MAX_SIGNAL_AGE_SECONDS,
   PAPER_SWING_RULE,
   PREDICT_SECONDS,
   SEED_PAGES,
@@ -657,6 +658,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   });
 
   let settled = 0;
+  let swingClosed = 0;
   let resolvedPredictions = 0;
   let learned = 0;
   let openTried = 0;
@@ -754,6 +756,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
           }${pnl.toFixed(2)} | balance $${balance.toFixed(2)}`
         );
         settled += 1;
+        if (String(bet.model_version || "") === PAPER_SWING_RULE) swingClosed += 1;
       }
       const eventTicker = market.event_ticker || market.ticker;
       if (!byEvent.has(eventTicker)) byEvent.set(eventTicker, []);
@@ -1068,7 +1071,6 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   // Model bets hold to settlement. Paper live swing bets sell at the bid after
   // a 60-minute hold when the quote is valid (see swingExitDecision).
   let sold = 0;
-  let swingClosed = 0;
   for (const bet of betRows) {
     if (bet.status !== "open") continue;
     const isSwing = String(bet.model_version || "") === PAPER_SWING_RULE;
@@ -1603,25 +1605,22 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
 
   // --- paper live swing trades (in-play mean reversion) ---
   // Uses the main paper bets book and ledger, tagged with PAPER_SWING_RULE.
-  // One open position per match, one contract, entry 3-50c, live confirmed
-  // price, 10-minute YES mid move of 25c or more. Sells 60 minutes later.
+  // One contract, entry 3-50c, live confirmed price, 10-minute YES mid move of
+  // 25c or more. Sells 60 minutes later. A match can already have a model bet;
+  // only a market that already has a bet is skipped (bets.market_ticker is
+  // unique).
   let swingOpened = 0;
-  const swingOpenEvents = new Set(
-    betRows.filter((bet) => bet.status === "open").map((bet) => bet.event_ticker)
-  );
-  const swingKnownMarkets = new Set(betRows.map((bet) => bet.market_ticker));
-  const swingOpenCount = betRows.filter(
-    (bet) => bet.status === "open" && String(bet.model_version || "") === PAPER_SWING_RULE
+  const usedEvents = new Set(betRows.map((bet) => bet.event_ticker));
+  const betMarkets = new Set(betRows.map((bet) => bet.market_ticker));
+  const openRowsNow = betRows.filter((bet) => bet.status === "open");
+  const swingOpenCount = openRowsNow.filter(
+    (bet) => String(bet.model_version || "") === PAPER_SWING_RULE
   ).length;
-  const allOpenCount = betRows.filter((bet) => bet.status === "open").length;
-  const swingCapacity = Math.min(PAPER_SWING_MAX_OPEN - swingOpenCount, MAX_OPEN_BETS - allOpenCount);
+  const swingCapacity = Math.min(PAPER_SWING_MAX_OPEN - swingOpenCount, MAX_OPEN_BETS - openRowsNow.length);
   if (swingCapacity > 0) {
-    const candidates = collectSwingEntries(data.matches || [], {
-      excludeEvents: swingOpenEvents,
-      excludeMarkets: swingKnownMarkets,
-      limit: swingCapacity,
-    });
+    const candidates = collectSwingEntries(data.matches || [], { limit: swingCapacity });
     for (const cand of candidates) {
+      if (betMarkets.has(cand.ticker)) continue;
       const debit = round(cand.cost + cand.fee, 4);
       if (debit > balance) break;
       const title = cand.event_title || `${cand.player} match`;
@@ -1685,8 +1684,8 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
         model_version: PAPER_SWING_RULE,
         is_live: 1,
       });
-      swingOpenEvents.add(cand.event_ticker);
-      swingKnownMarkets.add(cand.ticker);
+      usedEvents.add(cand.event_ticker);
+      betMarkets.add(cand.ticker);
       swingOpened += 1;
     }
   }
@@ -1707,8 +1706,6 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   let openCount = betRows.filter((bet) => bet.status === "open").length;
   let openLiveCount = betRows.filter((bet) => bet.status === "open" && Number(bet.is_live || 0) === 1).length;
   if (openCount < MAX_OPEN_BETS) {
-    const usedEvents = new Set(betRows.map((bet) => bet.event_ticker));
-    const betMarkets = new Set(betRows.map((bet) => bet.market_ticker));
     const groups = new Map();
     for (const row of data.matches || []) {
       if (!row.event_ticker) continue;
@@ -2326,6 +2323,7 @@ export async function buildLive(env, options = {}) {
   // Candlesticks: the price swing over the last KALSHI_CANDLE_MINUTES minutes.
   const candleHit = snapshots.get("kalshi-candles");
   let candleMap = candleHit && candleHit.value ? candleHit.value : {};
+  let candleAge = candleHit ? Math.max(0, now - candleHit.ts) : Infinity;
   if (liveTickers.length && (!candleHit || now - candleHit.ts >= KALSHI_CANDLE_TTL) && callsAboveReserve() >= 5) {
     try {
       const page = await getJson("/markets/candlesticks", {
@@ -2367,6 +2365,7 @@ export async function buildLive(env, options = {}) {
         }
       }
       candleMap = nextMap;
+      candleAge = 0;
       saveCache("kalshi-candles", candleMap);
     } catch (err) {
       errors.push(`kalshi candlesticks: ${err.message}`);
@@ -2376,7 +2375,8 @@ export async function buildLive(env, options = {}) {
     const candle = candleMap[row.ticker];
     if (candle) {
       row.swing_5m = candle.swing_5m;
-      row.swing_10m = candle.swing_10m;
+      row.swing_10m =
+        candleAge <= PAPER_SWING_MAX_SIGNAL_AGE_SECONDS ? candle.swing_10m : undefined;
       row.swing_high = candle.swing_high;
       row.swing_low = candle.swing_low;
     }
