@@ -2050,12 +2050,14 @@ export async function buildLive(env, options = {}) {
   // this step. Optional extras cannot spend those calls.
   const settleReserve = cycleDue ? Math.min(openBetSeries.size, SETTLE_SERIES_PER_STEP) : 0;
   const callsAboveReserve = () => Math.max(0, budgetLeft() - settleReserve);
-  // Also reserve the outbound requests that come after the Kalshi calls: the
-  // step transaction (one batch, a possible size split, a fallback lock
-  // release) or the cache write alone, plus anything the route runs after the
-  // feed (the dashboard state read, the extra-data files).
+  // Also reserve the outbound requests that come after the Kalshi calls. A
+  // cycle step needs: the lock claim, the fresh minute-gate read, the claim
+  // batch, the step reads and the step write batch, plus one spare for a
+  // size split or a fallback lock release. A skipped cycle needs the cache
+  // write alone. Anything the route runs after the feed is added on top
+  // (the dashboard state read, the extra-data files).
   const reserveAfter = Math.max(0, Math.floor(Number(options.reserveAfter) || 0));
-  setOutboundReserve((cycleDue ? 3 : 1) + reserveAfter);
+  setOutboundReserve((cycleDue ? 6 : 1) + reserveAfter);
   let elo = new Map();
   let store = null;
   if (wantModel) {

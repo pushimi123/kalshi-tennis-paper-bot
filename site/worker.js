@@ -4,7 +4,7 @@
 // Origin header is present), so this Worker makes every read-only call and
 // serves the result from the database: Neon Postgres when the site has a
 // DATABASE_URL secret, otherwise the D1 binding.
-import { kalshiCalls, kalshiTrace, outboundLeft } from "./kalshi.js";
+import { kalshiCalls, kalshiTrace, outboundLeft, resetCalls } from "./kalshi.js";
 import { pgSendCount, pgSendTrace, resetPgSends, withDatabase } from "./db.js";
 import { enrichStep } from "./external.js";
 import { buildLive } from "./live.js";
@@ -94,8 +94,10 @@ async function route(url, request, ctx, env) {
     return json(url.searchParams.get("full") === "1" ? data : slimLive(data));
   }
   // External pinger: one engine step, so the bot trades with no visitor.
+  // Skip the 45 s feed cache: the ticker may arrive just after a dashboard
+  // read, and its minute check must always run.
   if (url.pathname === "/api/tick") {
-    const { data, health: report } = await getFeed(ctx);
+    const { data, health: report } = await getFeed(ctx, { cache: false });
     return json({
       ...report,
       match_markets: data.counts.match_markets || 0,
@@ -160,6 +162,9 @@ async function route(url, request, ctx, env) {
 
 export default {
   async fetch(request, env) {
+    // Every request gets a fresh outbound budget. Counters are module-level,
+    // so a route without buildLive (health, exports) must reset them too.
+    resetCalls();
     resetPgSends();
     const url = new URL(request.url);
     const ctx = withDatabase(env);
