@@ -163,11 +163,13 @@ export const PAPER_LIVE_SNAPSHOT_SERIES = ["KXATPCHALLENGERMATCH"];
 export const PAPER_LIVE_SNAPSHOT_KEEP_DAYS = 30;
 // Paper-only in-play swing rule (uses the main paper bets book and ledger).
 // Backtest on settled Kalshi tennis markets (Oct-Dec 2026, 1-minute quotes):
-// after the YES mid moves 25c or more in 10 minutes, buy the side that fell,
-// then sell at the bid 60 minutes later. Live confirmed matches only, entry
-// 3-50c, spread 5c or less, one contract, one open position per match, max 10
-// open swing trades. Rule is tagged with its own model_version; the existing
-// pre-match and live high-favorite bets keep their hold-to-settlement rule.
+// after the YES mid moves 25c or more in 10 minutes, buy the side that fell.
+// Exit: take profit at +40c, else sell at the bid 60 minutes later, else wait
+// for a valid quote or settle. No stop loss (backtest: a stop loss cuts the
+// edge). Live confirmed matches only, entry 3-50c, spread 5c or less, one
+// contract, max 10 open swing trades. Rule is tagged with its own
+// model_version; the existing pre-match and live high-favorite bets keep their
+// hold-to-settlement rule.
 export const PAPER_SWING_RULE = "live_swing_drop25_10m_hold60_v1";
 export const PAPER_SWING_SERIES = [
   "KXATPCHALLENGERMATCH",
@@ -183,6 +185,7 @@ export const PAPER_SWING_MAX_ENTRY_CENTS = 50;
 export const PAPER_SWING_MAX_SPREAD = 5;
 export const PAPER_SWING_CONTRACTS = 1;
 export const PAPER_SWING_MAX_OPEN = 10;
+export const PAPER_SWING_TAKE_PROFIT_CENTS = 40; // sell early when the exit bid is entry + 40c
 export const PAPER_SWING_MAX_SIGNAL_AGE_SECONDS = 300; // 10-minute swing data must be newer than 5 min
 // Older low-conviction live bets used closer exits: take profit at +15% and a
 // trail from +12% with a 7-point giveback. New high-conviction bets (65% or

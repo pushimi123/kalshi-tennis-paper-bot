@@ -186,9 +186,16 @@ months, series and both halves of the sample.
   confirmed match with a fresh price and spread of 5c or less, watch the YES mid
   over the last 10 minutes (`swing_10m`). If YES mid falls 25c or more, buy YES at
   the ask. If YES mid rises 25c or more, buy NO at the NO ask (`100 - YES bid`).
-  Entry price must be 3c to 50c. Hold 60 minutes, then sell at the bid when the
-  quote is valid (spread 5c or less); if the quote is wide or missing, wait and
-  try again next cycle. If the match settles first, the bet settles normally.
+  Entry price must be 3c to 50c.
+- **Exit system.**
+  - **Take profit.** Sell at the bid as soon as the exit bid is entry + 40c
+    (`PAPER_SWING_TAKE_PROFIT_CENTS`), with a valid quote (spread 5c or less).
+  - **Time exit.** Otherwise sell at the bid after 60 minutes, with a valid quote.
+  - **Settlement fallback.** If the quote is wide or missing, wait and try again
+    next cycle. If the match settles first, the bet settles normally.
+  - **No stop loss.** A backtest of stop losses at -15c, -20c and -25c cut the
+    average net from +12.15c to +2.82c, +5.49c and +7.28c. These trades often
+    bounce after a further drop, so a stop loss locks in the loss.
 - **Scope.** Singles in `KXATPCHALLENGERMATCH`, `KXWTACHALLENGERMATCH`,
   `KXATPMATCH` and `KXWTAMATCH`. One contract, one candidate per match per cycle
   (the cheaper side if both sides signal), and max 10 open swing trades. A match
@@ -205,11 +212,22 @@ months, series and both halves of the sample.
   the match end (in-play) keep the edge (+12.16c, 700 trades). The 90-120 minute
   slice was strongest (80.6% winners, +17.17c), while the last hour before the
   end was weaker (55.4% winners, +9.9c).
+- **Exit backtest.** 809 entries with 5-minute exit checks and settlement
+  fallback: hold 60 minutes = 59.1% winners, +9.79c average net, standard
+  deviation 30.2c, total +$79.17; take profit at +40c = 61.3% winners, +10.60c
+  average, standard deviation 28.6c, total +$85.75. Take profit at +40c was
+  positive in both halves, all months and all four series. Holding every trade
+  to settlement = 43.9% winners, +9.67c average, standard deviation 49.5c, total
+  +$78.21. A trailing stop gave +7.74c to +8.55c. Cheap entries under 20c did
+  slightly better held to settlement (+21.8c vs +19.7c average) but with a lower
+  win rate (38% vs 64%) on a small sample (115 trades), so the rule stays simple
+  for now.
 - **Risk.** This is still a paper test. One bad retirement or late swing can wipe
   out several wins (worst match in the sample -$0.58), the live price can move
   before the next cycle, and the bot only sees signals when a cycle runs (about
-  every 5-7 minutes in production). No stop loss. Do not raise size until a
-  forward sample shows the same edge after real fills.
+  every 5-7 minutes in production). No stop loss is deliberate: the backtest
+  shows a stop loss cuts the edge. Do not raise size until a forward sample shows
+  the same edge after real fills.
 
 ## Kalshi API endpoints for tennis
 

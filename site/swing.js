@@ -2,8 +2,9 @@
 //
 // Backtest on 4,047 settled Kalshi tennis matches (Oct-Dec 2026, 1-minute
 // quotes): after YES mid moves 25c or more over 10 minutes, buy the side that
-// fell (YES at ask, or NO at 100 - YES bid) and sell at the bid 60 minutes
-// later. Live confirmed matches only, entry 3-50c, spread 5c or less, one
+// fell (YES at ask, or NO at 100 - YES bid). Exit: take profit at +40c, else
+// sell at the bid 60 minutes later, else wait for a valid quote or settle. No
+// stop loss. Live confirmed matches only, entry 3-50c, spread 5c or less, one
 // contract. Fee is charged on both legs.
 import {
   PAPER_SWING_CONTRACTS,

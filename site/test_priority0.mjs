@@ -487,6 +487,19 @@ const freshDb = (file) => {
   check("a swing trade waits out a wide spread", wide.sell === false && wide.reason === "swing waiting for spread", JSON.stringify(wide));
   const missing = exitDecision(swingBet, null, null, nowSeconds);
   check("a swing trade waits when the quote is missing", missing.sell === false && missing.cents === null, JSON.stringify(missing));
+  const early = { ...swingBet, created_at: "2026-12-18T11:55:00Z" };
+  const tp = exitDecision(early, { bid: 82, ask: 83 }, null, nowSeconds);
+  check(
+    "a swing trade takes profit at +40c before 60 minutes",
+    tp.sell === true && tp.cents === 82 && tp.reason === "swing take profit +40c",
+    JSON.stringify(tp)
+  );
+  const belowTp = exitDecision(early, { bid: 81, ask: 82 }, null, nowSeconds);
+  check("a swing trade does not take profit below +40c", belowTp.sell === false && belowTp.reason === "swing hold 60m", JSON.stringify(belowTp));
+  const tpWide = exitDecision(early, { bid: 82, ask: 90 }, null, nowSeconds);
+  check("a swing trade needs a valid quote to take profit", tpWide.sell === false && tpWide.reason === "swing hold 60m", JSON.stringify(tpWide));
+  const noTp = exitDecision({ ...early, side: "no" }, { bid: 17, ask: 18 }, null, nowSeconds);
+  check("a NO swing trade takes profit at +40c", noTp.sell === true && noTp.cents === 82 && noTp.reason === "swing take profit +40c", JSON.stringify(noTp));
 }
 
 // ------------------------------------------------------- ledger reconcile
