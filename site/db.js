@@ -21,7 +21,7 @@ export const SCHEMA = [
   // the ledger. Rule live_addon_30m_70_79_d10 watches a 70-79c favorite and
   // logs the first live drop; rule prematch_fav_ask_50_74 logs a pre-match
   // favorite whose YES ask is 50-74c.
-  "CREATE TABLE IF NOT EXISTS paper_addons (id INTEGER PRIMARY KEY AUTOINCREMENT, rule TEXT NOT NULL, event_ticker TEXT NOT NULL, market_ticker TEXT NOT NULL, tour TEXT, event_title TEXT, player TEXT, side TEXT NOT NULL DEFAULT 'yes', pre_mid REAL NOT NULL, pre_ask REAL, start_time TEXT, recorded_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'watching', trigger_at TEXT, trigger_ts INTEGER, trigger_minute INTEGER, trigger_bid REAL, trigger_ask REAL, trigger_mid REAL, trigger_age INTEGER, fee REAL, outcome REAL, win REAL, pnl REAL, model_prob REAL, settled_at TEXT, UNIQUE(rule, event_ticker))",
+  "CREATE TABLE IF NOT EXISTS paper_addons (id INTEGER PRIMARY KEY AUTOINCREMENT, rule TEXT NOT NULL, event_ticker TEXT NOT NULL, market_ticker TEXT NOT NULL, tour TEXT, event_title TEXT, player TEXT, side TEXT NOT NULL DEFAULT 'yes', pre_mid REAL NOT NULL, pre_ask REAL, start_time TEXT, recorded_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'watching', trigger_at TEXT, trigger_ts INTEGER, trigger_minute INTEGER, trigger_bid REAL, trigger_ask REAL, trigger_mid REAL, trigger_age INTEGER, fee REAL, outcome REAL, win REAL, pnl REAL, model_prob REAL, ev REAL, settled_at TEXT, UNIQUE(rule, event_ticker))",
   "CREATE INDEX IF NOT EXISTS idx_paper_addons_status ON paper_addons(status)",
   "CREATE TABLE IF NOT EXISTS elo (player_key TEXT NOT NULL, player TEXT NOT NULL, tour TEXT NOT NULL, rating REAL NOT NULL, matches INTEGER NOT NULL DEFAULT 0, updated_at TEXT, PRIMARY KEY (player_key, tour))",
   "CREATE TABLE IF NOT EXISTS settled_events (event_ticker TEXT PRIMARY KEY, winner TEXT, loser TEXT, settled_at TEXT)",
@@ -326,6 +326,7 @@ export async function ensureSchema(env) {
     statements.push(env.DB.prepare("ALTER TABLE player_stats ADD COLUMN IF NOT EXISTS ret_won INTEGER NOT NULL DEFAULT 0"));
     statements.push(env.DB.prepare("ALTER TABLE player_stats ADD COLUMN IF NOT EXISTS ret_pt INTEGER NOT NULL DEFAULT 0"));
     statements.push(env.DB.prepare("ALTER TABLE paper_addons ADD COLUMN IF NOT EXISTS model_prob REAL"));
+    statements.push(env.DB.prepare("ALTER TABLE paper_addons ADD COLUMN IF NOT EXISTS ev REAL"));
   }
   await env.DB.batch(statements);
   if (!isPg) {
@@ -345,6 +346,7 @@ export async function ensureSchema(env) {
       "ALTER TABLE player_stats ADD COLUMN ret_won INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE player_stats ADD COLUMN ret_pt INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE paper_addons ADD COLUMN model_prob REAL",
+      "ALTER TABLE paper_addons ADD COLUMN ev REAL",
     ]) {
       try {
         await env.DB.prepare(text).run();

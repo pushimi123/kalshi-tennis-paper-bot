@@ -137,6 +137,23 @@ export const PAPER_ADDON_MIN_LIVE_MID = 50;
 export const PAPER_PREMATCH_RULE = "prematch_fav_ask_50_74";
 export const PAPER_PREMATCH_ASK_MIN = 50;
 export const PAPER_PREMATCH_ASK_MAX = 75;
+// Paper-only Set 1 logger for ATP Challenger. Logging only: it never places a
+// bet or changes the ledger. The set-winner feed is fetched separately from the
+// main match feed, so it cannot reach the bet loop. One row per match logs a
+// hypothetical 1-contract paper buy at the first pre-match quote with a
+// two-sided market, spread 5c or less and quote age 120s or less. The fair
+// chance is the match-moneyline de-vig converted to a Set 1 chance. The second
+// rule logs the favorite side when the Set 1 underdog mid is 20-34.9c.
+export const PAPER_SET1_RULE = "set1_challenger_spread5";
+export const PAPER_SET1_UNDERDOG_RULE = "set1_challenger_underdog_20_34";
+export const PAPER_SET1_SERIES = [
+  { ticker: "KXATPCHALLENGERSETWINNER", match: "KXATPCHALLENGERMATCH", best_of: 3, tour: "ATP" },
+];
+export const PAPER_SET1_MAX_SPREAD = 5;
+export const PAPER_SET1_MAX_AGE_SECONDS = 120;
+export const PAPER_SET1_UNDERDOG_MIN = 20;
+export const PAPER_SET1_UNDERDOG_MAX = 35;
+export const PAPER_SET1_SERIES_TTL = 90;
 // Older low-conviction live bets used closer exits: take profit at +15% and a
 // trail from +12% with a 7-point giveback. New high-conviction bets (65% or
 // more) hold to settlement; these levels only apply to old open bets.

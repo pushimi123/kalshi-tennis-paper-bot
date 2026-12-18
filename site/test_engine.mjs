@@ -6,7 +6,7 @@ import worker from "./worker.js";
 import { feeCents, quote, skillFromFutures } from "./pricing.js";
 import { calibratedProb, evaluate, fitSkillWeight, itfDataReady } from "./model.js";
 import { annotateLive, kalshiLiveRow, liveScoreText, liveStatsFor, liveWindow } from "./livefeed.js";
-import { inAddonBand, inPrematchPaperBand, paperAddonResult, paperAddonTrigger, prematchFavorite, prematchPaperEntry } from "./paper_addons.js";
+import { inAddonBand, inPrematchPaperBand, paperAddonResult, paperAddonTrigger, prematchFavorite, prematchPaperEntry, set1EventInfo, set1PaperEntries, setProbFromMatch } from "./paper_addons.js";
 import { exitDecision } from "./trading.js";
 import { normalizeTournament, surfaceFor, tournamentFromRules } from "./context.js";
 import { skillAdjustment } from "./signals.js";
@@ -490,6 +490,76 @@ check(
     preWin.status === "settled" && Math.abs(preWin.pnl - 0.37) < 1e-9 &&
     preLoss.status === "settled" && Math.abs(preLoss.pnl + 0.63) < 1e-9,
   JSON.stringify({ preWin, preLoss })
+);
+
+// ------------------------------------------------ paper Set 1 logger checks
+const setStart = new Date(Date.now() + 2 * 3600 * 1000).toISOString();
+const setStartMs = Date.parse(setStart);
+const setEvent = "KXATPCHALLENGERSETWINNER-26DEC18TEST-1";
+const setMatchEvent = "KXATPCHALLENGERMATCH-26DEC18TEST";
+const setRows = [
+  { ticker: "SET-A", event_ticker: setEvent, player: "Fav One", bid: 60, ask: 62, no_ask: 40, mid: 61, start_time: setStart, live: false, series_age: 10, milestone_status: "not_started", series: "KXATPCHALLENGERSETWINNER" },
+  { ticker: "SET-B", event_ticker: setEvent, player: "Dog Two", bid: 38, ask: 40, no_ask: 62, mid: 39, start_time: setStart, live: false, series_age: 10, milestone_status: "not_started", series: "KXATPCHALLENGERSETWINNER" },
+];
+const setMatchRows = [
+  { ticker: "MATCH-A", event_ticker: setMatchEvent, player: "Fav One", mid: 75 },
+  { ticker: "MATCH-B", event_ticker: setMatchEvent, player: "Dog Two", mid: 25 },
+];
+const setFair = setProbFromMatch(0.75, 3);
+const setEntries = set1PaperEntries(setRows, setMatchRows, setStartMs - 60000);
+check(
+  "paper Set 1 logger reads only ATP Challenger Set 1 events and maps the match event",
+  set1EventInfo(setEvent)?.match_event === setMatchEvent &&
+    set1EventInfo(setEvent)?.best_of === 3 &&
+    set1EventInfo("KXATPCHALLENGERSETWINNER-26DEC18TEST-2") === null &&
+    set1EventInfo("KXATPSETWINNER-26DEC18TEST-1") === null,
+  JSON.stringify(set1EventInfo(setEvent))
+);
+check(
+  "paper Set 1 logger logs one 1-contract pick at the real ask with real fee and EV",
+  setEntries.length === 1 &&
+    setEntries[0].rule === "set1_challenger_spread5" &&
+    setEntries[0].market_ticker === "SET-A" &&
+    setEntries[0].side === "yes" &&
+    setEntries[0].ask === 62 &&
+    Math.abs(setEntries[0].fair - setFair) < 1e-9 &&
+    Math.abs(setEntries[0].fee - feeCents(62, 1) / 100) < 1e-9 &&
+    Math.abs(setEntries[0].ev - (setFair - 0.62 - feeCents(62, 1) / 100)) < 1e-6,
+  JSON.stringify(setEntries)
+);
+check(
+  "paper Set 1 logger rejects a wide spread, old quote, started match, live status, missing match odds and Set 2",
+  set1PaperEntries([{ ...setRows[0], bid: 56, ask: 62 }, setRows[1]], setMatchRows, setStartMs - 60000).length === 0 &&
+    set1PaperEntries(setRows.map((row) => ({ ...row, series_age: 121 })), setMatchRows, setStartMs - 60000).length === 0 &&
+    set1PaperEntries(setRows, setMatchRows, setStartMs).length === 0 &&
+    set1PaperEntries(setRows.map((row) => ({ ...row, milestone_status: "live" })), setMatchRows, setStartMs - 60000).length === 0 &&
+    set1PaperEntries(setRows, [], setStartMs - 60000).length === 0 &&
+    set1PaperEntries(setRows.map((row) => ({ ...row, event_ticker: "KXATPCHALLENGERSETWINNER-26DEC18TEST-2" })), setMatchRows, setStartMs - 60000).length === 0,
+  ""
+);
+const bandRows = [
+  { ...setRows[0], bid: 68, ask: 70, no_ask: 32, mid: 69 },
+  { ...setRows[1], bid: 29, ask: 31, no_ask: 70, mid: 30 },
+];
+const bandEntries = set1PaperEntries(bandRows, setMatchRows, setStartMs - 60000);
+check(
+  "paper Set 1 logger also logs the favorite YES side in the 20-34.9c underdog band",
+  bandEntries.length === 2 &&
+    bandEntries[1].rule === "set1_challenger_underdog_20_34" &&
+    bandEntries[1].market_ticker === "SET-A" &&
+    bandEntries[1].side === "yes" &&
+    bandEntries[1].ask === 70 &&
+    bandEntries[1].underdog_mid === 30 &&
+    Math.abs(bandEntries[1].ev - (setFair - 0.70 - feeCents(70, 1) / 100)) < 1e-6,
+  JSON.stringify(bandEntries)
+);
+const setNoWin = paperAddonResult({ status: "triggered", side: "no", trigger_ask: 40, fee: 0.02 }, 0);
+const setNoLoss = paperAddonResult({ status: "triggered", side: "no", trigger_ask: 40, fee: 0.02 }, 1);
+check(
+  "paper Set 1 NO row settles at 1 contract with the logged ask and fee",
+  setNoWin.status === "settled" && Math.abs(setNoWin.pnl - 0.58) < 1e-9 && setNoWin.win === 1 &&
+    setNoLoss.status === "settled" && Math.abs(setNoLoss.pnl + 0.42) < 1e-9 && setNoLoss.win === 0,
+  JSON.stringify({ setNoWin, setNoLoss })
 );
 
 const skills = skillFromFutures([

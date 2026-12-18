@@ -9,9 +9,16 @@ import {
   PAPER_ADDON_MIN_LIVE_MID,
   PAPER_PREMATCH_ASK_MAX,
   PAPER_PREMATCH_ASK_MIN,
+  PAPER_SET1_MAX_AGE_SECONDS,
+  PAPER_SET1_MAX_SPREAD,
+  PAPER_SET1_RULE,
+  PAPER_SET1_SERIES,
+  PAPER_SET1_UNDERDOG_MAX,
+  PAPER_SET1_UNDERDOG_MIN,
+  PAPER_SET1_UNDERDOG_RULE,
 } from "./config.js";
 import { round } from "./db.js";
-import { feeCents } from "./pricing.js";
+import { feeCents, playerKey } from "./pricing.js";
 
 const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 
@@ -140,6 +147,173 @@ export function paperAddonResult(watcher, yesValue) {
   const ask = Number(watcher.trigger_ask);
   if (!Number.isFinite(ask)) return null;
   const fee = Number(watcher.fee);
-  const pnl = round(outcome - ask / 100 - (Number.isFinite(fee) ? fee : 0), 4);
-  return { status: "settled", outcome: round(outcome, 6), win: round(outcome, 6), pnl };
+  // A NO paper buy pays 1 minus the YES outcome. Older rules always buy YES.
+  const side = String(watcher.side || "yes").toLowerCase() === "no" ? "no" : "yes";
+  const win = side === "no" ? 1 - outcome : outcome;
+  const pnl = round(win - ask / 100 - (Number.isFinite(fee) ? fee : 0), 4);
+  return { status: "settled", outcome: round(outcome, 6), win: round(win, 6), pnl };
+}
+
+// --- Paper-only Set 1 logger (ATP Challenger) -------------------------------
+// Invert the match win chance into a per-set chance, assuming sets are
+// independent. Same formula as the set-betting backtest.
+export function setProbFromMatch(matchProb, bestOf = 3) {
+  const target = Math.min(Math.max(Number(matchProb), 0.001), 0.999);
+  let lo = 0.001;
+  let hi = 0.999;
+  for (let i = 0; i < 60; i += 1) {
+    const mid = (lo + hi) / 2;
+    const p = Number(bestOf) === 5 ? 10 * mid ** 3 - 15 * mid ** 4 + 6 * mid ** 5 : mid * mid * (3 - 2 * mid);
+    if (p < target) lo = mid;
+    else hi = mid;
+  }
+  return (lo + hi) / 2;
+}
+
+// Map a Set 1 event ticker to its match event ticker. Only Set 1 events (suffix
+// -1) of the configured series are used. Returns null for Set 2 or other series.
+export function set1EventInfo(eventTicker) {
+  const text = String(eventTicker || "").toUpperCase();
+  for (const item of PAPER_SET1_SERIES) {
+    const prefix = `${String(item.ticker).toUpperCase()}-`;
+    if (!text.startsWith(prefix)) continue;
+    const root = text.slice(prefix.length).match(/^(.*)-1$/);
+    if (!root) continue;
+    return { ...item, root_part: root[1], match_event: `${item.match}-${root[1]}` };
+  }
+  return null;
+}
+
+// A usable pre-match quote: not started, not live, two-sided, spread <= 5c and
+// age <= 120s. Returns null when the row fails the gate.
+function set1Quote(row, nowMs) {
+  if (!row || row.live) return null;
+  const status = String(row.milestone_status || "").toLowerCase();
+  if (status && !["not_started", "scheduled", "pre_game", "prematch"].includes(status)) return null;
+  const startMs = Date.parse(String(row.start_time || ""));
+  if (!Number.isFinite(startMs) || !(nowMs < startMs)) return null;
+  const bid = Number(row.bid);
+  const ask = Number(row.ask);
+  const mid = Number(row.mid);
+  const age = Number(row.series_age);
+  if (!(bid > 0 && ask > 0 && ask < 100 && bid <= ask)) return null;
+  if (!(mid > 0 && mid < 100)) return null;
+  if (!(Number.isFinite(age) && age >= 0 && age <= PAPER_SET1_MAX_AGE_SECONDS)) return null;
+  if (ask - bid > PAPER_SET1_MAX_SPREAD) return null;
+  const rawNoAsk = row.no_ask;
+  const noAsk = rawNoAsk === null || rawNoAsk === undefined || rawNoAsk === "" ? 100 - bid : Number(rawNoAsk);
+  if (!(noAsk > 0 && noAsk < 100)) return null;
+  return { bid, ask, noAsk, mid, age, spread: ask - bid, startMs };
+}
+
+// Fair Set 1 chance for each player from the two match-moneyline mids. Remove
+// the margin, then invert the best-of-3 or best-of-5 set formula.
+function set1FairProbs(rows, matchRows, bestOf) {
+  const mids = new Map();
+  for (const row of matchRows || []) {
+    const key = playerKey(row.player);
+    const mid = Number(row.mid);
+    if (key && mid > 0 && mid < 100 && !mids.has(key)) mids.set(key, mid);
+  }
+  let total = 0;
+  for (const row of rows) {
+    const mid = mids.get(playerKey(row.player));
+    if (!(mid > 0 && mid < 100)) return null;
+    total += mid;
+  }
+  if (!(total > 0)) return null;
+  const fair = new Map();
+  for (const row of rows) {
+    const mid = mids.get(playerKey(row.player));
+    fair.set(playerKey(row.player), setProbFromMatch(mid / total, bestOf));
+  }
+  return fair;
+}
+
+// Build the paper rows for one Set 1 match. Returns [] when the match is out of
+// scope or fails the quote gate. The first row is the highest-EV side at the
+// real ask after the real fee (1 contract). When the underdog mid is 20-34.9c
+// a second row logs the favorite YES side. No bets, no stakes, no ledger.
+export function set1PaperEntries(rows, matchRows, nowMs) {
+  if (!Array.isArray(rows) || rows.length !== 2) return [];
+  if (rows.some((row) => !row || !playerKey(row.player) || /\/|DOUBLES/i.test(String(row.player)))) return [];
+  const keys = new Set(rows.map((row) => playerKey(row.player)));
+  if (keys.size !== 2) return [];
+  const info = set1EventInfo(rows[0].event_ticker);
+  if (!info) return [];
+  const quotes = rows.map((row) => set1Quote(row, nowMs));
+  if (quotes.some((q) => q === null)) return [];
+  const fair = set1FairProbs(rows, matchRows, Number(info.best_of) || 3);
+  if (!fair) return [];
+  const startMs = Math.min(...quotes.map((q) => q.startMs));
+  const startTime = rows.find((_, i) => quotes[i].startMs === startMs).start_time;
+  const eventTitle = rows.map((row) => row.player).join(" vs ");
+  const options = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    const q = quotes[i];
+    const ps = fair.get(playerKey(row.player));
+    const feeYes = round(feeCents(q.ask, 1) / 100, 4);
+    options.push({
+      rule: PAPER_SET1_RULE,
+      market_ticker: row.ticker,
+      player: row.player,
+      side: "yes",
+      fair: ps,
+      ask: round(q.ask, 2),
+      bid: round(q.bid, 2),
+      mid: round(q.mid, 2),
+      age: q.age,
+      spread: q.spread,
+      fee: feeYes,
+      ev: round(ps - q.ask / 100 - feeYes, 6),
+    });
+    const feeNo = round(feeCents(q.noAsk, 1) / 100, 4);
+    options.push({
+      rule: PAPER_SET1_RULE,
+      market_ticker: row.ticker,
+      player: row.player,
+      side: "no",
+      fair: 1 - ps,
+      ask: round(q.noAsk, 2),
+      bid: round(100 - q.ask, 2),
+      mid: round(100 - q.mid, 2),
+      age: q.age,
+      spread: q.spread,
+      fee: feeNo,
+      ev: round(1 - ps - q.noAsk / 100 - feeNo, 6),
+    });
+  }
+  let best = options[0];
+  for (const option of options) if (option.ev > best.ev) best = option;
+  const out = [{ ...best, event_ticker: rows[0].event_ticker, event_title: eventTitle, start_time: startTime, start_ms: startMs }];
+  const sorted = rows
+    .map((row, i) => ({ row, q: quotes[i] }))
+    .sort((a, b) => a.q.mid - b.q.mid);
+  const dog = sorted[0];
+  const fav = sorted[1];
+  if (dog.q.mid >= PAPER_SET1_UNDERDOG_MIN && dog.q.mid < PAPER_SET1_UNDERDOG_MAX) {
+    const favFair = fair.get(playerKey(fav.row.player));
+    const fee = round(feeCents(fav.q.ask, 1) / 100, 4);
+    out.push({
+      rule: PAPER_SET1_UNDERDOG_RULE,
+      event_ticker: rows[0].event_ticker,
+      market_ticker: fav.row.ticker,
+      player: fav.row.player,
+      side: "yes",
+      fair: favFair,
+      ask: round(fav.q.ask, 2),
+      bid: round(fav.q.bid, 2),
+      mid: round(fav.q.mid, 2),
+      age: fav.q.age,
+      spread: fav.q.spread,
+      fee,
+      ev: round(favFair - fav.q.ask / 100 - fee, 6),
+      event_title: eventTitle,
+      start_time: startTime,
+      start_ms: startMs,
+      underdog_mid: round(dog.q.mid, 2),
+    });
+  }
+  return out;
 }

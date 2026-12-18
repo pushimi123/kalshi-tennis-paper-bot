@@ -403,7 +403,16 @@ different on the site, and why:
   least 50c. `prematch_fav_ask_50_74` logs a hypothetical 1-contract YES buy at
   the real ask when a pre-match singles favorite's YES ask is 50-74c. Both settle
   with the match result in `paper_addons`, write a line to the activity log, and
-  add no ledger row. Download them at `/api/export/paper_addons.csv`.
+  add no ledger row. `set1_challenger_spread5` is a paper-only Set 1 logger for ATP
+  Challenger. It reads the set-winner feed separately from the match feed and
+  logs one 1-contract paper row per match at the first pre-match quote with a
+  two-sided market, spread 5c or less and quote age 120s or less. The fair chance
+  comes from the match moneyline de-vig, converted to a Set 1 chance. The row
+  stores the pick (player and YES/NO), fair chance, real ask, real fee, EV after
+  fee and later the outcome and paper P&L. `set1_challenger_underdog_20_34` also
+  logs the favorite YES side when the Set 1 underdog mid is 20-34.9c. The set
+  feed never enters the bet loop, so it cannot change bets, stakes or the ledger.
+  Download all paper rows at `/api/export/paper_addons.csv`.
 
 - **Storage: Neon Postgres.** With the `DATABASE_URL` secret, every query goes to
   Neon over its HTTP SQL endpoint. A batch of writes is one HTTP transaction, so a

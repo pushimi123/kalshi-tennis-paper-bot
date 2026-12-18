@@ -29,6 +29,10 @@ import {
   MODEL_VERSION,
   PAPER_ADDON_RULE,
   PAPER_PREMATCH_RULE,
+  PAPER_SET1_RULE,
+  PAPER_SET1_SERIES,
+  PAPER_SET1_SERIES_TTL,
+  PAPER_SET1_UNDERDOG_RULE,
   PREDICT_SECONDS,
   SEED_PAGES,
   SEED_SERIES_PER_STEP,
@@ -55,7 +59,7 @@ import { groupEvents } from "./feed.js";
 import { budgetLeft, getJson, MAX_CALLS, resetCalls, setOutboundReserve } from "./kalshi.js";
 import { annotateLive, fetchLiveMatches, kalshiLiveRow, liveBetReady, seriesHasLiveWindow } from "./livefeed.js";
 import { calibratedProb, evaluate, fitSkillWeight, isDoublesRow, isItfRow, itfDataReady, skillFor } from "./model.js";
-import { inAddonBand, paperAddonResult, paperAddonTrigger, prematchFavorite, prematchPaperEntry } from "./paper_addons.js";
+import { inAddonBand, paperAddonResult, paperAddonTrigger, prematchFavorite, prematchPaperEntry, set1EventInfo, set1PaperEntries } from "./paper_addons.js";
 import { feeCents, playerKey, playerName, quote, skillFromFutures } from "./pricing.js";
 import { CONTEXT_QUERIES, contextFor, contextStoreFromRows, h2hFor, matchupFor, recentNews, skillAdjustment } from "./signals.js";
 import { exitCents, exitDecision } from "./trading.js";
@@ -686,10 +690,17 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
         );
         if (result.status === "settled") {
           const won = result.win >= 1 ? "won" : result.win <= 0 ? "lost" : `partial ${result.win}`;
-          const label = watcher.rule === PAPER_PREMATCH_RULE ? "PAPER PREMATCH" : "PAPER ADD-ON";
+          const label =
+            watcher.rule === PAPER_PREMATCH_RULE
+              ? "PAPER PREMATCH"
+              : watcher.rule === PAPER_SET1_RULE
+                ? "PAPER SET 1"
+                : watcher.rule === PAPER_SET1_UNDERDOG_RULE
+                  ? "PAPER SET 1 UNDERDOG"
+                  : "PAPER ADD-ON";
           addLog(
             "info",
-            `${label} SETTLED ${watcher.event_title || watcher.event_ticker}: YES ${watcher.player} ` +
+            `${label} SETTLED ${watcher.event_title || watcher.event_ticker}: ${String(watcher.side || "yes").toUpperCase()} ${watcher.player} ` +
               `${won} at ${watcher.trigger_ask}c | paper P&L ${result.pnl >= 0 ? "+" : ""}$${Number(result.pnl).toFixed(2)} (no bet placed)`
           );
         }
@@ -741,6 +752,8 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
       if (!byEvent.has(eventTicker)) byEvent.set(eventTicker, []);
       byEvent.get(eventTicker).push(market);
     }
+    // Set-winner series settle sets, not matches. Never feed them into match Elo.
+    if (/SETWINNER/i.test(seriesTicker)) continue;
     // Learn one result per finished event (singles only: doubles pairs are not players).
     for (const [eventTicker, eventMarkets] of byEvent) {
       if (settledSet.has(eventTicker)) continue;
@@ -1397,6 +1410,101 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     paperEntries += 1;
   }
 
+  // Paper-only Set 1 logger for ATP Challenger. Logging only: no bets, no
+  // stakes, no ledger. Set markets stay out of the main match feed. One row per
+  // match logs the best-EV side at the real ask after the real fee (1 paper
+  // contract); a second rule logs the favorite YES side in the 20-34.9c
+  // underdog band. Each row settles from the Set 1 market result.
+  let set1Entries = 0;
+  const set1Rows = data.set1_rows || [];
+  if (set1Rows.length) {
+    const matchRowsByEvent = new Map();
+    for (const row of data.matches || []) {
+      if (!row.event_ticker) continue;
+      if (!matchRowsByEvent.has(row.event_ticker)) matchRowsByEvent.set(row.event_ticker, []);
+      matchRowsByEvent.get(row.event_ticker).push(row);
+    }
+    const set1Groups = new Map();
+    for (const row of set1Rows) {
+      if (!row.event_ticker || !set1EventInfo(row.event_ticker)) continue;
+      if (!set1Groups.has(row.event_ticker)) set1Groups.set(row.event_ticker, []);
+      set1Groups.get(row.event_ticker).push(row);
+    }
+    for (const [eventTicker, rows] of set1Groups) {
+      if (rows.length !== 2) continue;
+      const info = set1EventInfo(eventTicker);
+      const matchRows = matchRowsByEvent.get(info.match_event) || [];
+      for (const entry of set1PaperEntries(rows, matchRows, now * 1000)) {
+        const key = `${entry.rule}|${eventTicker}`;
+        if (paperAddonByEvent.has(key)) continue;
+        const title = entry.event_title || eventTicker;
+        const watcher = {
+          rule: entry.rule,
+          event_ticker: eventTicker,
+          market_ticker: entry.market_ticker,
+          tour: info.tour || "ATP",
+          event_title: title,
+          player: entry.player,
+          side: entry.side,
+          pre_mid: entry.mid,
+          pre_ask: entry.ask,
+          start_time: entry.start_time,
+          recorded_at: stamp,
+          status: "triggered",
+          trigger_at: stamp,
+          trigger_ts: now,
+          trigger_minute: null,
+          trigger_bid: entry.bid,
+          trigger_ask: entry.ask,
+          trigger_mid: entry.mid,
+          trigger_age: Math.round(entry.age),
+          fee: entry.fee,
+          model_prob: round(entry.fair, 6),
+          ev: entry.ev,
+        };
+        paperAddonByEvent.set(key, watcher);
+        writes.push(
+          env.DB.prepare(
+            `INSERT INTO paper_addons(rule, event_ticker, market_ticker, tour, event_title, player,
+                side, pre_mid, pre_ask, start_time, recorded_at, status, trigger_at, trigger_ts,
+                trigger_minute, trigger_bid, trigger_ask, trigger_mid, trigger_age, fee, model_prob, ev)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'triggered', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).bind(
+            watcher.rule,
+            watcher.event_ticker,
+            watcher.market_ticker,
+            watcher.tour,
+            watcher.event_title,
+            watcher.player,
+            watcher.side,
+            watcher.pre_mid,
+            watcher.pre_ask,
+            watcher.start_time,
+            watcher.recorded_at,
+            watcher.trigger_at,
+            watcher.trigger_ts,
+            watcher.trigger_minute,
+            watcher.trigger_bid,
+            watcher.trigger_ask,
+            watcher.trigger_mid,
+            watcher.trigger_age,
+            watcher.fee,
+            watcher.model_prob,
+            watcher.ev
+          )
+        );
+        addLog(
+          "info",
+          `PAPER SET 1 ${entry.rule === PAPER_SET1_UNDERDOG_RULE ? "UNDERDOG " : ""}ENTRY ${title}: ` +
+            `${String(entry.side).toUpperCase()} ${entry.player} @ ${entry.ask}c ` +
+            `(mid ${entry.mid}c, fair ${(entry.fair * 100).toFixed(1)}%, EV ${(entry.ev * 100).toFixed(1)}% after fee) ` +
+            `| 1 contract, paper only, no bet`
+        );
+        set1Entries += 1;
+      }
+    }
+  }
+
   for (const watcher of paperAddonByEvent.values()) {
     if (watcher.status !== "watching") continue;
     const row = matchesByTicker.get(watcher.market_ticker);
@@ -1631,7 +1739,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
 
   return {
     bot: next,
-    summary: { placed, live_placed: livePlaced, settled, sold, legacy_closed: legacyClosed, paper_triggered: paperTriggered, paper_entries: paperEntries, enrich: null },
+    summary: { placed, live_placed: livePlaced, settled, sold, legacy_closed: legacyClosed, paper_triggered: paperTriggered, paper_entries: paperEntries, paper_set1_entries: set1Entries, enrich: null },
   };
   } finally {
     if (!lockReleased) {
@@ -1878,6 +1986,35 @@ export async function buildLive(env, options = {}) {
     }
   }
 
+  // Paper-only Set 1 feed (ATP Challenger set-winner markets). It is fetched and
+  // cached on its own key, so it stays out of the main match list and can never
+  // reach the bet loop or the ledger.
+  const set1Rows = [];
+  for (const item of PAPER_SET1_SERIES) {
+    const cacheKey = `paper-set1/${item.ticker}`;
+    const hit = snapshots.get(cacheKey);
+    if ((!hit || now - hit.ts >= PAPER_SET1_SERIES_TTL) && callsAboveReserve() >= 2) {
+      try {
+        const page = await getJson("/events", {
+          series_ticker: item.ticker,
+          status: "open",
+          limit: 200,
+          with_nested_markets: true,
+          with_milestones: true,
+        });
+        saveCache(cacheKey, eventMarkets(page));
+      } catch (err) {
+        errors.push(`${item.ticker}: ${err.message}`);
+      }
+    }
+    const got = snapshots.get(cacheKey);
+    if (!got || !Array.isArray(got.value)) continue;
+    const age = Math.max(0, now - got.ts);
+    for (const market of got.value) {
+      set1Rows.push({ ...quote(market), series: item.ticker, tour: item.tour, series_age: age });
+    }
+  }
+
   const markets = [];
   let fresh = 0;
   const missing = [];
@@ -1902,6 +2039,7 @@ export async function buildLive(env, options = {}) {
     counts: {},
     matches: events.flatMap((event) => event.rows),
     futures: futuresRows,
+    set1_rows: set1Rows,
   };
 
   // --- Kalshi live extras: live data, order books, candles, targets, trades ---
