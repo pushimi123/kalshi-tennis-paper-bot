@@ -206,6 +206,29 @@ strategy and uses the main paper bets ledger.
   the match end (in-play) keep the edge (+12.16c, 700 trades). The 90-120 minute
   slice was strongest (80.6% winners, +17.17c), while the last hour before the
   end was weaker (55.4% winners, +9.9c).
+- **Entry-filter tests.** `node site/backtest_swing_filters.mjs` tests slices
+  of the 809 base entries and entry-rule changes, using the TP40 / hold60 exits.
+  Entry price: entries at 25c or less made +16.73c (226 trades), 30c or less
+  +14.87c (343), 40c or less +12.97c (585); the 40-45c band was flat +0.29c
+  (118) and 45-50c made +9.19c (124). A 40c entry cap raised the average to
+  +12.81c (665 trades, total +$85.19, about the same total as baseline); a 60c
+  cap added trades but cut the average to +8.16c (903 trades, total +$73.65).
+  Time window: 90-180m before close made +15.34c (387 trades, 73.4% winners)
+  and 90-120m +19.79c (250, 83.2%); 60-90m was weak +6.07c (404), and opening
+  the window from 30m before close added many trades but lost the edge (+0.53c,
+  1,642 trades). Tour: ATP +10.48c (648) and WTA +11.10c (161); Main +10.50c
+  (138) and Challenger +10.62c (671), so tour is not a useful filter. Drop
+  size: 25-30c +10.76c (664), 30-35c +8.07c (100), 35-40c +15.73c (30, small),
+  and drop 30c+ +11.65c (355); drop 20c+ added trades but cut the average to
+  +6.50c (1,491 trades, total +$96.88). Combined filters: drop 20c+ with entry
+  30c or less gave 888 trades, 60.5% winners, +12.16c average, total +$107.97,
+  ROI 50.7%, positive in both halves (+11.91c / +12.57c) and all months
+  (+12.07c / +11.35c / +14.23c), ATP +12.52c and WTA +11.03c. Drop 20c+,
+  entry 30c or less and 75m+ before close gave 621 trades, +17.00c average,
+  total +$105.58, ROI 70.5% (+17.00c in both halves). Drop 25c+ and entry 30c
+  or less gave 436 trades, +15.45c average, total +$67.36. The live rule stays
+  unchanged for now: these are candidates from the same 68-day sample, and the
+  smaller slices are noisy.
 - **Exit backtest.** 809 entries with 5-minute exit checks and settlement
   fallback: hold 60 minutes = 59.1% winners, +9.79c average net, standard
   deviation 30.2c, total +$79.17; take profit at +40c = 61.3% winners, +10.60c
