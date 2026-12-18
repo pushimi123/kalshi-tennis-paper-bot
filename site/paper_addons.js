@@ -7,6 +7,10 @@ import {
   PAPER_ADDON_BAND_MIN,
   PAPER_ADDON_DROP_CENTS,
   PAPER_ADDON_MIN_LIVE_MID,
+  PAPER_GULIN_DROP_CENTS,
+  PAPER_GULIN_MAX_ASK,
+  PAPER_GULIN_MAX_SPREAD,
+  PAPER_GULIN_MIN_ASK,
   PAPER_LIVE_SNAPSHOT_SERIES,
   PAPER_PREMATCH_ASK_MAX,
   PAPER_PREMATCH_ASK_MIN,
@@ -19,6 +23,7 @@ import {
   PAPER_SET1_UNDERDOG_RULE,
 } from "./config.js";
 import { round } from "./db.js";
+import { liveBetReady } from "./livefeed.js";
 import { feeCents, playerKey } from "./pricing.js";
 
 const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
@@ -130,6 +135,39 @@ export function paperAddonTrigger(watcher, row, nowMs) {
     trigger_bid: Number.isFinite(bid) ? round(bid, 2) : null,
     trigger_ask: round(ask, 2),
     trigger_mid: round(mid, 2),
+    trigger_age: row.series_age === null || row.series_age === undefined || !Number.isFinite(age) ? null : Math.round(age),
+    fee: round(feeCents(ask, 1) / 100, 4),
+  };
+}
+
+// Gulin logger trigger: the pre-match favorite is now live with a confirmed,
+// fresh quote. The spread is 5c or less, and the YES ask is at least 20c below
+// the frozen pre-match mid, from 3c up to 60c. Returns the logged paper entry
+// fields, or null when the rule does not fit.
+export function gulinTrigger(watcher, row, nowMs) {
+  if (!watcher || !row || watcher.status !== "watching") return null;
+  if (String(row.ticker) !== String(watcher.market_ticker)) return null;
+  if (!liveBetReady(row)) return null;
+  const preMid = Number(watcher.pre_mid);
+  const bid = Number(row.bid);
+  const ask = Number(row.ask);
+  const mid = Number(row.mid);
+  if (!Number.isFinite(preMid)) return null;
+  if (!Number.isFinite(bid) || !Number.isFinite(ask)) return null;
+  if (!(bid > 0 && ask > bid && ask < 100)) return null;
+  if (ask - bid > PAPER_GULIN_MAX_SPREAD) return null;
+  if (!(ask >= PAPER_GULIN_MIN_ASK && ask <= PAPER_GULIN_MAX_ASK)) return null;
+  if (!(ask <= preMid - PAPER_GULIN_DROP_CENTS)) return null;
+  const startMs = Date.parse(String(row.start_time || watcher.start_time || ""));
+  const age = Number(row.series_age);
+  return {
+    side: "yes",
+    trigger_at: iso(nowMs),
+    trigger_ts: Math.floor(nowMs / 1000),
+    trigger_minute: Number.isFinite(startMs) ? Math.floor((nowMs - startMs) / 60000) : null,
+    trigger_bid: round(bid, 2),
+    trigger_ask: round(ask, 2),
+    trigger_mid: Number.isFinite(mid) && mid > 0 ? round(mid, 2) : round((bid + ask) / 2, 2),
     trigger_age: row.series_age === null || row.series_age === undefined || !Number.isFinite(age) ? null : Math.round(age),
     fee: round(feeCents(ask, 1) / 100, 4),
   };

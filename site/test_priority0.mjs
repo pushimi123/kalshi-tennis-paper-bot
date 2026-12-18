@@ -36,7 +36,8 @@ import {
 } from "./kalshi.js";
 import { advanceSettlementCursor, planSeriesRefresh, planSettlementSeries } from "./live.js";
 import { liveBetReady } from "./livefeed.js";
-import { PAPER_SWING_RULE } from "./config.js";
+import { PAPER_GULIN_RULE, PAPER_SWING_RULE } from "./config.js";
+import { gulinTrigger, paperAddonResult, prematchFavorite } from "./paper_addons.js";
 import { collectSwingEntries, swingCandidate } from "./swing.js";
 import { exitDecision } from "./trading.js";
 
@@ -500,6 +501,49 @@ const freshDb = (file) => {
   check("a swing trade needs a valid quote to take profit", tpWide.sell === false && tpWide.reason === "swing hold 60m", JSON.stringify(tpWide));
   const noTp = exitDecision({ ...early, side: "no" }, { bid: 17, ask: 18 }, null, nowSeconds);
   check("a NO swing trade takes profit at +40c", noTp.sell === true && noTp.cents === 82 && noTp.reason === "swing take profit +40c", JSON.stringify(noTp));
+}
+
+// ------------------------------------------------------ paper Gulin logger
+{
+  const start = new Date(Date.now() + 2 * 3600 * 1000).toISOString();
+  const startMs = Date.parse(start);
+  const rows = [
+    { ticker: "GUL-A", event_ticker: "GUL-E", player: "Fav One", event_title: "Fav One vs Dog Two", tour: "ATP", series: "KXATPCHALLENGERMATCH", mid: 73.5, bid: 73, ask: 74, start_time: start, live: false },
+    { ticker: "GUL-B", event_ticker: "GUL-E", player: "Dog Two", event_title: "Fav One vs Dog Two", tour: "ATP", series: "KXATPCHALLENGERMATCH", mid: 26.5, bid: 26, ask: 27, start_time: start, live: false },
+  ];
+  const fav = prematchFavorite(rows);
+  const watcher = { ...fav, rule: PAPER_GULIN_RULE, status: "watching" };
+  const liveRow = { ...rows[0], live: true, live_source: "kalshi", series_age: 30, bid: 51, ask: 52, mid: 51.5, start_time: start };
+  const trigger = gulinTrigger(watcher, liveRow, startMs + 60 * 60000);
+  check(
+    "Gulin logger logs a pre-match favorite that drops 20c in-play at the live ask",
+    Boolean(fav) && fav.market_ticker === "GUL-A" && fav.pre_mid === 73.5 &&
+      Boolean(trigger) && trigger.side === "yes" && trigger.trigger_ask === 52 && trigger.trigger_minute === 60 &&
+      trigger.fee === 0.02,
+    JSON.stringify(trigger)
+  );
+  check(
+    "Gulin logger rejects a small drop, wide spread, non-live or stale quote",
+    gulinTrigger(watcher, { ...liveRow, bid: 55, ask: 56, mid: 55.5 }, startMs + 60 * 60000) === null &&
+      gulinTrigger(watcher, { ...liveRow, bid: 49, ask: 55 }, startMs + 60 * 60000) === null &&
+      gulinTrigger(watcher, { ...liveRow, live: false }, startMs + 60 * 60000) === null &&
+      gulinTrigger(watcher, { ...liveRow, series_age: 121 }, startMs + 60 * 60000) === null,
+    ""
+  );
+  check(
+    "Gulin logger rejects an ask above 60c",
+    gulinTrigger({ ...watcher, pre_mid: 90 }, { ...liveRow, bid: 61, ask: 62, mid: 61.5 }, startMs + 60 * 60000) === null,
+    ""
+  );
+  const triggered = { ...watcher, ...trigger, status: "triggered" };
+  const win = paperAddonResult(triggered, 1);
+  const loss = paperAddonResult(triggered, 0);
+  check(
+    "Gulin logger bet holds to settlement at 1 contract with the logged ask and fee",
+    win.status === "settled" && Math.abs(win.pnl - (1 - 0.52 - 0.02)) < 1e-9 &&
+      loss.status === "settled" && Math.abs(loss.pnl - (0 - 0.52 - 0.02)) < 1e-9,
+    JSON.stringify({ win, loss })
+  );
 }
 
 // ------------------------------------------------------- ledger reconcile

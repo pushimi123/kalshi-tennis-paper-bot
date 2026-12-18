@@ -475,6 +475,12 @@ different on the site, and why:
   logs the favorite YES side when the Set 1 underdog mid is 20-34.9c. The set
   feed never enters the bet loop, so it cannot change bets, stakes or the ledger.
   Download all paper rows at `/api/export/paper_addons.csv`.
+  `live_fav_drop20_hold_v1` is a paper-only Gulin logger. It freezes the
+  pre-match favorite (higher mid, at least 50c) before the start, then logs a
+  hypothetical 1-contract YES buy at the first confirmed live quote where the
+  ask is at least 20c below the pre-match mid, at most 60c, with spread 5c or
+  less. The row holds to settlement, writes one activity log line, and adds no
+  ledger row. It tests the Gulin pattern on all singles matches.
   `paper_live_snapshots` is a paper-only live snapshot logger for ATP Challenger.
   Once per cycle it saves one row per live match in its own table: the score
   (sets, games, points, tiebreak, server, advantage), serve stats for both

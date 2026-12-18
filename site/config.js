@@ -137,6 +137,19 @@ export const PAPER_ADDON_MIN_LIVE_MID = 50;
 export const PAPER_PREMATCH_RULE = "prematch_fav_ask_50_74";
 export const PAPER_PREMATCH_ASK_MIN = 50;
 export const PAPER_PREMATCH_ASK_MAX = 75;
+// Paper-only Gulin logger: pre-match favorites that drop in-play and hold to
+// settlement. Logging only: it never places a bet or changes the ledger. It
+// freezes the pre-match favorite (higher mid, at least 50c) before the start,
+// then logs one hypothetical 1-contract YES buy at the first confirmed live
+// quote where the favorite's ask is at least 20c below its pre-match mid, the
+// ask is at most 60c, and the spread is 5c or less. The row settles with the
+// match result.
+export const PAPER_GULIN_RULE = "live_fav_drop20_hold_v1";
+export const PAPER_GULIN_MIN_PRE_MID = 50;
+export const PAPER_GULIN_DROP_CENTS = 20;
+export const PAPER_GULIN_MIN_ASK = 3;
+export const PAPER_GULIN_MAX_ASK = 60;
+export const PAPER_GULIN_MAX_SPREAD = 5;
 // Paper-only Set 1 logger for ATP Challenger. Logging only: it never places a
 // bet or changes the ledger. The set-winner feed is fetched separately from the
 // main match feed, so it cannot reach the bet loop. One row per match logs a
