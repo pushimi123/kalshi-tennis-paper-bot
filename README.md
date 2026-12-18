@@ -203,12 +203,26 @@ strategy and uses the main paper bets ledger.
   (`live_swing_drop25_10m_hold60_v1`) still use the same swing exit rule. The fee
   is charged on entry and exit, and the bot opens only this rule during live
   matches.
-- **Backtest result.** Drop 20c or more with entry 30c or less: 888 trades over
-  68 days (~13 trades a day), 60.5% winners, +12.16c average net after fees, ROI
-  50.7%, total +$107.97 with 1 contract. First half +11.91c and second half
-  +12.57c; all months positive (+12.07c / +11.35c / +14.23c); ATP +12.52c and
-  WTA +11.03c. The earlier 25c drop / 50c entry rule made 809 trades, +10.60c
-  average, total +$85.75.
+- **Backtest result (live-compatible).** Drop 20c or more with entry 30c or
+  less makes 888 entries in the filter table. The live bot skips a market ticker
+  it has already traded, which removes 30 repeat entries. The live-compatible
+  set is 858 trades over 68 days (12.6 trades a day), 60.4% winners, +11.85c
+  average net after fees (95% range for the mean 10.11c to 13.60c), standard
+  deviation 26.07c, ROI 49.3%, total +$101.70 with 1 contract. The filter table
+  (which allows repeats after 60 minutes) gives 888 trades, 60.5% winners,
+  +12.16c average, total +$107.97, positive in both halves (+11.91c / +12.57c)
+  and all months (+12.07c / +11.35c / +14.23c). The earlier 25c drop / 50c entry
+  rule made 809 entries, +10.60c average, total +$85.75.
+- **Forward projection if the edge holds.** With the same trade rate and edge,
+  the 858-trade sample averages $1.47 per day, $44 per 30 days, $132 per 90
+  days and $538 per year at 1 contract. The middle 90% of 20,000 day-resampled
+  runs is $34 to $55 for 30 days, $114 to $151 for 90 days and $502 to $575 for
+  one year. Each +1c of real average edge adds about $3.78 per month. The sample
+  had 3 losing days out of 69 entry days (worst -$0.59), a worst drawdown of
+  $1.54 and a peak of 5 open trades using $1.41 of cash, so the 25-open limit
+  and the $20 bankroll do not bind. These numbers assume the next trades match
+  the sample rate and edge; a lower fill quality or fewer signals lowers them.
+  The day-resample range covers normal trade luck, not a change in the edge.
 - **Entry-filter tests.** `node site/backtest_swing_filters.mjs` tests slices
   of the 809 base entries and entry-rule changes, using the TP40 / hold60 exits.
   Entry price: entries at 25c or less made +16.73c (226 trades), 30c or less
@@ -226,7 +240,10 @@ strategy and uses the main paper bets ledger.
   +6.50c (1,491 trades, total +$96.88). Combined filters: drop 20c+ with entry
   30c or less gave 888 trades, 60.5% winners, +12.16c average, total +$107.97,
   ROI 50.7%, positive in both halves (+11.91c / +12.57c) and all months
-  (+12.07c / +11.35c / +14.23c), ATP +12.52c and WTA +11.03c. Drop 20c+,
+  (+12.07c / +11.35c / +14.23c), ATP +12.52c and WTA +11.03c. This filter
+  table allows another entry on the same ticker after 60 minutes; the live bot
+  skips those 30 repeats, so the live-compatible result is 858 trades,
+  +11.85c average, total +$101.70 (see above). Drop 20c+,
   entry 30c or less and 75m+ before close gave 621 trades, +17.00c average,
   total +$105.58, ROI 70.5% (+17.00c in both halves). Drop 25c+ and entry 30c
   or less gave 436 trades, +15.45c average, total +$67.36. The live rule now
@@ -244,11 +261,11 @@ strategy and uses the main paper bets ledger.
   win rate (38% vs 64%) on a small sample (115 trades), so the rule stays simple
   for now.
 - **Risk.** This is still a paper test. One bad retirement or late swing can wipe
-  out several wins (worst match in the sample -$0.58), the live price can move
-  before the next cycle, and the bot only sees signals when a cycle runs (about
-  every 5-7 minutes in production). No stop loss is deliberate: the backtest
-  shows a stop loss cuts the edge. Do not raise size until a forward sample shows
-  the same edge after real fills.
+  out several wins (worst trade in the live-compatible v2 sample -$0.32), the
+  live price can move before the next cycle, and the bot only sees signals when
+  a cycle runs (about every 5-7 minutes in production). No stop loss is
+  deliberate: the backtest shows a stop loss cuts the edge. Do not raise size
+  until a forward sample shows the same edge after real fills.
 
 ## Kalshi API endpoints for tennis
 

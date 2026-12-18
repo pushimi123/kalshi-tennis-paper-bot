@@ -6,7 +6,8 @@
 // (default 25, the original baseline; the live rule now uses X=20 and entry
 // <=30c). Buy the side that fell at its ask. Entry 3-50c, spread <=5c,
 // sampled every 5 minutes (bot cycle). Default window is 60+ minutes before
-// market close. One open trade per match at a time.
+// market close. One open trade per match at a time. The live-compatible
+// projection also keeps one trade per market ticker, as the live bot does.
 // Exits: take profit at entry + 40c with spread <=5c, else sell at the bid
 // 60 minutes after entry. Settlement fallback if no clean quote is available.
 // Fees are charged on both legs.
@@ -68,8 +69,10 @@ function entries({
   entryMax = 50,
   minBeforeClose = 60,
   maxBeforeClose = 999,
+  uniqueTicker = false,
 } = {}) {
   const list = [];
+  const usedTickers = new Set();
   for (const e of events) {
     let idx = 0;
     let lastExit = -Infinity;
@@ -90,6 +93,7 @@ function entries({
       if (entry < entryMin || entry > entryMax) continue;
       const minsBeforeClose = (e.close - t) / 60;
       if (minsBeforeClose < minBeforeClose || minsBeforeClose > maxBeforeClose) continue;
+      if (uniqueTicker && usedTickers.has(e.ticker)) continue;
       const win = (e.ev.pick.result === "yes") === (side === "yes");
       list.push({
         e,
@@ -104,9 +108,11 @@ function entries({
         level: e.level,
         event: e.ev.event_ticker,
         month: new Date(e.close * 1000).toISOString().slice(0, 7),
+        day: new Date(t * 1000).toISOString().slice(0, 10),
         minsBeforeClose,
         drop: -ch,
       });
+      if (uniqueTicker) usedTickers.add(e.ticker);
       lastExit = t + 60 * 60;
     }
   }
@@ -126,14 +132,14 @@ function simulate(x, { hold = 60, tp = 40 } = {}) {
     const bid = outPrice(row, x.side);
     if (!(bid > 0)) continue;
     if (tp !== null && bid >= x.entry + tp) {
-      return { net: bid - x.entry - x.buyFee - fee(bid), exit: bid, reason: "tp" };
+      return { net: bid - x.entry - x.buyFee - fee(bid), exit: bid, reason: "tp", exitT: s };
     }
     if (s >= start + hold * 60) {
-      return { net: bid - x.entry - x.buyFee - fee(bid), exit: bid, reason: "time" };
+      return { net: bid - x.entry - x.buyFee - fee(bid), exit: bid, reason: "time", exitT: s };
     }
   }
   const payout = x.win ? 100 : 0;
-  return { net: payout - x.entry - x.buyFee, exit: payout, reason: "settle" };
+  return { net: payout - x.entry - x.buyFee, exit: payout, reason: "settle", exitT: x.close };
 }
 
 function stats(list, policy = { tp: 40, hold: 60 }) {
@@ -374,3 +380,158 @@ for (const [name, opts] of [
     console.log(name.padEnd(26), tour.padEnd(4), "n", s.n, "win%", s.winPct, "avgTP", s.avgNet, "avgHold", sHold.avgNet ?? null);
   }
 }
+
+// Forward projection for the exact live v2 rule. Unlike the filter table, this
+// keeps one trade per market ticker (the live bot ignores a ticker that already
+// has a bet) and measures daily P&L by entry day. It assumes the next window
+// has the same trade rate and edge as this 68-day sample.
+console.log("\n== Live v2 projection (drop>=20c, entry<=30c, one trade per ticker) ==");
+const liveList = entries({ X: 20, entryMax: 30, uniqueTicker: true });
+const liveRows = liveList.map((x) => ({ ...x, ...simulate(x, { tp: 40, hold: 60 }) }));
+const liveN = liveRows.length;
+const liveNetC = liveRows.reduce((s, r) => s + r.net, 0);
+const liveAvgC = liveNetC / liveN;
+const liveSdC = Math.sqrt(liveRows.reduce((s, r) => s + (r.net - liveAvgC) ** 2, 0) / Math.max(1, liveN - 1));
+const liveCost = liveRows.reduce((s, r) => s + r.entry + r.buyFee, 0) / 100;
+const liveWins = liveRows.filter((r) => r.net > 0).length;
+const liveDays = [...new Set(liveRows.map((r) => r.day))].sort();
+const firstDayMs = Date.parse(liveDays[0] + "T00:00:00Z");
+const lastDayMs = Date.parse(liveDays[liveDays.length - 1] + "T00:00:00Z");
+const calendarDays = Math.round((lastDayMs - firstDayMs) / 86400000) + 1;
+const liveTradesPerDay = liveN / calendarDays;
+console.log(
+  "trades", liveN,
+  "entry days", calendarDays,
+  "trades/day", liveTradesPerDay.toFixed(2),
+  "win%", (100 * liveWins / liveN).toFixed(1),
+  "avg net", liveAvgC.toFixed(2) + "c",
+  "95% mean range", (liveAvgC - 1.96 * liveSdC / Math.sqrt(liveN)).toFixed(2) + "c to " + (liveAvgC + 1.96 * liveSdC / Math.sqrt(liveN)).toFixed(2) + "c",
+  "sd", liveSdC.toFixed(2) + "c"
+);
+console.log(
+  "sum", "$" + (liveNetC / 100).toFixed(2),
+  "ROI", (100 * (liveNetC / 100) / liveCost).toFixed(1) + "%",
+  "avg entry", (liveRows.reduce((s, r) => s + r.entry, 0) / liveN).toFixed(2) + "c",
+  "avg fee", (liveRows.reduce((s, r) => s + r.buyFee, 0) / liveN).toFixed(2) + "c"
+);
+const reasonRows = {};
+for (const r of liveRows) {
+  if (!reasonRows[r.reason]) reasonRows[r.reason] = { n: 0, net: 0 };
+  reasonRows[r.reason].n += 1;
+  reasonRows[r.reason].net += r.net;
+}
+console.log(
+  "exits",
+  Object.entries(reasonRows)
+    .map(([reason, v]) => `${reason} ${v.n} (${(v.net / 100 / v.n * 100).toFixed(1)}c avg)`)
+    .join(" | ")
+);
+
+const dailyMap = new Map();
+for (let i = 0; i < calendarDays; i++) {
+  dailyMap.set(new Date(firstDayMs + i * 86400000).toISOString().slice(0, 10), 0);
+}
+for (const r of liveRows) dailyMap.set(r.day, dailyMap.get(r.day) + r.net / 100);
+const daily = [...dailyMap.values()];
+const dailyMean = daily.reduce((s, v) => s + v, 0) / daily.length;
+const dailySd = Math.sqrt(daily.reduce((s, v) => s + (v - dailyMean) ** 2, 0) / Math.max(1, daily.length - 1));
+console.log(
+  "daily P&L",
+  "days", daily.length,
+  "mean", "$" + dailyMean.toFixed(2),
+  "sd", "$" + dailySd.toFixed(2),
+  "min", "$" + Math.min(...daily).toFixed(2),
+  "max", "$" + Math.max(...daily).toFixed(2),
+  "losing days", daily.filter((v) => v < 0).length
+);
+const monthMap = new Map();
+for (const r of liveRows) {
+  if (!monthMap.has(r.month)) monthMap.set(r.month, { n: 0, net: 0, days: new Set() });
+  const m = monthMap.get(r.month);
+  m.n += 1;
+  m.net += r.net / 100;
+  m.days.add(r.day);
+}
+console.log(
+  "monthly by close month",
+  [...monthMap.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([month, v]) => `${month}: $${v.net.toFixed(2)} (${v.n} trades, ${(v.days.size)} days)`)
+    .join(" | ")
+);
+
+const points = [];
+for (const r of liveRows) {
+  const cost = (r.entry + r.buyFee) / 100;
+  points.push([r.t, 1, cost]);
+  points.push([r.exitT, 0, cost]);
+}
+points.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+let openNow = 0;
+let openCost = 0;
+let peakOpen = 0;
+let peakCost = 0;
+for (const [, kind, cost] of points) {
+  if (kind === 1) {
+    openNow += 1;
+    openCost += cost;
+    peakOpen = Math.max(peakOpen, openNow);
+    peakCost = Math.max(peakCost, openCost);
+  } else {
+    openNow -= 1;
+    openCost -= cost;
+  }
+}
+console.log("peak open", peakOpen, "max open limit 25", "peak cash at risk", "$" + peakCost.toFixed(2));
+
+const byExit = [...liveRows].sort((a, b) => a.exitT - b.exitT);
+let path = 0;
+let pathPeak = 0;
+let maxDD = 0;
+for (const r of byExit) {
+  path += r.net / 100;
+  pathPeak = Math.max(pathPeak, path);
+  maxDD = Math.min(maxDD, path - pathPeak);
+}
+console.log(
+  "sample path",
+  "profit $" + path.toFixed(2),
+  "max drawdown $" + maxDD.toFixed(2),
+  "worst trade", "$" + (Math.min(...liveRows.map((r) => r.net)) / 100).toFixed(2),
+  "best trade", "$" + (Math.max(...liveRows.map((r) => r.net)) / 100).toFixed(2)
+);
+
+let seed = 20261218;
+const rand = () => {
+  seed = (seed * 1664525 + 1013904223) >>> 0;
+  return seed / 4294967296;
+};
+const quantile = (sorted, p) => sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))];
+function bootstrapProfit(days, trials = 20000) {
+  const sums = [];
+  for (let i = 0; i < trials; i++) {
+    let sum = 0;
+    for (let d = 0; d < days; d++) sum += daily[Math.floor(rand() * daily.length)];
+    sums.push(sum);
+  }
+  sums.sort((a, b) => a - b);
+  return {
+    mean: sums.reduce((s, v) => s + v, 0) / sums.length,
+    p05: quantile(sums, 0.05),
+    median: quantile(sums, 0.5),
+    p95: quantile(sums, 0.95),
+    lossPct: 100 * sums.filter((v) => v < 0).length / sums.length,
+  };
+}
+console.log("Day-resample profit range (20,000 runs, entry-day P&L):");
+for (const days of [7, 30, 90, 365]) {
+  const b = bootstrapProfit(days);
+  console.log(
+    String(days).padStart(3) + " days:",
+    "mean $" + b.mean.toFixed(2),
+    "5%-95% $" + b.p05.toFixed(2) + " to $" + b.p95.toFixed(2),
+    "median $" + b.median.toFixed(2),
+    "loss chance", b.lossPct.toFixed(1) + "%"
+  );
+}
+console.log("Each +1c of real average edge adds about $" + (liveTradesPerDay * 30.4375 * 0.01).toFixed(2) + " per month.");
