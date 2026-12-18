@@ -481,6 +481,24 @@ check(
     prematchPaperEntry(preRows.map((row) => ({ ...row, ask: null })), preStartMs - 60000) === null,
   ""
 );
+const preDoublesRows = [
+  { ticker: "PRE-DA", event_ticker: "KXITFDOUBLES-26DEC18PRE", player: "Fav One / Fav Two", event_title: "Fav One / Fav Two vs Dog One / Dog Two", tour: "ATP", series: "KXITFDOUBLES", mid: 62, bid: 60, ask: 61, start_time: preStart, live: false, series_age: 12, model_prob: null },
+  { ticker: "PRE-DB", event_ticker: "KXITFDOUBLES-26DEC18PRE", player: "Dog One / Dog Two", event_title: "Fav One / Fav Two vs Dog One / Dog Two", tour: "ATP", series: "KXITFDOUBLES", mid: 38, bid: 37, ask: 39, start_time: preStart, live: false, series_age: 12, model_prob: null },
+];
+const preDoublesEntry = prematchPaperEntry(preDoublesRows, preStartMs - 60000, { allowDoubles: true });
+check(
+  "paper pre-match logger logs a doubles pair with the same ask band and fee",
+  Boolean(preDoublesEntry) &&
+    preDoublesEntry.doubles === true &&
+    preDoublesEntry.market_ticker === "PRE-DA" &&
+    preDoublesEntry.trigger_ask === 61 &&
+    preDoublesEntry.trigger_bid === 60 &&
+    preDoublesEntry.trigger_mid === 62 &&
+    Math.abs(preDoublesEntry.fee - 0.02) < 1e-9 &&
+    prematchPaperEntry(preDoublesRows, preStartMs - 60000) === null &&
+    prematchPaperEntry([{ ...preDoublesRows[0], ask: 76, mid: 78 }, preDoublesRows[1]], preStartMs - 60000, { allowDoubles: true }) === null,
+  JSON.stringify(preDoublesEntry)
+);
 const preWatcher = { ...preEntry, rule: "prematch_fav_ask_50_74", status: "triggered" };
 const preWin = paperAddonResult(preWatcher, 1);
 const preLoss = paperAddonResult(preWatcher, 0);

@@ -327,7 +327,8 @@ cap.
   bid/ask with the fee formula, and a live cycle can miss a signal or exit late.
   The rule is one contract and paper only; it can lose money and has no stop loss.
 - **Some markets stay unpriced.** A player with no settled Kalshi match, or a doubles
-  pair, cannot be priced: the model leaves it `—` and never bets on it. The dashboard
+  pair, cannot be priced: the model leaves it `—` and never bets on it. Paper loggers
+  still record singles and doubles. The dashboard
   shows how many live singles markets are priced, how many wait for a rating, and how
   many doubles are left out. In December 2026 that was about 81% of singles markets.
 - Paper fills use the live ask price plus the Kalshi fee formula (7% × p × (1−p), rounded
@@ -463,9 +464,10 @@ different on the site, and why:
   70-79c favorite and logs a hypothetical 1-contract YES buy at the first live ask
   after 30 minutes that is 10c below the pre-match mid while the live mid is at
   least 50c. `prematch_fav_ask_50_74` logs a hypothetical 1-contract YES buy at
-  the real ask when a pre-match singles favorite's YES ask is 50-74c. Both settle
-  with the match result in `paper_addons`, write a line to the activity log, and
-  add no ledger row. `set1_challenger_spread5` is a paper-only Set 1 logger for ATP
+  the real ask when a pre-match singles favorite's YES ask is 50-74c.
+  `prematch_fav_ask_50_74_doubles` runs the same rule on doubles pairs. These
+  settle with the match result in `paper_addons`, write a line to the activity
+  log, and add no ledger row. `set1_challenger_spread5` is a paper-only Set 1 logger for ATP
   Challenger. It reads the set-winner feed separately from the match feed and
   logs one 1-contract paper row per match at the first pre-match quote with a
   two-sided market, spread 5c or less and quote age 120s or less. The fair chance
@@ -481,6 +483,8 @@ different on the site, and why:
   ask is at least 20c below the pre-match mid, at most 60c, with spread 5c or
   less. The row holds to settlement, writes one activity log line, and adds no
   ledger row. It tests the Gulin pattern on all singles matches.
+  `live_fav_drop20_hold_doubles_v1` runs the same Gulin rule on doubles pairs with
+  the same filters, so the pattern can be tested on doubles on paper first.
   `paper_live_snapshots` is a paper-only live snapshot logger for ATP Challenger.
   Once per cycle it saves one row per live match in its own table: the score
   (sets, games, points, tiebreak, server, advantage), serve stats for both

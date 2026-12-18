@@ -28,15 +28,26 @@ import { feeCents, playerKey } from "./pricing.js";
 
 const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 
-// Pick the pre-match favorite from one singles match group (two market rows).
-// The favorite is the side with the higher YES mid price. Returns null when
-// the rows are not a clean singles pair or have no usable start time.
-export function prematchFavorite(rows) {
+// True when the match group is doubles: the series or event ticker has
+// DOUBLES, or the event title or a player name is a pair with " / ".
+export function isDoublesRows(rows) {
+  return (rows || []).some(
+    (row) =>
+      /DOUBLES/i.test(String(row.series || row.event_ticker || row.ticker || "")) ||
+      /\s\/\s/.test(String(row.event_title || "")) ||
+      /\s\/\s/.test(String(row.player || ""))
+  );
+}
+
+// Pick the pre-match favorite from one match group (two market rows). The
+// favorite is the side with the higher YES mid price. Returns null when the
+// rows are not a clean pair or have no usable start time. A doubles group is
+// skipped unless options.allowDoubles is true; the result has a doubles flag.
+export function prematchFavorite(rows, options = {}) {
   if (!Array.isArray(rows) || rows.length !== 2) return null;
+  const doubles = isDoublesRows(rows);
+  if (doubles && !options.allowDoubles) return null;
   const title = String(rows[0].event_title || rows[1].event_title || "");
-  if (/\s\/\s/.test(title)) return null;
-  if (rows.some((row) => /DOUBLES/i.test(String(row.series || row.event_ticker || row.ticker || "")))) return null;
-  if (rows.some((row) => /\s\/\s/.test(String(row.player || "")))) return null;
   const [a, b] = rows;
   const midA = Number(a.mid);
   const midB = Number(b.mid);
@@ -52,6 +63,7 @@ export function prematchFavorite(rows) {
     tour: fav.tour || (rows.find((row) => row.tour) || {}).tour || null,
     event_title: title || null,
     player: fav.player || null,
+    doubles,
     pre_mid: round(Number(fav.mid), 2),
     pre_ask: Number.isFinite(ask) && ask > 0 ? round(ask, 2) : null,
     start_time: startRaw,
@@ -73,8 +85,8 @@ export function inPrematchPaperBand(ask) {
 // the 50-74c band. The paper buy is 1 contract YES at that ask plus the real
 // rounded-up fee. Returns null when the match is live, started, out of band or
 // has no usable ask.
-export function prematchPaperEntry(rows, nowMs) {
-  const ref = prematchFavorite(rows);
+export function prematchPaperEntry(rows, nowMs, options = {}) {
+  const ref = prematchFavorite(rows, options);
   if (!ref) return null;
   if (!(nowMs < ref.start_ms)) return null;
   if ((rows || []).some((row) => row.live)) return null;
@@ -87,6 +99,7 @@ export function prematchPaperEntry(rows, nowMs) {
   const modelProb = Number(fav.model_prob);
   return {
     side: "yes",
+    doubles: Boolean(ref.doubles),
     market_ticker: ref.market_ticker,
     tour: ref.tour,
     event_title: ref.event_title,

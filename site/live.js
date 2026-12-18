@@ -29,9 +29,11 @@ import {
   MAX_OPEN_BETS,
   MODEL_VERSION,
   PAPER_ADDON_RULE,
+  PAPER_GULIN_DOUBLES_RULE,
   PAPER_GULIN_MIN_PRE_MID,
   PAPER_GULIN_RULE,
   PAPER_LIVE_SNAPSHOT_KEEP_DAYS,
+  PAPER_PREMATCH_DOUBLES_RULE,
   PAPER_PREMATCH_RULE,
   PAPER_SET1_RULE,
   PAPER_SET1_SERIES,
@@ -704,13 +706,17 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
           const label =
             watcher.rule === PAPER_GULIN_RULE
               ? "PAPER GULIN"
-              : watcher.rule === PAPER_PREMATCH_RULE
-                ? "PAPER PREMATCH"
-                : watcher.rule === PAPER_SET1_RULE
-                  ? "PAPER SET 1"
-                  : watcher.rule === PAPER_SET1_UNDERDOG_RULE
-                    ? "PAPER SET 1 UNDERDOG"
-                    : "PAPER ADD-ON";
+              : watcher.rule === PAPER_GULIN_DOUBLES_RULE
+                ? "PAPER GULIN DOUBLES"
+                : watcher.rule === PAPER_PREMATCH_RULE
+                  ? "PAPER PREMATCH"
+                  : watcher.rule === PAPER_PREMATCH_DOUBLES_RULE
+                    ? "PAPER PREMATCH DOUBLES"
+                    : watcher.rule === PAPER_SET1_RULE
+                      ? "PAPER SET 1"
+                      : watcher.rule === PAPER_SET1_UNDERDOG_RULE
+                        ? "PAPER SET 1 UNDERDOG"
+                        : "PAPER ADD-ON";
           addLog(
             "info",
             `${label} SETTLED ${watcher.event_title || watcher.event_ticker}: ${String(watcher.side || "yes").toUpperCase()} ${watcher.player} ` +
@@ -1361,90 +1367,98 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   // Paper-only Gulin logger: freeze the pre-match favorite (higher mid, 50c or
   // more) before the start, then log one hypothetical 1-contract YES buy when
   // its live ask drops 20c or more below the pre-match mid. Holds to settlement.
+  // Singles and doubles use the same filters under separate rule names.
+  const gulinRules = [
+    { rule: PAPER_GULIN_RULE, doubles: false },
+    { rule: PAPER_GULIN_DOUBLES_RULE, doubles: true },
+  ];
   for (const [eventTicker, rows] of paperGroups) {
-    const key = `${PAPER_GULIN_RULE}|${eventTicker}`;
-    const existing = paperAddonByEvent.get(key);
-    const ref = prematchFavorite(rows);
+    const allRef = prematchFavorite(rows, { allowDoubles: true });
     const isLive = rows.some((row) => row.live);
-    const bandOk = Boolean(ref) && ref.pre_mid >= PAPER_GULIN_MIN_PRE_MID;
-    if (bandOk && !isLive && ref.start_ms > now * 1000) {
-      if (!existing) {
-        const watcher = {
-          rule: PAPER_GULIN_RULE,
-          event_ticker: eventTicker,
-          market_ticker: ref.market_ticker,
-          tour: ref.tour,
-          event_title: ref.event_title,
-          player: ref.player,
-          pre_mid: ref.pre_mid,
-          pre_ask: ref.pre_ask,
-          start_time: ref.start_time,
-          recorded_at: stamp,
-          status: "watching",
-        };
-        paperAddonByEvent.set(key, watcher);
-        writes.push(
-          env.DB.prepare(
-            `INSERT INTO paper_addons(rule, event_ticker, market_ticker, tour, event_title, player,
-                pre_mid, pre_ask, start_time, recorded_at, status)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'watching')`
-          ).bind(
-            watcher.rule,
-            watcher.event_ticker,
-            watcher.market_ticker,
-            watcher.tour,
-            watcher.event_title,
-            watcher.player,
-            watcher.pre_mid,
-            watcher.pre_ask,
-            watcher.start_time,
-            watcher.recorded_at
-          )
-        );
-      } else if (existing.status === "watching") {
-        if (
-          existing.market_ticker === ref.market_ticker &&
-          existing.player === ref.player &&
-          near(existing.pre_mid, ref.pre_mid, 0.01) &&
-          near(existing.pre_ask, ref.pre_ask, 0.01) &&
-          existing.start_time === ref.start_time &&
-          existing.event_title === ref.event_title
-        ) {
-          continue;
+    for (const cfg of gulinRules) {
+      const key = `${cfg.rule}|${eventTicker}`;
+      const existing = paperAddonByEvent.get(key);
+      const ref = allRef && Boolean(allRef.doubles) === cfg.doubles ? allRef : null;
+      const bandOk = Boolean(ref) && ref.pre_mid >= PAPER_GULIN_MIN_PRE_MID;
+      if (bandOk && !isLive && ref.start_ms > now * 1000) {
+        if (!existing) {
+          const watcher = {
+            rule: cfg.rule,
+            event_ticker: eventTicker,
+            market_ticker: ref.market_ticker,
+            tour: ref.tour,
+            event_title: ref.event_title,
+            player: ref.player,
+            pre_mid: ref.pre_mid,
+            pre_ask: ref.pre_ask,
+            start_time: ref.start_time,
+            recorded_at: stamp,
+            status: "watching",
+          };
+          paperAddonByEvent.set(key, watcher);
+          writes.push(
+            env.DB.prepare(
+              `INSERT INTO paper_addons(rule, event_ticker, market_ticker, tour, event_title, player,
+                  pre_mid, pre_ask, start_time, recorded_at, status)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'watching')`
+            ).bind(
+              watcher.rule,
+              watcher.event_ticker,
+              watcher.market_ticker,
+              watcher.tour,
+              watcher.event_title,
+              watcher.player,
+              watcher.pre_mid,
+              watcher.pre_ask,
+              watcher.start_time,
+              watcher.recorded_at
+            )
+          );
+        } else if (existing.status === "watching") {
+          if (
+            existing.market_ticker === ref.market_ticker &&
+            existing.player === ref.player &&
+            near(existing.pre_mid, ref.pre_mid, 0.01) &&
+            near(existing.pre_ask, ref.pre_ask, 0.01) &&
+            existing.start_time === ref.start_time &&
+            existing.event_title === ref.event_title
+          ) {
+            continue;
+          }
+          existing.market_ticker = ref.market_ticker;
+          existing.player = ref.player;
+          existing.tour = ref.tour;
+          existing.event_title = ref.event_title;
+          existing.pre_mid = ref.pre_mid;
+          existing.pre_ask = ref.pre_ask;
+          existing.start_time = ref.start_time;
+          writes.push(
+            env.DB.prepare(
+              `UPDATE paper_addons SET market_ticker = ?, tour = ?, event_title = ?, player = ?,
+                  pre_mid = ?, pre_ask = ?, start_time = ?
+               WHERE id = ? AND status = 'watching'`
+            ).bind(
+              existing.market_ticker,
+              existing.tour,
+              existing.event_title,
+              existing.player,
+              existing.pre_mid,
+              existing.pre_ask,
+              existing.start_time,
+              existing.id
+            )
+          );
         }
-        existing.market_ticker = ref.market_ticker;
-        existing.player = ref.player;
-        existing.tour = ref.tour;
-        existing.event_title = ref.event_title;
-        existing.pre_mid = ref.pre_mid;
-        existing.pre_ask = ref.pre_ask;
-        existing.start_time = ref.start_time;
-        writes.push(
-          env.DB.prepare(
-            `UPDATE paper_addons SET market_ticker = ?, tour = ?, event_title = ?, player = ?,
-                pre_mid = ?, pre_ask = ?, start_time = ?
-             WHERE id = ? AND status = 'watching'`
-          ).bind(
-            existing.market_ticker,
-            existing.tour,
-            existing.event_title,
-            existing.player,
-            existing.pre_mid,
-            existing.pre_ask,
-            existing.start_time,
-            existing.id
-          )
-        );
+      } else if (
+        existing &&
+        existing.status === "watching" &&
+        !isLive &&
+        (!ref || ref.pre_mid < PAPER_GULIN_MIN_PRE_MID)
+      ) {
+        // The favorite left the band before the match started.
+        paperAddonByEvent.delete(key);
+        writes.push(env.DB.prepare("DELETE FROM paper_addons WHERE id = ? AND status = 'watching'").bind(existing.id));
       }
-    } else if (
-      existing &&
-      existing.status === "watching" &&
-      !isLive &&
-      (!ref || ref.pre_mid < PAPER_GULIN_MIN_PRE_MID)
-    ) {
-      // The favorite left the band before the match started.
-      paperAddonByEvent.delete(key);
-      writes.push(env.DB.prepare("DELETE FROM paper_addons WHERE id = ? AND status = 'watching'").bind(existing.id));
     }
   }
 
@@ -1453,12 +1467,13 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   // the band. No bets, no stakes, no ledger.
   let paperEntries = 0;
   for (const [eventTicker, rows] of paperGroups) {
-    const key = `${PAPER_PREMATCH_RULE}|${eventTicker}`;
-    if (paperAddonByEvent.has(key)) continue;
-    const entry = prematchPaperEntry(rows, now * 1000);
+    const entry = prematchPaperEntry(rows, now * 1000, { allowDoubles: true });
     if (!entry) continue;
+    const rule = entry.doubles ? PAPER_PREMATCH_DOUBLES_RULE : PAPER_PREMATCH_RULE;
+    const key = `${rule}|${eventTicker}`;
+    if (paperAddonByEvent.has(key)) continue;
     const watcher = {
-      rule: PAPER_PREMATCH_RULE,
+      rule,
       event_ticker: eventTicker,
       market_ticker: entry.market_ticker,
       tour: entry.tour,
@@ -1511,8 +1526,8 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     );
     addLog(
       "info",
-      `PAPER PREMATCH ENTRY ${watcher.event_title || watcher.event_ticker}: YES ${watcher.player} @ ${watcher.trigger_ask}c ` +
-        `(mid ${watcher.trigger_mid}c, bid ${watcher.trigger_bid === null ? "-" : watcher.trigger_bid}c) | paper only, no bet`
+      `${entry.doubles ? "PAPER PREMATCH DOUBLES ENTRY" : "PAPER PREMATCH ENTRY"} ${watcher.event_title || watcher.event_ticker}: ` +
+        `YES ${watcher.player} @ ${watcher.trigger_ask}c (mid ${watcher.trigger_mid}c, bid ${watcher.trigger_bid === null ? "-" : watcher.trigger_bid}c) | paper only, no bet`
     );
     paperEntries += 1;
   }
@@ -1670,7 +1685,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     if (watcher.status !== "watching") continue;
     const row = matchesByTicker.get(watcher.market_ticker);
     if (!row) continue;
-    const isGulin = watcher.rule === PAPER_GULIN_RULE;
+    const isGulin = watcher.rule === PAPER_GULIN_RULE || watcher.rule === PAPER_GULIN_DOUBLES_RULE;
     const trigger = isGulin ? gulinTrigger(watcher, row, now * 1000) : paperAddonTrigger(watcher, row, now * 1000);
     if (!trigger) continue;
     Object.assign(watcher, trigger, { status: "triggered" });
@@ -1692,9 +1707,10 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
       )
     );
     if (isGulin) {
+      const gulinLabel = watcher.rule === PAPER_GULIN_DOUBLES_RULE ? "PAPER GULIN DOUBLES BET" : "PAPER GULIN BET";
       addLog(
         "info",
-        `PAPER GULIN BET ${watcher.event_title || watcher.event_ticker}: YES ${watcher.player} pre ${watcher.pre_mid}c -> ` +
+        `${gulinLabel} ${watcher.event_title || watcher.event_ticker}: YES ${watcher.player} pre ${watcher.pre_mid}c -> ` +
           `ask ${watcher.trigger_ask}c at minute ${watcher.trigger_minute} (mid ${watcher.trigger_mid}c) | 1 contract, hold to settlement, paper only, no bet`
       );
       paperGulinEntries += 1;

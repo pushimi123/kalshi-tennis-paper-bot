@@ -36,7 +36,7 @@ import {
 } from "./kalshi.js";
 import { advanceSettlementCursor, planSeriesRefresh, planSettlementSeries } from "./live.js";
 import { liveBetReady } from "./livefeed.js";
-import { PAPER_GULIN_RULE, PAPER_SWING_RULE } from "./config.js";
+import { PAPER_GULIN_DOUBLES_RULE, PAPER_GULIN_RULE, PAPER_SWING_RULE } from "./config.js";
 import { gulinTrigger, paperAddonResult, prematchFavorite } from "./paper_addons.js";
 import { collectSwingEntries, swingCandidate } from "./swing.js";
 import { exitDecision } from "./trading.js";
@@ -543,6 +543,39 @@ const freshDb = (file) => {
     win.status === "settled" && Math.abs(win.pnl - (1 - 0.52 - 0.02)) < 1e-9 &&
       loss.status === "settled" && Math.abs(loss.pnl - (0 - 0.52 - 0.02)) < 1e-9,
     JSON.stringify({ win, loss })
+  );
+}
+
+// ------------------------------------------------- paper doubles loggers
+{
+  const start = new Date(Date.now() + 2 * 3600 * 1000).toISOString();
+  const startMs = Date.parse(start);
+  const rows = [
+    { ticker: "DBL-A", event_ticker: "KXATPCHALLENGERDOUBLES-26DEC18DBL", player: "Fav One / Fav Two", event_title: "Fav One / Fav Two vs Dog One / Dog Two", tour: "ATP", series: "KXATPCHALLENGERDOUBLES", mid: 68, bid: 67, ask: 68, start_time: start, live: false },
+    { ticker: "DBL-B", event_ticker: "KXATPCHALLENGERDOUBLES-26DEC18DBL", player: "Dog One / Dog Two", event_title: "Fav One / Fav Two vs Dog One / Dog Two", tour: "ATP", series: "KXATPCHALLENGERDOUBLES", mid: 32, bid: 31, ask: 33, start_time: start, live: false },
+  ];
+  const skipped = prematchFavorite(rows);
+  const fav = prematchFavorite(rows, { allowDoubles: true });
+  check(
+    "pre-match favorite keeps doubles off unless asked",
+    skipped === null && Boolean(fav) && fav.doubles === true && fav.market_ticker === "DBL-A" && fav.pre_mid === 68 && fav.pre_ask === 68,
+    JSON.stringify(fav)
+  );
+  const watcher = { ...fav, rule: PAPER_GULIN_DOUBLES_RULE, status: "watching" };
+  const liveRow = { ...rows[0], live: true, live_source: "kalshi", series_age: 30, bid: 47, ask: 48, mid: 47.5 };
+  const trigger = gulinTrigger(watcher, liveRow, startMs + 45 * 60000);
+  const noTrigger = gulinTrigger(watcher, { ...liveRow, bid: 49, ask: 50, mid: 49.5 }, startMs + 45 * 60000);
+  check(
+    "Gulin logger logs a doubles pair with the same 20c drop and spread filters",
+    Boolean(trigger) && trigger.side === "yes" && trigger.trigger_ask === 48 && trigger.trigger_minute === 45 &&
+      trigger.fee === 0.02 && noTrigger === null,
+    JSON.stringify(trigger)
+  );
+  const settled = paperAddonResult({ ...watcher, ...trigger, status: "triggered" }, 1);
+  check(
+    "Gulin logger doubles bet holds to settlement at 1 contract",
+    settled.status === "settled" && Math.abs(settled.pnl - (1 - 0.48 - 0.02)) < 1e-9,
+    JSON.stringify(settled)
   );
 }
 

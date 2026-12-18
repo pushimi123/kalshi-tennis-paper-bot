@@ -133,8 +133,10 @@ export const PAPER_ADDON_MIN_LIVE_MID = 50;
 // Paper-only pre-match logger for the 50-74c ask band. Logging only: it never
 // places a bet or changes the ledger. When a pre-match singles favorite's real
 // YES ask is from 50c up to (but not including) 75c, it logs one hypothetical
-// 1-contract YES buy at that ask. Rows settle with the match result.
+// 1-contract YES buy at that ask. Rows settle with the match result. The same
+// rule runs on doubles under the *_doubles name.
 export const PAPER_PREMATCH_RULE = "prematch_fav_ask_50_74";
+export const PAPER_PREMATCH_DOUBLES_RULE = "prematch_fav_ask_50_74_doubles";
 export const PAPER_PREMATCH_ASK_MIN = 50;
 export const PAPER_PREMATCH_ASK_MAX = 75;
 // Paper-only Gulin logger: pre-match favorites that drop in-play and hold to
@@ -143,8 +145,9 @@ export const PAPER_PREMATCH_ASK_MAX = 75;
 // then logs one hypothetical 1-contract YES buy at the first confirmed live
 // quote where the favorite's ask is at least 20c below its pre-match mid, the
 // ask is at most 60c, and the spread is 5c or less. The row settles with the
-// match result.
+// match result. The same rule runs on doubles under the *_doubles name.
 export const PAPER_GULIN_RULE = "live_fav_drop20_hold_v1";
+export const PAPER_GULIN_DOUBLES_RULE = "live_fav_drop20_hold_doubles_v1";
 export const PAPER_GULIN_MIN_PRE_MID = 50;
 export const PAPER_GULIN_DROP_CENTS = 20;
 export const PAPER_GULIN_MIN_ASK = 3;
