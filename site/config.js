@@ -234,7 +234,10 @@ export const PAPER_LIVE_SNAPSHOT_KEEP_DAYS = 30;
 // ledger). It is the only rule that opens new bets; pre-match and live
 // high-favorite bets are off.
 // Backtest on settled Kalshi tennis markets (Oct-Dec 2026, 1-minute quotes):
-// after the YES mid moves 20c or more in 10 minutes, buy the side that fell.
+// after the YES mid moves 20c or more in 45 minutes, buy the side that fell.
+// A 1-minute cycle sweep on the same sample put the 45-minute lookback about
+// 30% above the 10-minute baseline ($150 vs $113 over 69 days, positive in
+// both halves, all months, and with entry +2c / exit -2c fills).
 // Entry filter test: drop 20c+ with entry 30c or less made 888 trades,
 // +12.16c average net after fees, total +$107.97, positive in both halves and
 // all months. Exit: take profit at +40c, else sell at the bid 60 minutes
@@ -243,9 +246,12 @@ export const PAPER_LIVE_SNAPSHOT_KEEP_DAYS = 30;
 // less, one contract, max 25 open swing trades. Rule is tagged with its own
 // model_version; the existing pre-match and live high-favorite bets keep their
 // hold-to-settlement rule.
-export const PAPER_SWING_RULE = "live_swing_drop20_entry30_10m_hold60_v2";
-// Open v1 swing bets still use the swing exit rule after the filter change.
-export const PAPER_SWING_LEGACY_RULES = ["live_swing_drop25_10m_hold60_v1"];
+export const PAPER_SWING_RULE = "live_swing_drop20_entry30_45m_hold60_v3";
+// Open v1 and v2 swing bets still use the swing exit rule after the filter change.
+export const PAPER_SWING_LEGACY_RULES = [
+  "live_swing_drop25_10m_hold60_v1",
+  "live_swing_drop20_entry30_10m_hold60_v2",
+];
 export function isPaperSwingRule(version) {
   const value = String(version || "");
   return value === PAPER_SWING_RULE || PAPER_SWING_LEGACY_RULES.includes(value);
@@ -256,7 +262,7 @@ export const PAPER_SWING_SERIES = [
   "KXATPMATCH",
   "KXWTAMATCH",
 ];
-export const PAPER_SWING_LOOKBACK_MINUTES = 10;
+export const PAPER_SWING_LOOKBACK_MINUTES = 45;
 export const PAPER_SWING_DROP_CENTS = 20;
 export const PAPER_SWING_HOLD_MINUTES = 60;
 export const PAPER_SWING_MIN_ENTRY_CENTS = 3;
@@ -265,7 +271,7 @@ export const PAPER_SWING_MAX_SPREAD = 5;
 export const PAPER_SWING_CONTRACTS = 1;
 export const PAPER_SWING_MAX_OPEN = 25;
 export const PAPER_SWING_TAKE_PROFIT_CENTS = 40; // sell early when the exit bid is entry + 40c
-export const PAPER_SWING_MAX_SIGNAL_AGE_SECONDS = 300; // 10-minute swing data must be newer than 5 min
+export const PAPER_SWING_MAX_SIGNAL_AGE_SECONDS = 300; // swing candle data must be newer than 5 min
 // Older low-conviction live bets used closer exits: take profit at +15% and a
 // trail from +12% with a 7-point giveback. New high-conviction bets (65% or
 // more) hold to settlement; these levels only apply to old open bets.
@@ -280,7 +286,7 @@ export const KALSHI_LIVE_TTL = 45; // seconds between Kalshi live score reads
 export const KALSHI_BOOK_TTL = 45; // seconds between order book reads
 export const KALSHI_DEPTH_CENTS = 5; // depth counted within this many cents of the best price
 export const KALSHI_CANDLE_MINUTES = 5; // price swing window in minutes
-export const KALSHI_CANDLE_WINDOW_MINUTES = 12; // candle lookback; holds a full 10-minute swing plus the reference close
+export const KALSHI_CANDLE_WINDOW_MINUTES = 50; // candle lookback; holds a full 45-minute swing plus the reference close
 export const KALSHI_CANDLE_TTL = 45; // seconds between candlestick reads; fresh 1-minute candle each cycle
 export const KALSHI_TRADES_TTL = 60; // seconds between trade tape reads
 export const KALSHI_TARGETS_TTL = 6 * 3600; // seconds between player identity reads

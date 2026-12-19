@@ -1936,7 +1936,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
 
   // --- paper live swing trades (in-play mean reversion) ---
   // Uses the main paper bets book and ledger, tagged with PAPER_SWING_RULE.
-  // One contract, entry 3-30c, live confirmed price, 10-minute YES mid move of
+  // One contract, entry 3-30c, live confirmed price, 45-minute YES mid move of
   // 20c or more. Sells 60 minutes later. A match can already have a model bet;
   // only a market that already has a bet is skipped (bets.market_ticker is
   // unique).
@@ -2001,7 +2001,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
       addLog(
         "bet",
         `SWING BET ${title}: ${cand.side.toUpperCase()} ${cand.contracts}x ${cand.player} @ ${cand.price_cents}c | ` +
-          `10m swing ${cand.swing_cents > 0 ? "+" : ""}${cand.swing_cents}c, spread ${cand.spread}c | ` +
+          `${PAPER_SWING_LOOKBACK_MINUTES}m swing ${cand.swing_cents > 0 ? "+" : ""}${cand.swing_cents}c, spread ${cand.spread}c | ` +
           `sell after ${PAPER_SWING_HOLD_MINUTES}m | balance $${balance.toFixed(2)}`
       );
       betRows.push({

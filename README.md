@@ -90,7 +90,7 @@ the secret it falls back to its D1 binding.
 3. **In-play only.** New bets open only during live matches. Pre-match bets are
    off (`PREMATCH_BETS_ENABLED = false`). The main strategy is the live dip swing
    rule (see **Main in-play strategy: live dip swing** below): on a live confirmed
-   match, buy the side that fell 20c or more in 10 minutes, at 3-30c, with a
+   match, buy the side that fell 20c or more in 45 minutes, at 3-30c, with a
    spread of 5c or less. The fee is 0.07 × p × (1−p) per contract, rounded up to a
    whole cent per order, and the fee is charged on entry and exit.
 4. **Stake and limits.** The dip swing uses 1 contract, max 25 open swing trades,
@@ -107,7 +107,7 @@ the secret it falls back to its D1 binding.
    the market price, so the model Brier score, the market Brier score and the
    calibration can be compared later.
 7. **Exits.** The live dip swing rule is the main strategy. It buys a sharp
-   10-minute price drop and takes profit at +40c, otherwise sells after a
+   45-minute price drop and takes profit at +40c, otherwise sells after a
    60-minute hold (see **Main in-play strategy: live dip swing** below). Old
    model bets hold to settlement: no stop loss, take profit, trailing stop or
    early sale. Legacy bets with no model version are closed early too (see item
@@ -177,9 +177,12 @@ across months, series and both halves of the sample. Entry-filter tests then
 selected a 20c drop and a 30c entry cap. This rule is now the bot's main
 strategy and uses the main paper bets ledger.
 
-- **Rule (`PAPER_SWING_RULE = "live_swing_drop20_entry30_10m_hold60_v2"`).** On a
+- **Rule (`PAPER_SWING_RULE = "live_swing_drop20_entry30_45m_hold60_v3"`).** On a
   live confirmed match with a fresh price and spread of 5c or less, watch the YES
-  mid over the last 10 minutes (`swing_10m`). If YES mid falls 20c or more, buy
+  mid over the last 45 minutes (`swing_10m`, the field name is kept for
+  compatibility). The 45-minute lookback replaced 10 minutes after a 1-minute
+  cycle backtest: $150 vs $113 over 69 days, positive in both halves, all
+  months and with worse fills. If YES mid falls 20c or more, buy
   YES at the ask. If YES mid rises 20c or more, buy NO at the NO ask
   (`100 - YES bid`). Entry price must be 3c to 30c.
 - **Exit system.**
@@ -196,11 +199,12 @@ strategy and uses the main paper bets ledger.
   `KXATPMATCH` and `KXWTAMATCH`. One contract, one candidate per match per cycle
   (the cheaper side if both sides signal), and max 25 open swing trades. A match
   that already has a model bet can still take a swing trade, but a market that
-  already has a swing trade is skipped. The 10-minute swing
+  already has a swing trade is skipped. The swing candle
   data must be fresh (`PAPER_SWING_MAX_SIGNAL_AGE_SECONDS`, 300 s). Uses the
   main paper bets book and ledger, so it shows on the dashboard; each bet is
   tagged with `model_version = PAPER_SWING_RULE`. Open v1 swing bets
-  (`live_swing_drop25_10m_hold60_v1`) still use the same swing exit rule. The fee
+  (`live_swing_drop25_10m_hold60_v1`) and v2 bets
+  (`live_swing_drop20_entry30_10m_hold60_v2`) still use the same swing exit rule. The fee
   is charged on entry and exit, and the bot opens only this rule during live
   matches.
 - **Backtest result (live-compatible).** Drop 20c or more with entry 30c or

@@ -1,7 +1,7 @@
 // Paper-only in-play swing rule (mean reversion after a sharp price move).
 //
 // Backtest on 4,030 settled Kalshi tennis matches with usable 1-minute quotes
-// (Oct-Dec 2026): after YES mid moves 20c or more over 10 minutes, buy the side
+// (Oct-Dec 2026): after YES mid moves 20c or more over 45 minutes, buy the side
 // that fell (YES at ask, or NO at 100 - YES bid). Exit: take profit at +40c,
 // else sell at the bid 60 minutes later, else wait for a valid quote or settle.
 // No stop loss. Live confirmed matches only, entry 3-30c, spread 5c or less,
@@ -65,7 +65,7 @@ export function swingCandidate(row) {
 // Compact diagnostics for one cycle: which swing filters reject each market in
 // an eligible series. Each market is counted under the first filter it fails,
 // in the same order the live rule checks them: live source/fresh price, quote
-// spread, 10-minute move, entry price band, then time left.
+// spread, lookback move, entry price band, then time left.
 export function swingDiagnostics(rows) {
   const counts = { live: 0, eligible: 0, other_series: 0, not_live: 0, spread: 0, move: 0, price: 0, time: 0, pass: 0 };
   for (const row of rows || []) {
@@ -109,7 +109,7 @@ export function swingDiagnostics(rows) {
   return counts;
 }
 
-// Pick at most one candidate per match, biggest 10-minute move first. Both
+// Pick at most one candidate per match, biggest lookback move first. Both
 // sides of one match can signal the same move, so keep the cheaper fill.
 export function collectSwingEntries(rows, { limit = Infinity } = {}) {
   const byEvent = new Map();

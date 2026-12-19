@@ -45,6 +45,7 @@ import {
   PAPER_LIVE_SCORE_RULE,
   PAPER_SWING_DROP_CENTS,
   PAPER_SWING_LEGACY_RULES,
+  PAPER_SWING_LOOKBACK_MINUTES,
   PAPER_SWING_MAX_ENTRY_CENTS,
   PAPER_SWING_RULE,
   PAPER_UNDERDOG_RULE,
@@ -453,20 +454,21 @@ const freshDb = (file) => {
     model_prob: 0.4,
   };
   check(
-    "live dip swing uses a 20c drop and a 30c entry cap",
-    PAPER_SWING_DROP_CENTS === 20 && PAPER_SWING_MAX_ENTRY_CENTS === 30,
+    "live dip swing uses a 20c drop over 45 minutes and a 30c entry cap",
+    PAPER_SWING_DROP_CENTS === 20 && PAPER_SWING_MAX_ENTRY_CENTS === 30 && PAPER_SWING_LOOKBACK_MINUTES === 45 &&
+      PAPER_SWING_RULE.includes("_45m_") && PAPER_SWING_LEGACY_RULES.includes("live_swing_drop20_entry30_10m_hold60_v2"),
     JSON.stringify({ drop: PAPER_SWING_DROP_CENTS, maxEntry: PAPER_SWING_MAX_ENTRY_CENTS })
   );
   const drop = swingCandidate(liveSwing);
   check(
-    "a live 20c drop over 10 minutes buys YES at the ask",
+    "a live 20c drop over 45 minutes buys YES at the ask",
     Boolean(drop) && drop.side === "yes" && drop.price_cents === 22 && drop.price === 0.22 && drop.contracts === 1 && drop.fee === 0.02 && drop.cost === 0.22,
     JSON.stringify(drop)
   );
   const riseRow = { ...liveSwing, ticker: "KXATPCHALLENGERMATCH-26DEC18AAA-A", player: "B Player", bid: 72, ask: 74, no_ask: 28, mid: 73, swing_10m: 20 };
   const rise = swingCandidate(riseRow);
   check(
-    "a live 20c rise over 10 minutes buys NO at 100 - YES bid",
+    "a live 20c rise over 45 minutes buys NO at 100 - YES bid",
     Boolean(rise) && rise.side === "no" && rise.price_cents === 28 && rise.price === 0.28,
     JSON.stringify(rise)
   );
