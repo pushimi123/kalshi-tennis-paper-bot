@@ -51,7 +51,7 @@ import {
   PREMATCH_BETS_ENABLED,
 } from "./config.js";
 import { gulinTrigger, paperAddonResult, prematchFavorite } from "./paper_addons.js";
-import { collectSwingEntries, swingCandidate } from "./swing.js";
+import { collectSwingEntries, swingCandidate, swingDiagnostics } from "./swing.js";
 import { exitDecision } from "./trading.js";
 import { blendedServePct, liveScorePaperEntry, liveWinProbability, parseLiveScore } from "./winprob.js";
 import { compareExitPolicies, summarizeExitPolicies } from "./exits.js";
@@ -515,6 +515,21 @@ const freshDb = (file) => {
     collectSwingEntries(rows, { limit: 5 }).length === 2 &&
       collectSwingEntries(rows, { limit: 1 })[0].event_ticker === "OTHER",
     ""
+  );
+  const diag = swingDiagnostics([
+    liveSwing,
+    { ...liveSwing, ticker: "X1", live: false },
+    { ...liveSwing, ticker: "X2", bid: 10, ask: 17 },
+    { ...liveSwing, ticker: "X3", swing_10m: -5 },
+    { ...liveSwing, ticker: "X4", bid: 40, ask: 42, mid: 41 },
+    { ...liveSwing, ticker: "X5", minutes_to_end: 30 },
+    { ...liveSwing, ticker: "X6", series: "KXITFMATCH" },
+  ]);
+  check(
+    "swing diagnostics count each failed filter once",
+    diag.live === 6 && diag.eligible === 6 && diag.other_series === 1 && diag.pass === 1 &&
+      diag.not_live === 1 && diag.spread === 1 && diag.move === 1 && diag.price === 1 && diag.time === 1,
+    JSON.stringify(diag)
   );
   const nowSeconds = Date.parse("2026-12-18T12:00:00Z") / 1000;
   const swingBet = {

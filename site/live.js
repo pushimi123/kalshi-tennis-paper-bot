@@ -82,7 +82,7 @@ import { calibratedProb, evaluate, fitSkillWeight, isDoublesRow, isItfRow, itfDa
 import { gulinTrigger, inAddonBand, liveSnapshotRows, paperAddonResult, paperAddonTrigger, prematchFavorite, prematchPaperEntry, set1EventInfo, set1PaperEntries } from "./paper_addons.js";
 import { feeCents, playerKey, playerName, quote, skillFromFutures } from "./pricing.js";
 import { CONTEXT_QUERIES, contextFor, contextStoreFromRows, h2hFor, matchupFor, recentNews, skillAdjustment } from "./signals.js";
-import { collectSwingEntries } from "./swing.js";
+import { collectSwingEntries, swingDiagnostics } from "./swing.js";
 import { exitCents, exitDecision } from "./trading.js";
 import { prematchUnderdogEntry } from "./underdog.js";
 import { liveServeRates, liveScorePaperEntry, liveWinProbability } from "./winprob.js";
@@ -2030,6 +2030,18 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
       liveEvents.add(cand.event_ticker);
       swingOpened += 1;
     }
+  }
+
+  // One compact diagnostic line per cycle: live market count, eligible-series
+  // markets, and how many fail each swing filter (first failed filter wins).
+  {
+    const diag = swingDiagnostics(data.matches || []);
+    addLog(
+      "info",
+      `SWING DIAG live ${diag.live} | eligible series ${diag.eligible} | other series ${diag.other_series} | ` +
+        `fail: not_live ${diag.not_live}, spread ${diag.spread}, move ${diag.move}, price ${diag.price}, time ${diag.time} | ` +
+        `pass ${diag.pass} | opened ${swingOpened}`
+    );
   }
 
   // --- place paper bets ---

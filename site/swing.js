@@ -62,6 +62,53 @@ export function swingCandidate(row) {
   };
 }
 
+// Compact diagnostics for one cycle: which swing filters reject each market in
+// an eligible series. Each market is counted under the first filter it fails,
+// in the same order the live rule checks them: live source/fresh price, quote
+// spread, 10-minute move, entry price band, then time left.
+export function swingDiagnostics(rows) {
+  const counts = { live: 0, eligible: 0, other_series: 0, not_live: 0, spread: 0, move: 0, price: 0, time: 0, pass: 0 };
+  for (const row of rows || []) {
+    if (!row) continue;
+    const isLive = Boolean(row.live);
+    if (isLive) counts.live += 1;
+    const series = String(row.series || "").toUpperCase();
+    if (!PAPER_SWING_SERIES.includes(series)) {
+      if (isLive) counts.other_series += 1;
+      continue;
+    }
+    counts.eligible += 1;
+    if (!row.ticker || !row.event_ticker || !row.player || !liveBetReady(row)) {
+      counts.not_live += 1;
+      continue;
+    }
+    const bid = Number(row.bid);
+    const ask = Number(row.ask);
+    if (!(bid > 0 && ask > bid) || round(ask - bid, 2) > PAPER_SWING_MAX_SPREAD) {
+      counts.spread += 1;
+      continue;
+    }
+    const swing = Number(row.swing_10m);
+    if (!Number.isFinite(swing) || Math.abs(swing) < PAPER_SWING_DROP_CENTS) {
+      counts.move += 1;
+      continue;
+    }
+    const side = swing < 0 ? "yes" : "no";
+    const entryCents = side === "yes" ? ask : round(100 - bid, 2);
+    if (entryCents < PAPER_SWING_MIN_ENTRY_CENTS || entryCents > PAPER_SWING_MAX_ENTRY_CENTS) {
+      counts.price += 1;
+      continue;
+    }
+    const left = Number(row.minutes_to_end);
+    if (!Number.isFinite(left) || left < PAPER_SWING_HOLD_MINUTES) {
+      counts.time += 1;
+      continue;
+    }
+    counts.pass += 1;
+  }
+  return counts;
+}
+
 // Pick at most one candidate per match, biggest 10-minute move first. Both
 // sides of one match can signal the same move, so keep the cheaper fill.
 export function collectSwingEntries(rows, { limit = Infinity } = {}) {
