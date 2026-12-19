@@ -234,38 +234,51 @@ export const PAPER_LIVE_SNAPSHOT_KEEP_DAYS = 30;
 // ledger). It is the only rule that opens new bets; pre-match and live
 // high-favorite bets are off.
 // Backtest on settled Kalshi tennis markets (Oct-Dec 2026, 1-minute quotes):
-// after the YES mid moves 20c or more in 45 minutes, buy the side that fell.
-// A 1-minute cycle sweep on the same sample put the 45-minute lookback about
-// 30% above the 10-minute baseline ($150 vs $113 over 69 days, positive in
-// both halves, all months, and with entry +2c / exit -2c fills).
-// Entry filter test: drop 20c+ with entry 30c or less made 888 trades,
-// +12.16c average net after fees, total +$107.97, positive in both halves and
-// all months. Exit: take profit at +40c, else sell at the bid 60 minutes
-// later, else wait for a valid quote or settle. No stop loss (backtest: a stop
-// loss cuts the edge). Live confirmed matches only, entry 3-30c, spread 5c or
+// after the YES mid moves 25c or more in 45 minutes, buy the side that fell.
+// A full-series backtest over 69 days (Oct 11 - Dec 18) put the 25c move
+// threshold above 20c for every group, and a 90-minute hold above 60 minutes:
+// ITF Women 72.5% winners, +20.67c average; ITF Men 70.8%, +19.29c; current 4
+// series 80.4%, +25.15c. Both halves of the sample were positive. A 30-minute
+// or 45-minute hold lost money in every group. Entry filter: entry 30c or
+// less. Exit: take profit at +40c, else sell at the bid 90 minutes later,
+// else wait for a valid quote or settle. No stop loss (backtest: a stop loss
+// cuts the edge). Live confirmed matches only, entry 3-30c, spread 5c or
 // less, bankroll-scaled size (1 contract per $20, never raised after a drawdown
-// until a new bankroll high), max 25 open swing trades. Rule is tagged with its own
-// model_version; the existing pre-match and live high-favorite bets keep their
-// hold-to-settlement rule.
-export const PAPER_SWING_RULE = "live_swing_drop20_entry30_45m_hold60_v3";
-// Open v1 and v2 swing bets still use the swing exit rule after the filter change.
+// until a new bankroll high), max 25 open swing trades. Rule is tagged with its
+// own model_version; the existing pre-match and live high-favorite bets keep
+// their hold-to-settlement rule.
+export const PAPER_SWING_RULE = "live_swing_drop25_entry30_45m_hold90_v4";
+// Older swing bets still use the swing exit rule. v1-v3 held for 60 minutes.
 export const PAPER_SWING_LEGACY_RULES = [
   "live_swing_drop25_10m_hold60_v1",
   "live_swing_drop20_entry30_10m_hold60_v2",
+  "live_swing_drop20_entry30_45m_hold60_v3",
 ];
 export function isPaperSwingRule(version) {
   const value = String(version || "");
   return value === PAPER_SWING_RULE || PAPER_SWING_LEGACY_RULES.includes(value);
 }
+// Hold time for a swing rule version. Older v1-v3 bets keep their 60-minute
+// hold so a rule change does not change an already open bet.
+export const PAPER_SWING_LEGACY_HOLD_MINUTES = 60;
+export function paperSwingHoldMinutes(version) {
+  return String(version || "") === PAPER_SWING_RULE
+    ? PAPER_SWING_HOLD_MINUTES
+    : PAPER_SWING_LEGACY_HOLD_MINUTES;
+}
+// ATP, WTA, Challenger singles and ITF singles (Men and Women). ITF doubles
+// are excluded: the backtest was too thin after worse fills.
 export const PAPER_SWING_SERIES = [
   "KXATPCHALLENGERMATCH",
   "KXWTACHALLENGERMATCH",
   "KXATPMATCH",
   "KXWTAMATCH",
+  "KXITFMATCH",
+  "KXITFWMATCH",
 ];
 export const PAPER_SWING_LOOKBACK_MINUTES = 45;
-export const PAPER_SWING_DROP_CENTS = 20;
-export const PAPER_SWING_HOLD_MINUTES = 60;
+export const PAPER_SWING_DROP_CENTS = 25;
+export const PAPER_SWING_HOLD_MINUTES = 90;
 export const PAPER_SWING_MIN_ENTRY_CENTS = 3;
 export const PAPER_SWING_MAX_ENTRY_CENTS = 30;
 export const PAPER_SWING_MAX_SPREAD = 5;

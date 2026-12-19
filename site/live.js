@@ -1126,7 +1126,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
 
   // --- record exit marks for open model-version bets ---
   // Model bets hold to settlement. Paper live swing bets sell at the bid after
-  // a 60-minute hold when the quote is valid (see swingExitDecision).
+  // the rule's hold time when the quote is valid (see swingExitDecision).
   let sold = 0;
   for (const bet of betRows) {
     if (bet.status !== "open") continue;
@@ -1936,10 +1936,10 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
 
   // --- paper live swing trades (in-play mean reversion) ---
   // Uses the main paper bets book and ledger, tagged with PAPER_SWING_RULE.
-  // Entry 3-30c, live confirmed price, 45-minute YES mid move of 20c or more.
+  // Entry 3-30c, live confirmed price, 45-minute YES mid move of 25c or more.
   // Size is 1 contract per full $20 of equity, capped by the high-water mark
-  // saved in bot_state so a drawdown cannot raise the stake. Sells 60 minutes
-  // later. A match can already have a model bet; only a market that already
+  // saved in bot_state so a drawdown cannot raise the stake. Sells 90 minutes
+  // later (v4). A match can already have a model bet; only a market that already
   // has a bet is skipped (bets.market_ticker is unique).
   const openValueNow = () => {
     let value = 0;

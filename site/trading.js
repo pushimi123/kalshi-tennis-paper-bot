@@ -1,13 +1,14 @@
 // Exit rules for open paper bets. New rules hold every bet to settlement: no
 // stop loss, take profit, trailing stop or early sale. The one exception is
-// the paper live swing rules (current v2 and legacy v1): they take profit at
-// +40c, else sell at the bid after a 60-minute hold. exitCents is kept for the
-// legacy close path (old bets with no model version).
+// the paper live swing rules (current v4 and legacy v1-v3): they take profit
+// at +40c, else sell at the bid after the hold time for that rule version
+// (90 minutes for v4, 60 minutes for v1-v3). exitCents is kept for the legacy
+// close path (old bets with no model version).
 import {
-  PAPER_SWING_HOLD_MINUTES,
   PAPER_SWING_MAX_SPREAD,
   PAPER_SWING_TAKE_PROFIT_CENTS,
   isPaperSwingRule,
+  paperSwingHoldMinutes,
 } from "./config.js";
 import { round } from "./db.js";
 
@@ -70,7 +71,7 @@ export function exitDecision(bet, row, modelProb, nowSeconds = Date.now() / 1000
 }
 
 // Paper live swing exit: take profit when the exit bid is entry + 40c, else
-// sell at the bid once the 60-minute hold is done. Both need a valid quote
+// sell at the bid once the rule's hold time is done (90 minutes for v4). Both need a valid quote
 // (two-sided, spread 5c or less). No stop loss: the backtest shows a stop loss
 // cuts the edge. If the quote is missing, wide or the match has not settled,
 // the trade stays open and tries again.
@@ -99,16 +100,17 @@ export function swingExitDecision(bet, row, nowSeconds = Date.now() / 1000) {
   const bid = Number(row && row.bid);
   const ask = Number(row && row.ask);
   const spread = ask - bid;
-  const heldReady = Number.isFinite(heldMinutes) && heldMinutes >= PAPER_SWING_HOLD_MINUTES;
+  const holdMinutes = paperSwingHoldMinutes(bet.model_version);
+  const heldReady = Number.isFinite(heldMinutes) && heldMinutes >= holdMinutes;
   const quoteReady = bid > 0 && ask > 0 && Number.isFinite(spread) && spread <= PAPER_SWING_MAX_SPREAD;
   const takeProfit = quoteReady && cents >= entryCents + PAPER_SWING_TAKE_PROFIT_CENTS;
   const sell = takeProfit || (heldReady && quoteReady);
   const reason = takeProfit
     ? `swing take profit +${PAPER_SWING_TAKE_PROFIT_CENTS}c`
     : !heldReady
-      ? `swing hold ${PAPER_SWING_HOLD_MINUTES}m`
+      ? `swing hold ${holdMinutes}m`
       : quoteReady
-        ? `swing ${PAPER_SWING_HOLD_MINUTES}m exit`
+        ? `swing ${holdMinutes}m exit`
         : "swing waiting for spread";
   return {
     sell,

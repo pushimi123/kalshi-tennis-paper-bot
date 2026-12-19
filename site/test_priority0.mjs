@@ -44,6 +44,7 @@ import {
   PAPER_LIVE_HIGH_FAV_RULE,
   PAPER_LIVE_SCORE_RULE,
   PAPER_SWING_DROP_CENTS,
+  PAPER_SWING_HOLD_MINUTES,
   PAPER_SWING_LEGACY_RULES,
   PAPER_SWING_LOOKBACK_MINUTES,
   PAPER_SWING_MAX_ENTRY_CENTS,
@@ -449,26 +450,29 @@ const freshDb = (file) => {
     ask: 22,
     no_ask: 78,
     mid: 21,
-    swing_10m: -20,
+    swing_10m: -25,
     minutes_to_end: 120,
     model_prob: 0.4,
   };
   check(
-    "live dip swing uses a 20c drop over 45 minutes and a 30c entry cap",
-    PAPER_SWING_DROP_CENTS === 20 && PAPER_SWING_MAX_ENTRY_CENTS === 30 && PAPER_SWING_LOOKBACK_MINUTES === 45 &&
-      PAPER_SWING_RULE.includes("_45m_") && PAPER_SWING_LEGACY_RULES.includes("live_swing_drop20_entry30_10m_hold60_v2"),
-    JSON.stringify({ drop: PAPER_SWING_DROP_CENTS, maxEntry: PAPER_SWING_MAX_ENTRY_CENTS })
+    "live dip swing uses a 25c drop over 45 minutes, a 90-minute hold and a 30c entry cap",
+    PAPER_SWING_DROP_CENTS === 25 && PAPER_SWING_MAX_ENTRY_CENTS === 30 && PAPER_SWING_LOOKBACK_MINUTES === 45 &&
+      PAPER_SWING_HOLD_MINUTES === 90 &&
+      PAPER_SWING_RULE.includes("_45m_") && PAPER_SWING_RULE.includes("_hold90_") &&
+      PAPER_SWING_LEGACY_RULES.includes("live_swing_drop20_entry30_10m_hold60_v2") &&
+      PAPER_SWING_LEGACY_RULES.includes("live_swing_drop20_entry30_45m_hold60_v3"),
+    JSON.stringify({ drop: PAPER_SWING_DROP_CENTS, maxEntry: PAPER_SWING_MAX_ENTRY_CENTS, hold: PAPER_SWING_HOLD_MINUTES })
   );
   const drop = swingCandidate(liveSwing);
   check(
-    "a live 20c drop over 45 minutes buys YES at the ask",
+    "a live 25c drop over 45 minutes buys YES at the ask",
     Boolean(drop) && drop.side === "yes" && drop.price_cents === 22 && drop.price === 0.22 && drop.contracts === 1 && drop.fee === 0.02 && drop.cost === 0.22,
     JSON.stringify(drop)
   );
-  const riseRow = { ...liveSwing, ticker: "KXATPCHALLENGERMATCH-26DEC18AAA-A", player: "B Player", bid: 72, ask: 74, no_ask: 28, mid: 73, swing_10m: 20 };
+  const riseRow = { ...liveSwing, ticker: "KXATPCHALLENGERMATCH-26DEC18AAA-A", player: "B Player", bid: 72, ask: 74, no_ask: 28, mid: 73, swing_10m: 25 };
   const rise = swingCandidate(riseRow);
   check(
-    "a live 20c rise over 45 minutes buys NO at 100 - YES bid",
+    "a live 25c rise over 45 minutes buys NO at 100 - YES bid",
     Boolean(rise) && rise.side === "no" && rise.price_cents === 28 && rise.price === 0.28,
     JSON.stringify(rise)
   );
@@ -480,21 +484,23 @@ const freshDb = (file) => {
       swingCandidate({ ...liveSwing, bid: 39, ask: 45 }) === null,
     ""
   );
-  const edgeEntry = swingCandidate({ ...liveSwing, bid: 28, ask: 30, mid: 29, swing_10m: -20 });
+  const edgeEntry = swingCandidate({ ...liveSwing, bid: 28, ask: 30, mid: 29, swing_10m: -25 });
   check(
-    "swing entries need a 20c move and a price of 30c or less",
-    swingCandidate({ ...liveSwing, swing_10m: -19 }) === null &&
+    "swing entries need a 25c move, a price of 30c or less and 90 minutes left",
+    swingCandidate({ ...liveSwing, swing_10m: -24 }) === null &&
       swingCandidate({ ...liveSwing, swing_10m: null }) === null &&
-      swingCandidate({ ...liveSwing, bid: 29, ask: 31, mid: 30, swing_10m: -20 }) === null &&
+      swingCandidate({ ...liveSwing, bid: 29, ask: 31, mid: 30, swing_10m: -25 }) === null &&
       Boolean(edgeEntry) && edgeEntry.price_cents === 30 &&
       swingCandidate({ ...liveSwing, minutes_to_end: 45 }) === null &&
       swingCandidate({ ...liveSwing, minutes_to_end: null }) === null,
     JSON.stringify({ edgeEntry })
   );
   check(
-    "swing entries skip series outside ATP/WTA/Challenger singles",
+    "swing entries include ITF singles and skip doubles",
     swingCandidate({ ...liveSwing, series: "KXATPCHALLENGERDOUBLES" }) === null &&
-      swingCandidate({ ...liveSwing, series: "KXITFMATCH" }) === null,
+      swingCandidate({ ...liveSwing, series: "KXATPDOUBLES" }) === null &&
+      Boolean(swingCandidate({ ...liveSwing, series: "KXITFMATCH" })) &&
+      Boolean(swingCandidate({ ...liveSwing, series: "KXITFWMATCH" })),
     ""
   );
   const rows = [
@@ -554,7 +560,7 @@ const freshDb = (file) => {
     { ...liveSwing, ticker: "X3", swing_10m: -5 },
     { ...liveSwing, ticker: "X4", bid: 40, ask: 42, mid: 41 },
     { ...liveSwing, ticker: "X5", minutes_to_end: 30 },
-    { ...liveSwing, ticker: "X6", series: "KXITFMATCH" },
+    { ...liveSwing, ticker: "X6", series: "KXATPCHALLENGERDOUBLES" },
   ]);
   check(
     "swing diagnostics count each failed filter once",
@@ -576,14 +582,19 @@ const freshDb = (file) => {
     is_live: 1,
   };
   const hold = exitDecision({ ...swingBet, created_at: "2026-12-18T11:30:00Z" }, { bid: 48, ask: 49 }, null, nowSeconds);
-  check("a swing trade holds until 60 minutes pass", hold.sell === false && hold.reason === `swing hold 60m`, JSON.stringify(hold));
-  const sell = exitDecision(swingBet, { bid: 48, ask: 49 }, null, nowSeconds);
+  check("a v4 swing trade holds until 90 minutes pass", hold.sell === false && hold.reason === `swing hold 90m`, JSON.stringify(hold));
+  const sixty = exitDecision(swingBet, { bid: 48, ask: 49 }, null, nowSeconds);
+  check("a v4 swing trade still holds at 65 minutes", sixty.sell === false && sixty.reason === `swing hold 90m`, JSON.stringify(sixty));
+  const sell = exitDecision({ ...swingBet, created_at: "2026-12-18T10:25:00Z" }, { bid: 48, ask: 49 }, null, nowSeconds);
   const expectedFee = Math.ceil(0.07 * 0.48 * 0.52 * 100) / 100;
   check(
-    "a swing trade sells at the bid after 60 minutes",
-    sell.sell === true && sell.cents === 48 && sell.value === 0.48 && Math.abs(sell.pnl - (0.48 - 0.42 - 0.02)) < 1e-9 && expectedFee > 0,
+    "a v4 swing trade sells at the bid after 90 minutes",
+    sell.sell === true && sell.cents === 48 && sell.value === 0.48 && Math.abs(sell.pnl - (0.48 - 0.42 - 0.02)) < 1e-9 && expectedFee > 0 &&
+      sell.reason === "swing 90m exit",
     JSON.stringify(sell)
   );
+  const v3Sell = exitDecision({ ...swingBet, model_version: PAPER_SWING_LEGACY_RULES[2] }, { bid: 48, ask: 49 }, null, nowSeconds);
+  check("old v3 swing bets keep the 60-minute hold", v3Sell.sell === true && v3Sell.reason === "swing 60m exit", JSON.stringify(v3Sell));
   const legacySell = exitDecision(
     { ...swingBet, model_version: PAPER_SWING_LEGACY_RULES[0] },
     { bid: 48, ask: 49 },
@@ -595,23 +606,23 @@ const freshDb = (file) => {
     legacySell.sell === true && legacySell.cents === 48,
     JSON.stringify(legacySell)
   );
-  const noSell = exitDecision({ ...swingBet, side: "no" }, { bid: 65, ask: 68 }, null, nowSeconds);
+  const noSell = exitDecision({ ...swingBet, side: "no", created_at: "2026-12-18T10:25:00Z" }, { bid: 65, ask: 68 }, null, nowSeconds);
   check("a NO swing trade sells at the NO bid (100 - YES ask)", noSell.sell === true && noSell.cents === 32, JSON.stringify(noSell));
-  const wide = exitDecision(swingBet, { bid: 40, ask: 48 }, null, nowSeconds);
+  const wide = exitDecision({ ...swingBet, created_at: "2026-12-18T10:25:00Z" }, { bid: 40, ask: 48 }, null, nowSeconds);
   check("a swing trade waits out a wide spread", wide.sell === false && wide.reason === "swing waiting for spread", JSON.stringify(wide));
   const missing = exitDecision(swingBet, null, null, nowSeconds);
   check("a swing trade waits when the quote is missing", missing.sell === false && missing.cents === null, JSON.stringify(missing));
   const early = { ...swingBet, created_at: "2026-12-18T11:55:00Z" };
   const tp = exitDecision(early, { bid: 82, ask: 83 }, null, nowSeconds);
   check(
-    "a swing trade takes profit at +40c before 60 minutes",
+    "a swing trade takes profit at +40c before 90 minutes",
     tp.sell === true && tp.cents === 82 && tp.reason === "swing take profit +40c",
     JSON.stringify(tp)
   );
   const belowTp = exitDecision(early, { bid: 81, ask: 82 }, null, nowSeconds);
-  check("a swing trade does not take profit below +40c", belowTp.sell === false && belowTp.reason === "swing hold 60m", JSON.stringify(belowTp));
+  check("a swing trade does not take profit below +40c", belowTp.sell === false && belowTp.reason === "swing hold 90m", JSON.stringify(belowTp));
   const tpWide = exitDecision(early, { bid: 82, ask: 90 }, null, nowSeconds);
-  check("a swing trade needs a valid quote to take profit", tpWide.sell === false && tpWide.reason === "swing hold 60m", JSON.stringify(tpWide));
+  check("a swing trade needs a valid quote to take profit", tpWide.sell === false && tpWide.reason === "swing hold 90m", JSON.stringify(tpWide));
   const noTp = exitDecision({ ...early, side: "no" }, { bid: 17, ask: 18 }, null, nowSeconds);
   check("a NO swing trade takes profit at +40c", noTp.sell === true && noTp.cents === 82 && noTp.reason === "swing take profit +40c", JSON.stringify(noTp));
 }

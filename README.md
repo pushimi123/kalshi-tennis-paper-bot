@@ -90,8 +90,8 @@ the secret it falls back to its D1 binding.
 3. **In-play only.** New bets open only during live matches. Pre-match bets are
    off (`PREMATCH_BETS_ENABLED = false`). The main strategy is the live dip swing
    rule (see **Main in-play strategy: live dip swing** below): on a live confirmed
-   match, buy the side that fell 20c or more in 45 minutes, at 3-30c, with a
-   spread of 5c or less. The fee is 0.07 × p × (1−p) per contract, rounded up to a
+   match, buy the side that fell 25c or more in 45 minutes, at 3-30c, with a
+   spread of 5c or less. ATP, WTA, Challenger and ITF singles are included. The fee is 0.07 × p × (1−p) per contract, rounded up to a
    whole cent per order, and the fee is charged on entry and exit.
 4. **Stake and limits.** The dip swing uses 1 contract per full $20 of equity,
    capped at the high-water bankroll mark so a drawdown cannot raise the stake.
@@ -110,7 +110,7 @@ the secret it falls back to its D1 binding.
    calibration can be compared later.
 7. **Exits.** The live dip swing rule is the main strategy. It buys a sharp
    45-minute price drop and takes profit at +40c, otherwise sells after a
-   60-minute hold (see **Main in-play strategy: live dip swing** below). Old
+   90-minute hold (see **Main in-play strategy: live dip swing** below). Old
    model bets hold to settlement: no stop loss, take profit, trailing stop or
    early sale. Legacy bets with no model version are closed early too (see item
    8).
@@ -173,24 +173,28 @@ moves with the score. The bot is now in-play only.
 ### Main in-play strategy: live dip swing
 
 In-play Kalshi tennis prices can jump 20-40c in a few minutes on one break or set.
-A backtest on 4,030 settled ATP, WTA and Challenger matches with usable 1-minute
-Kalshi candles (Oct 11 to Dec 18, 2026) found a mean-reversion rule that held up
-across months, series and both halves of the sample. Entry-filter tests then
-selected a 20c drop and a 30c entry cap. This rule is now the bot's main
-strategy and uses the main paper bets ledger.
+A backtest on settled ATP, WTA, Challenger and ITF singles matches with usable
+1-minute Kalshi candles (Oct 11 to Dec 18, 2026) found a mean-reversion rule that
+held up across months, series and both halves of the sample. A later sweep on
+the same data, now with ITF Men and Women added (5,255 and 5,422 matches), put
+a 25c move threshold and a 90-minute hold above the earlier 20c / 60-minute
+rule for every group. This rule is now the bot's main strategy and uses the main
+paper bets ledger.
 
-- **Rule (`PAPER_SWING_RULE = "live_swing_drop20_entry30_45m_hold60_v3"`).** On a
+- **Rule (`PAPER_SWING_RULE = "live_swing_drop25_entry30_45m_hold90_v4"`).** On a
   live confirmed match with a fresh price and spread of 5c or less, watch the YES
   mid over the last 45 minutes (`swing_10m`, the field name is kept for
   compatibility). The 45-minute lookback replaced 10 minutes after a 1-minute
   cycle backtest: $150 vs $113 over 69 days, positive in both halves, all
-  months and with worse fills. If YES mid falls 20c or more, buy
-  YES at the ask. If YES mid rises 20c or more, buy NO at the NO ask
-  (`100 - YES bid`). Entry price must be 3c to 30c.
+  months and with worse fills. If YES mid falls 25c or more, buy
+  YES at the ask. If YES mid rises 25c or more, buy NO at the NO ask
+  (`100 - YES bid`). Entry price must be 3c to 30c. With the 25c threshold the
+  backtest made 72.5% winners on ITF Women, 70.8% on ITF Men and 80.4% on the
+  four ATP/WTA/Challenger series, each positive in both halves.
 - **Exit system.**
   - **Take profit.** Sell at the bid as soon as the exit bid is entry + 40c
     (`PAPER_SWING_TAKE_PROFIT_CENTS`), with a valid quote (spread 5c or less).
-  - **Time exit.** Otherwise sell at the bid after 60 minutes, with a valid quote.
+  - **Time exit.** Otherwise sell at the bid after 90 minutes, with a valid quote.
   - **Settlement fallback.** If the quote is wide or missing, wait and try again
     next cycle. If the match settles first, the bet settles normally.
   - **No stop loss.** On the earlier 25c / 50c rule, a backtest of stop losses
@@ -198,7 +202,9 @@ strategy and uses the main paper bets ledger.
     and +7.28c. These trades often bounce after a further drop, so a stop loss
     locks in the loss.
 - **Scope.** Singles in `KXATPCHALLENGERMATCH`, `KXWTACHALLENGERMATCH`,
-  `KXATPMATCH` and `KXWTAMATCH`. Size is 1 contract per full $20 of equity (2 at
+  `KXATPMATCH`, `KXWTAMATCH`, `KXITFMATCH` and `KXITFWMATCH`. ITF doubles are
+  not traded: the backtest was too thin after worse fills. Size is 1 contract
+  per full $20 of equity (2 at
   $40, 3 at $60). The high-water mark saved in `bot_state` caps growth: after a
   drawdown the size can fall or hold, but it only rises when equity makes a new
   high, so a bad streak cannot raise the stake. One candidate per match per cycle
@@ -207,12 +213,11 @@ strategy and uses the main paper bets ledger.
   already has a swing trade is skipped. The swing candle
   data must be fresh (`PAPER_SWING_MAX_SIGNAL_AGE_SECONDS`, 300 s). Uses the
   main paper bets book and ledger, so it shows on the dashboard; each bet is
-  tagged with `model_version = PAPER_SWING_RULE`. Open v1 swing bets
-  (`live_swing_drop25_10m_hold60_v1`) and v2 bets
-  (`live_swing_drop20_entry30_10m_hold60_v2`) still use the same swing exit rule. The fee
-  is charged on entry and exit, and the bot opens only this rule during live
+  tagged with `model_version = PAPER_SWING_RULE`. Open v1, v2 and v3 swing bets
+  still use the same swing exit rule with their 60-minute hold. The fee is
+  charged on entry and exit, and the bot opens only this rule during live
   matches.
-- **Backtest result (live-compatible).** Drop 20c or more with entry 30c or
+- **Earlier backtest result (v2 rule, live-compatible).** Drop 20c or more with entry 30c or
   less makes 888 entries in the filter table. The live bot skips a market ticker
   it has already traded, which removes 30 repeat entries. The live-compatible
   set is 858 trades over 68 days (12.6 trades a day), 60.4% winners, +11.85c
@@ -393,8 +398,9 @@ cap.
   the Kalshi price can move before the next read. The live edge rule (6c) and smaller
   stake cap (4%) allow for that. Without a score feed, the bot cannot see a retirement
   or an injury inside the match; those flags still come from news.
-- **In-play swing results are from a backtest.** The 20c drop / 30c entry rule
-  looked positive in 68 days of 1-minute Kalshi quotes, but fills are simulated
+- **In-play swing results are from a backtest.** The 25c drop / 30c entry /
+  90-minute hold rule looked positive in 69 days of 1-minute Kalshi quotes
+  across ATP, WTA, Challenger and ITF singles, but fills are simulated
   at the bid/ask with the fee formula, and a live cycle can miss a signal or
   exit late.
   The rule is one contract and paper only; it can lose money and has no stop loss.

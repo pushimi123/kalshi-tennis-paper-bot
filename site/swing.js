@@ -1,11 +1,11 @@
 // Paper-only in-play swing rule (mean reversion after a sharp price move).
 //
-// Backtest on 4,030 settled Kalshi tennis matches with usable 1-minute quotes
-// (Oct-Dec 2026): after YES mid moves 20c or more over 45 minutes, buy the side
-// that fell (YES at ask, or NO at 100 - YES bid). Exit: take profit at +40c,
-// else sell at the bid 60 minutes later, else wait for a valid quote or settle.
-// No stop loss. Live confirmed matches only, entry 3-30c, spread 5c or less,
-// one contract. Fee is charged on both legs.
+// Backtest on settled Kalshi tennis matches (ATP, WTA, Challenger and ITF
+// singles) with usable 1-minute quotes (Oct-Dec 2026): after YES mid moves 25c
+// or more over 45 minutes, buy the side that fell (YES at ask, or NO at
+// 100 - YES bid). Exit: take profit at +40c, else sell at the bid 90 minutes
+// later, else wait for a valid quote or settle. No stop loss. Live confirmed
+// matches only, entry 3-30c, spread 5c or less. Fee is charged on both legs.
 import {
   PAPER_SWING_BANKROLL_STEP,
   PAPER_SWING_CONTRACTS,
@@ -49,7 +49,7 @@ export function swingCandidate(row, contracts = PAPER_SWING_CONTRACTS) {
   if (spread > PAPER_SWING_MAX_SPREAD) return null;
   const swing = Number(row.swing_10m);
   if (!Number.isFinite(swing) || Math.abs(swing) < PAPER_SWING_DROP_CENTS) return null;
-  // A full 60-minute hold needs at least 60 minutes left before expected end.
+  // A full hold needs at least that many minutes left before expected end.
   const left = Number(row.minutes_to_end);
   if (!Number.isFinite(left) || left < PAPER_SWING_HOLD_MINUTES) return null;
   const side = swing < 0 ? "yes" : "no";
