@@ -243,7 +243,8 @@ export const PAPER_LIVE_SNAPSHOT_KEEP_DAYS = 30;
 // all months. Exit: take profit at +40c, else sell at the bid 60 minutes
 // later, else wait for a valid quote or settle. No stop loss (backtest: a stop
 // loss cuts the edge). Live confirmed matches only, entry 3-30c, spread 5c or
-// less, one contract, max 25 open swing trades. Rule is tagged with its own
+// less, bankroll-scaled size (1 contract per $20, never raised after a drawdown
+// until a new bankroll high), max 25 open swing trades. Rule is tagged with its own
 // model_version; the existing pre-match and live high-favorite bets keep their
 // hold-to-settlement rule.
 export const PAPER_SWING_RULE = "live_swing_drop20_entry30_45m_hold60_v3";
@@ -268,7 +269,8 @@ export const PAPER_SWING_HOLD_MINUTES = 60;
 export const PAPER_SWING_MIN_ENTRY_CENTS = 3;
 export const PAPER_SWING_MAX_ENTRY_CENTS = 30;
 export const PAPER_SWING_MAX_SPREAD = 5;
-export const PAPER_SWING_CONTRACTS = 1;
+export const PAPER_SWING_CONTRACTS = 1; // base size; live size scales by bankroll
+export const PAPER_SWING_BANKROLL_STEP = 20; // one contract per full $20 of equity, capped at the high-water mark
 export const PAPER_SWING_MAX_OPEN = 25;
 export const PAPER_SWING_TAKE_PROFIT_CENTS = 40; // sell early when the exit bid is entry + 40c
 export const PAPER_SWING_MAX_SIGNAL_AGE_SECONDS = 300; // swing candle data must be newer than 5 min

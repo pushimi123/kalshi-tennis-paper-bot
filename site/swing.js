@@ -7,6 +7,7 @@
 // No stop loss. Live confirmed matches only, entry 3-30c, spread 5c or less,
 // one contract. Fee is charged on both legs.
 import {
+  PAPER_SWING_BANKROLL_STEP,
   PAPER_SWING_CONTRACTS,
   PAPER_SWING_DROP_CENTS,
   PAPER_SWING_HOLD_MINUTES,
@@ -19,8 +20,23 @@ import { round } from "./db.js";
 import { liveBetReady } from "./livefeed.js";
 import { feeCents } from "./pricing.js";
 
+// Swing size from bankroll equity: one contract per full $20, minimum 1.
+// The high-water mark caps growth. After a drawdown the size can fall or
+// hold, but it only rises when equity makes a new high. So a bounce after a
+// bad streak cannot raise the stake before the bankroll fully recovers.
+export function swingContractSize(equity, { peakEquity = 0, lastContracts = 1 } = {}) {
+  const bank = Math.max(0, Number(equity) || 0);
+  const oldPeak = Math.max(0, Number(peakEquity) || 0);
+  const newHigh = bank > oldPeak;
+  const peak = Math.max(oldPeak, bank);
+  const target = Math.max(1, Math.floor((bank + 1e-9) / PAPER_SWING_BANKROLL_STEP));
+  const last = Math.max(1, Math.floor(Number(lastContracts) || 1));
+  const contracts = newHigh ? target : Math.min(last, target);
+  return { contracts, peak_equity: round(peak, 4), new_high: newHigh };
+}
+
 // One live row -> one swing candidate, or null when the rule does not fit.
-export function swingCandidate(row) {
+export function swingCandidate(row, contracts = PAPER_SWING_CONTRACTS) {
   if (!row || !row.ticker || !row.event_ticker || !row.player) return null;
   const series = String(row.series || "").toUpperCase();
   if (!PAPER_SWING_SERIES.includes(series)) return null;
@@ -39,10 +55,10 @@ export function swingCandidate(row) {
   const side = swing < 0 ? "yes" : "no";
   const entryCents = side === "yes" ? ask : round(100 - bid, 2);
   if (entryCents < PAPER_SWING_MIN_ENTRY_CENTS || entryCents > PAPER_SWING_MAX_ENTRY_CENTS) return null;
-  const contracts = PAPER_SWING_CONTRACTS;
+  const qty = Math.max(1, Math.floor(Number(contracts) || 1));
   const price = round(entryCents / 100, 4);
-  const fee = round(feeCents(entryCents, contracts) / 100, 4);
-  const cost = round(contracts * price, 4);
+  const fee = round(feeCents(entryCents, qty) / 100, 4);
+  const cost = round(qty * price, 4);
   return {
     ticker: row.ticker,
     event_ticker: row.event_ticker,
@@ -53,7 +69,7 @@ export function swingCandidate(row) {
     side,
     price,
     price_cents: entryCents,
-    contracts,
+    contracts: qty,
     cost,
     fee,
     swing_cents: round(swing, 1),
@@ -111,11 +127,11 @@ export function swingDiagnostics(rows) {
 
 // Pick at most one candidate per match, biggest lookback move first. Both
 // sides of one match can signal the same move, so keep the cheaper fill.
-export function collectSwingEntries(rows, { limit = Infinity } = {}) {
+export function collectSwingEntries(rows, { limit = Infinity, contracts = PAPER_SWING_CONTRACTS } = {}) {
   const byEvent = new Map();
   for (const row of rows || []) {
     if (!row) continue;
-    const candidate = swingCandidate(row);
+    const candidate = swingCandidate(row, contracts);
     if (!candidate) continue;
     const old = byEvent.get(candidate.event_ticker);
     if (

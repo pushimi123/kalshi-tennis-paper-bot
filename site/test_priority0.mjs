@@ -52,7 +52,7 @@ import {
   PREMATCH_BETS_ENABLED,
 } from "./config.js";
 import { gulinTrigger, paperAddonResult, prematchFavorite } from "./paper_addons.js";
-import { collectSwingEntries, swingCandidate, swingDiagnostics } from "./swing.js";
+import { collectSwingEntries, swingCandidate, swingContractSize, swingDiagnostics } from "./swing.js";
 import { exitDecision } from "./trading.js";
 import { blendedServePct, liveScorePaperEntry, liveWinProbability, parseLiveScore } from "./winprob.js";
 import { compareExitPolicies, summarizeExitPolicies } from "./exits.js";
@@ -517,6 +517,35 @@ const freshDb = (file) => {
     collectSwingEntries(rows, { limit: 5 }).length === 2 &&
       collectSwingEntries(rows, { limit: 1 })[0].event_ticker === "OTHER",
     ""
+  );
+  check(
+    "swing size scales by $20 of equity and caps growth at the high-water mark",
+    swingContractSize(20, { peakEquity: 20, lastContracts: 1 }).contracts === 1 &&
+      swingContractSize(39.99, { peakEquity: 39.99, lastContracts: 1 }).contracts === 1 &&
+      swingContractSize(40, { peakEquity: 39.99, lastContracts: 1 }).contracts === 2 &&
+      swingContractSize(60, { peakEquity: 40, lastContracts: 2 }).contracts === 3 &&
+      swingContractSize(41, { peakEquity: 60, lastContracts: 3 }).contracts === 2 &&
+      swingContractSize(40, { peakEquity: 60, lastContracts: 1 }).contracts === 1 &&
+      swingContractSize(59, { peakEquity: 60, lastContracts: 1 }).contracts === 1 &&
+      swingContractSize(60, { peakEquity: 60, lastContracts: 1 }).contracts === 1 &&
+      swingContractSize(60.01, { peakEquity: 60, lastContracts: 1 }).contracts === 3 &&
+      swingContractSize(50, { peakEquity: 60, lastContracts: 2 }).peak_equity === 60,
+    JSON.stringify({
+      at40: swingContractSize(40, { peakEquity: 39.99, lastContracts: 1 }),
+      drawdown: swingContractSize(41, { peakEquity: 60, lastContracts: 3 }),
+      reHigh: swingContractSize(60.01, { peakEquity: 60, lastContracts: 1 }),
+    })
+  );
+  const threeUp = swingCandidate(liveSwing, 3);
+  check(
+    "swing candidate uses the scaled contract count for cost and fee",
+    Boolean(threeUp) && threeUp.contracts === 3 && threeUp.cost === 0.66 && threeUp.fee === 0.04,
+    JSON.stringify(threeUp)
+  );
+  check(
+    "swing entry picker passes the scaled contract count",
+    collectSwingEntries(rows, { contracts: 2 }).every((item) => item.contracts === 2 && Math.abs(item.cost - 2 * item.price) < 1e-9),
+    JSON.stringify(collectSwingEntries(rows, { contracts: 2 }).map((item) => [item.contracts, item.cost]))
   );
   const diag = swingDiagnostics([
     liveSwing,

@@ -93,8 +93,10 @@ the secret it falls back to its D1 binding.
    match, buy the side that fell 20c or more in 45 minutes, at 3-30c, with a
    spread of 5c or less. The fee is 0.07 × p × (1−p) per contract, rounded up to a
    whole cent per order, and the fee is charged on entry and exit.
-4. **Stake and limits.** The dip swing uses 1 contract, max 25 open swing trades,
-   and checks a unique market ticker so one market takes one swing trade. Old
+4. **Stake and limits.** The dip swing uses 1 contract per full $20 of equity,
+   capped at the high-water bankroll mark so a drawdown cannot raise the stake.
+   It allows max 25 open swing trades and checks a unique market ticker so one
+   market takes one swing trade. Old
    model versions keep settling in the ledger and hold to settlement. `CLV`
    (closing line value) is still recorded for historical pre-match bets.
 5. **Paper loggers.** The live high-favorite rule (YES at 70c+ mid, ask at most
@@ -196,7 +198,10 @@ strategy and uses the main paper bets ledger.
     and +7.28c. These trades often bounce after a further drop, so a stop loss
     locks in the loss.
 - **Scope.** Singles in `KXATPCHALLENGERMATCH`, `KXWTACHALLENGERMATCH`,
-  `KXATPMATCH` and `KXWTAMATCH`. One contract, one candidate per match per cycle
+  `KXATPMATCH` and `KXWTAMATCH`. Size is 1 contract per full $20 of equity (2 at
+  $40, 3 at $60). The high-water mark saved in `bot_state` caps growth: after a
+  drawdown the size can fall or hold, but it only rises when equity makes a new
+  high, so a bad streak cannot raise the stake. One candidate per match per cycle
   (the cheaper side if both sides signal), and max 25 open swing trades. A match
   that already has a model bet can still take a swing trade, but a market that
   already has a swing trade is skipped. The swing candle

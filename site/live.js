@@ -82,7 +82,7 @@ import { calibratedProb, evaluate, fitSkillWeight, isDoublesRow, isItfRow, itfDa
 import { gulinTrigger, inAddonBand, liveSnapshotRows, paperAddonResult, paperAddonTrigger, prematchFavorite, prematchPaperEntry, set1EventInfo, set1PaperEntries } from "./paper_addons.js";
 import { feeCents, playerKey, playerName, quote, skillFromFutures } from "./pricing.js";
 import { CONTEXT_QUERIES, contextFor, contextStoreFromRows, h2hFor, matchupFor, recentNews, skillAdjustment } from "./signals.js";
-import { collectSwingEntries, swingDiagnostics } from "./swing.js";
+import { collectSwingEntries, swingContractSize, swingDiagnostics } from "./swing.js";
 import { exitCents, exitDecision } from "./trading.js";
 import { prematchUnderdogEntry } from "./underdog.js";
 import { liveServeRates, liveScorePaperEntry, liveWinProbability } from "./winprob.js";
@@ -1936,10 +1936,35 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
 
   // --- paper live swing trades (in-play mean reversion) ---
   // Uses the main paper bets book and ledger, tagged with PAPER_SWING_RULE.
-  // One contract, entry 3-30c, live confirmed price, 45-minute YES mid move of
-  // 20c or more. Sells 60 minutes later. A match can already have a model bet;
-  // only a market that already has a bet is skipped (bets.market_ticker is
-  // unique).
+  // Entry 3-30c, live confirmed price, 45-minute YES mid move of 20c or more.
+  // Size is 1 contract per full $20 of equity, capped by the high-water mark
+  // saved in bot_state so a drawdown cannot raise the stake. Sells 60 minutes
+  // later. A match can already have a model bet; only a market that already
+  // has a bet is skipped (bets.market_ticker is unique).
+  const openValueNow = () => {
+    let value = 0;
+    for (const bet of betRows) {
+      if (bet.status !== "open") continue;
+      const price = marks.get(bet.market_ticker) ?? storedPrice.get(bet.market_ticker) ?? bet.price * 100;
+      const share = bet.side === "yes" ? price / 100 : 1 - price / 100;
+      value += Number(bet.contracts) * share;
+    }
+    return value;
+  };
+  const swingEquity = round(balance + openValueNow(), 4);
+  const swingSizing = swingContractSize(swingEquity, {
+    peakEquity: bot.swing_peak_equity,
+    lastContracts: bot.swing_contracts,
+  });
+  next.swing_peak_equity = swingSizing.peak_equity;
+  next.swing_contracts = swingSizing.contracts;
+  if (Number(bot.swing_contracts) !== swingSizing.contracts) {
+    addLog(
+      "info",
+      `SWING SIZE ${swingSizing.contracts}x at equity $${swingEquity.toFixed(2)} ` +
+        `(peak $${swingSizing.peak_equity.toFixed(2)}${swingSizing.new_high ? ", new high" : ", capped"})`
+    );
+  }
   let swingOpened = 0;
   const usedEvents = new Set(betRows.map((bet) => bet.event_ticker));
   const betMarkets = new Set(betRows.map((bet) => bet.market_ticker));
@@ -1958,7 +1983,10 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   ).length;
   const swingCapacity = Math.min(PAPER_SWING_MAX_OPEN - swingOpenCount, MAX_OPEN_BETS - openRowsNow.length);
   if (swingCapacity > 0) {
-    const candidates = collectSwingEntries(data.matches || [], { limit: swingCapacity });
+    const candidates = collectSwingEntries(data.matches || [], {
+      limit: swingCapacity,
+      contracts: swingSizing.contracts,
+    });
     for (const cand of candidates) {
       if (betMarkets.has(cand.ticker)) continue;
       const debit = round(cand.cost + cand.fee, 4);
@@ -2040,23 +2068,14 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
       "info",
       `SWING DIAG live ${diag.live} | eligible series ${diag.eligible} | other series ${diag.other_series} | ` +
         `fail: not_live ${diag.not_live}, spread ${diag.spread}, move ${diag.move}, price ${diag.price}, time ${diag.time} | ` +
-        `pass ${diag.pass} | opened ${swingOpened}`
+        `pass ${diag.pass} | opened ${swingOpened} | size ${swingSizing.contracts}x ` +
+        `(equity $${swingEquity.toFixed(2)}, peak $${swingSizing.peak_equity.toFixed(2)})`
     );
   }
 
   // --- place paper bets ---
   let placed = 0;
   let livePlaced = 0;
-  const openValueNow = () => {
-    let value = 0;
-    for (const bet of betRows) {
-      if (bet.status !== "open") continue;
-      const price = marks.get(bet.market_ticker) ?? storedPrice.get(bet.market_ticker) ?? bet.price * 100;
-      const share = bet.side === "yes" ? price / 100 : 1 - price / 100;
-      value += Number(bet.contracts) * share;
-    }
-    return value;
-  };
   let openCount = betRows.filter((bet) => bet.status === "open").length;
   let openLiveCount = betRows.filter((bet) => bet.status === "open" && Number(bet.is_live || 0) === 1).length;
   if (openCount < MAX_OPEN_BETS && (PREMATCH_BETS_ENABLED || LIVE_HIGH_FAV_BETS_ENABLED)) {
