@@ -2,19 +2,23 @@
 // DigNew6526. The scenario only decides WHEN to buy. The bet itself is a real
 // main-ledger YES buy on the favourite to win the match (Kalshi moneyline).
 //
-// Step 1: find the pre-match moneyline favourite at -300 or better (Kalshi
-//         mid 75c or more) and freeze it before the match starts.
+// Step 1: freeze the pre-match moneyline favourite before the match starts.
+//         Every eligible singles match gets a watcher. The trigger only
+//         trades a strong favourite (Kalshi mid 85c or more): the October
+//         2026 point-by-point backtest shows 75-85c favourites win only
+//         77-91% here (a loss at a 91-95c price), while 85c+ favourites win
+//         96.3%.
 // Step 2: the favourite must be serving.
 // Step 3: buy YES on the favourite to win the match ONLY when they are down
-//         one point in the current game (0-15, 15-30, 30-40). A very heavy
-//         favourite (mid 85c or more) may also be taken at 0-30.
+//         one point in the current game (0-15, 15-30, 30-40). An eligible
+//         favourite may also be taken at 0-30.
 //
 // Extra filters from the same post: the favourite should be up 3-4 games early
 // and should be winning games fairly easily. We require a +3 game difference
 // in the match, and when serve stats exist we require 60%+ service points won.
-// The bet uses the live YES ask, a spread of 5c or less, and the smallest
-// whole number of contracts whose price plus fee is at least $1. One live bet
-// per match; hold to settlement.
+// The bet uses the live YES ask, 50-94c, a spread of 5c or less, and the
+// smallest whole number of contracts whose price plus fee is at least $1. One
+// live bet per match; hold to settlement.
 import {
   ROLLOVER_HEAVY_PRE_MID,
   ROLLOVER_MAX_ENTRY_CENTS,
@@ -126,7 +130,7 @@ export function gameRolloverTrigger(rows, watcher, options = {}) {
   const info = readGameState(rows, watcher.player || favRow.player);
   if (!info) return null;
   const preMid = Number(watcher.pre_mid);
-  if (!Number.isFinite(preMid)) return null;
+  if (!Number.isFinite(preMid) || preMid < ROLLOVER_MIN_PRE_MID) return null;
   if (info.totalFav - info.totalOpp < ROLLOVER_MIN_GAME_DIFF) return null;
   if (Number(info.state.score.server) !== info.favSide) return null;
   // No tiebreak games: at 6-6 the points are tiebreak points, not 0/15/30/40.

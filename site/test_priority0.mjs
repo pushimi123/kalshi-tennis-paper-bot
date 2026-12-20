@@ -36,7 +36,7 @@ import {
   setOutboundReserve,
 } from "./kalshi.js";
 import { advanceSettlementCursor, planSeriesRefresh, planSettlementSeries } from "./live.js";
-import { liveBetReady } from "./livefeed.js";
+import { annotateLive, liveBetReady } from "./livefeed.js";
 import {
   LIVE_HIGH_FAV_BETS_ENABLED,
   ROLLOVER_HEAVY_PRE_MID,
@@ -445,6 +445,38 @@ const freshDb = (file) => {
       liveBetReady({ live: true, live_source: "started", series_age: 30 }) === true
   );
   check("a non-live row is never a live-bet candidate", liveBetReady({ ...base, live: false }) === false);
+
+  // Kalshi tennis milestones use short status codes: SCH (scheduled), P (in
+  // progress), CO (completed). Live data uses status "started". All of them
+  // must be recognised, otherwise live matches are marked not live.
+  const past = new Date(Date.now() - 3600 * 1000).toISOString();
+  const rowsP = [
+    { event_ticker: "ST-E", player: "A One", close_time: past, start_time: past, series: "KXITFMATCH", milestone_status: "P" },
+    { event_ticker: "ST-E", player: "B Two", close_time: past, start_time: past, series: "KXITFMATCH", milestone_status: "P" },
+  ];
+  const countsP = annotateLive(rowsP, [], Date.now() / 1000, null);
+  const rowsK = [
+    { event_ticker: "ST-K", player: "A One", close_time: past, start_time: past, series: "KXITFMATCH", milestone_status: "SCH" },
+    { event_ticker: "ST-K", player: "B Two", close_time: past, start_time: past, series: "KXITFMATCH", milestone_status: "SCH" },
+  ];
+  const krow = {
+    status: "started",
+    match_status: null,
+    p1: "A One",
+    p2: "B Two",
+    score: { sets: [0, 0], games: [[1], [0]], points: [15, 0], tiebreak: null, server: 1 },
+    advantage: null,
+    stats: null,
+    event_ticker: "ST-K",
+  };
+  const countsK = annotateLive(rowsK, [], Date.now() / 1000, new Map([["ST-K", krow]]));
+  check(
+    "Kalshi status P and live-data status started mark a match live",
+    rowsP[0].live === true && rowsP[0].live_source === "milestone" &&
+      rowsK[0].live === true && rowsK[0].live_source === "kalshi" &&
+      countsP.live_markets === 2 && countsK.kalshi_events === 1 && Boolean(rowsK[0].live_state),
+    JSON.stringify({ liveP: rowsP[0].live, srcP: rowsP[0].live_source, liveK: rowsK[0].live, srcK: rowsK[0].live_source })
+  );
 }
 
 // ------------------------------------------ paper live favourite-dip rule
@@ -1139,22 +1171,22 @@ const freshDb = (file) => {
 {
   const start = new Date(Date.now() + 3600 * 1000).toISOString();
   const preRows = [
-    { ticker: "GR-A", event_ticker: "GR-E", player: "Fav One", event_title: "Fav One vs Dog Two", tour: "ATP", series: "KXATPCHALLENGERMATCH", mid: 76, bid: 75, ask: 77, start_time: start, live: false },
-    { ticker: "GR-B", event_ticker: "GR-E", player: "Dog Two", event_title: "Fav One vs Dog Two", tour: "ATP", series: "KXATPCHALLENGERMATCH", mid: 24, bid: 23, ask: 25, start_time: start, live: false },
+    { ticker: "GR-A", event_ticker: "GR-E", player: "Fav One", event_title: "Fav One vs Dog Two", tour: "ATP", series: "KXATPCHALLENGERMATCH", mid: 86, bid: 85, ask: 87, start_time: start, live: false },
+    { ticker: "GR-B", event_ticker: "GR-E", player: "Dog Two", event_title: "Fav One vs Dog Two", tour: "ATP", series: "KXATPCHALLENGERMATCH", mid: 14, bid: 13, ask: 15, start_time: start, live: false },
   ];
   const ref = gameRolloverPreMatchRef(preRows);
   check(
-    "rollover freezes a pre-match heavy favourite at 75c or more (-300)",
-    ROLLOVER_MIN_PRE_MID === 75 && ROLLOVER_HEAVY_PRE_MID === 85 &&
+    "rollover freezes a pre-match strong favourite at 85c or more",
+    ROLLOVER_MIN_PRE_MID === 85 && ROLLOVER_HEAVY_PRE_MID === 85 &&
       ROLLOVER_MIN_GAME_DIFF === 3 && ROLLOVER_MIN_COST_CENTS === 100 &&
-      ROLLOVER_MIN_ENTRY_CENTS === 50 && ROLLOVER_MAX_ENTRY_CENTS === 95 &&
+      ROLLOVER_MIN_ENTRY_CENTS === 50 && ROLLOVER_MAX_ENTRY_CENTS === 94 &&
       ROLLOVER_MAX_SPREAD === 5 && ROLLOVER_RULE.includes("rollover") &&
-      Boolean(ref) && ref.market_ticker === "GR-A" && ref.pre_mid === 76,
+      Boolean(ref) && ref.market_ticker === "GR-A" && ref.pre_mid === 86,
     JSON.stringify({ ref, rule: ROLLOVER_RULE })
   );
-  const lowRows = preRows.map((row) => row.ticker === "GR-A" ? { ...row, mid: 74, bid: 73, ask: 75 } : { ...row, mid: 26, bid: 25, ask: 27 });
+  const lowRows = preRows.map((row) => row.ticker === "GR-A" ? { ...row, mid: 84, bid: 83, ask: 85 } : { ...row, mid: 16, bid: 15, ask: 17 });
   check(
-    "rollover rejects a favourite below 75c and doubles",
+    "rollover rejects a favourite below 85c and doubles",
     gameRolloverPreMatchRef(lowRows) === null &&
       gameRolloverPreMatchRef(preRows.map((row) => ({ ...row, series: "KXATPCHALLENGERDOUBLES" }))) === null &&
       Boolean(gameRolloverPreMatchRef(preRows.map((row) => ({ ...row, series: "KXITFMATCH" })))),
@@ -1184,7 +1216,7 @@ const freshDb = (file) => {
       { ticker: "GR-B", event_ticker: "GR-E", player: "Dog Two", tour: "ATP", series: "KXATPCHALLENGERMATCH", event_title: "Fav One vs Dog Two", live: opts.live ?? true, live_source: "kalshi", series_age: opts.age ?? 20, bid: 10, ask: 12, mid: 11, start_time: start, live_state: state, live_score: "2-6 4-3 (40-30)" },
     ];
   };
-  const watcher = { rule: ROLLOVER_RULE, id: 1, event_ticker: "GR-E", market_ticker: "GR-A", player: "Fav One", pre_mid: 80, series: "KXATPCHALLENGERMATCH", event_title: "Fav One vs Dog Two", tour: "ATP", start_time: start };
+  const watcher = { rule: ROLLOVER_RULE, id: 1, event_ticker: "GR-E", market_ticker: "GR-A", player: "Fav One", pre_mid: 85, series: "KXATPCHALLENGERMATCH", event_title: "Fav One vs Dog Two", tour: "ATP", start_time: start };
   const cand = gameRolloverTrigger(makeRows(), watcher, { liveBetReady, nowMs: Date.now() });
   check(
     "rollover buys the match moneyline on a serving favourite down one point after a +3 game difference",
@@ -1202,11 +1234,12 @@ const freshDb = (file) => {
     ""
   );
   check(
-    "rollover takes one-point deficits and 0-30 only for very heavy favourites",
+    "rollover takes one-point deficits and 0-30 for 85c+ favourites, and rejects lower favourites",
     Boolean(gameRolloverTrigger(makeRows({ points: [0, 15] }), watcher, { liveBetReady, nowMs: Date.now() })) &&
       Boolean(gameRolloverTrigger(makeRows({ points: [15, 30] }), watcher, { liveBetReady, nowMs: Date.now() })) &&
-      gameRolloverTrigger(makeRows({ points: [0, 30] }), watcher, { liveBetReady, nowMs: Date.now() }) === null &&
-      Boolean(gameRolloverTrigger(makeRows({ points: [0, 30] }), { ...watcher, pre_mid: 86 }, { liveBetReady, nowMs: Date.now() })) &&
+      Boolean(gameRolloverTrigger(makeRows({ points: [0, 30] }), watcher, { liveBetReady, nowMs: Date.now() })) &&
+      Boolean(gameRolloverTrigger(makeRows({ points: [0, 30] }), { ...watcher, pre_mid: 90 }, { liveBetReady, nowMs: Date.now() })) &&
+      gameRolloverTrigger(makeRows({ points: [0, 15] }), { ...watcher, pre_mid: 84 }, { liveBetReady, nowMs: Date.now() }) === null &&
       gameRolloverTrigger(makeRows({ points: [0, 40] }), watcher, { liveBetReady, nowMs: Date.now() }) === null &&
       gameRolloverTrigger(makeRows({ points: [40, 40] }), watcher, { liveBetReady, nowMs: Date.now() }) === null,
     ""
@@ -1222,11 +1255,13 @@ const freshDb = (file) => {
     ""
   );
   check(
-    "rollover skips a wide spread or an entry price outside 50-95c",
+    "rollover skips a wide spread or an entry price outside 50-94c",
     gameRolloverTrigger(makeRows({ favBid: 78, favAsk: 86 }), watcher, { liveBetReady, nowMs: Date.now() }) === null &&
+      gameRolloverTrigger(makeRows({ favBid: 94, favAsk: 95 }), watcher, { liveBetReady, nowMs: Date.now() }) === null &&
       gameRolloverTrigger(makeRows({ favBid: 96, favAsk: 97 }), watcher, { liveBetReady, nowMs: Date.now() }) === null &&
       gameRolloverTrigger(makeRows({ favBid: 47, favAsk: 49 }), watcher, { liveBetReady, nowMs: Date.now() }) === null &&
-      gameRolloverTrigger(makeRows({ favBid: 0, favAsk: 86 }), watcher, { liveBetReady, nowMs: Date.now() }) === null,
+      gameRolloverTrigger(makeRows({ favBid: 0, favAsk: 86 }), watcher, { liveBetReady, nowMs: Date.now() }) === null &&
+      Boolean(gameRolloverTrigger(makeRows({ favBid: 92, favAsk: 94 }), watcher, { liveBetReady, nowMs: Date.now() })),
     ""
   );
   check(

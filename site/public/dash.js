@@ -75,15 +75,16 @@ function render(state) {
 
   const p = state.params;
   $("paramsLine").textContent =
-    `Rules: in-play only. Pre-match bets are off. Main strategy: strong-favourite dip — ` +
+    `Rules: in-play only. Pre-match bets are off. Every singles match gets a pre-match watcher with its favourite. ` +
+    `Main strategy: strong-favourite dip — ` +
     `pre-match favourite mid ≥ ${p.paper_swing_min_pre_mid ?? 89}c, live mid above ${p.paper_swing_min_live_mid ?? 50}c and down ${p.paper_swing_min_drop_cents ?? 15}c or more, ` +
     `entry YES ask ${p.paper_swing_min_entry_cents ?? 45}-${p.paper_swing_max_entry_cents ?? 60}c, spread ≤ ${p.paper_swing_max_spread ?? 5}c, ` +
     `minimum ${fmtMoney((p.paper_swing_min_cost_cents ?? 100) / 100)} cash per bet in whole contracts, ` +
     `take profit +${p.paper_swing_take_profit_cents ?? 40}c else hold to settlement, no stop loss, ` +
     `max ${p.paper_swing_max_open ?? 25} open swing trades. ` +
-    `Also on the main ledger, live favourite-serve: pre-match favourite mid ≥ ${p.rollover_min_pre_mid ?? 75}c, ` +
-    `serving and down one point after a +${p.rollover_min_game_diff ?? 3} game difference, ` +
-    `buy YES on the match at the live ask ${p.rollover_min_entry_cents ?? 50}-${p.rollover_max_entry_cents ?? 95}c, ` +
+    `Also on the main ledger, live favourite-serve (85c+ favourites only): pre-match favourite mid ≥ ${p.rollover_min_pre_mid ?? 85}c, ` +
+    `serving and down one point after a +${p.rollover_min_game_diff ?? 3} game difference (0-30 also allowed), ` +
+    `buy YES on the match at the live ask ${p.rollover_min_entry_cents ?? 50}-${p.rollover_max_entry_cents ?? 94}c, ` +
     `spread ≤ ${p.rollover_max_spread ?? 5}c, minimum ${fmtMoney((p.rollover_min_cost_cents ?? 100) / 100)} cash per bet, ` +
     `one live bet per match, hold to settlement. ` +
     `Paper-only loggers (no bets, no ledger): live high-favorite YES at ${p.live_high_fav_mid ?? 70}c+ mid, ask ≤ ${p.live_high_fav_max_ask ?? 95}c, ` +

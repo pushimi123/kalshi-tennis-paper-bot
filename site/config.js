@@ -283,14 +283,17 @@ export const PAPER_SWING_MAX_SIGNAL_AGE_SECONDS = 300; // candle data must be ne
 // Live "game rollover" moneyline rule, triggered by the scenario from a
 // FanDuel post by DigNew6526. The scenario only decides when to buy. The bet
 // is a real main-ledger YES buy on the favourite to win the match (Kalshi
-// moneyline). Freeze the pre-match favourite at 75c or more (-300 or better).
-// Live, buy that favourite ONLY when they are serving and down one point in
-// the game (0-15, 15-30 or 30-40 from their view). A very heavy favourite
-// (mid 85c or more) may also be taken at 0-30. The favourite must have won at
-// least 3 more games than the opponent in the match, and if serve stats exist
-// they must show 60%+ service points won (easy holds). Buy YES at the live
-// ask, 50-95c, spread 5c or less, smallest whole contract count whose price
-// plus fee reaches $1. One live bet per match; hold to settlement.
+// moneyline). Every eligible singles match gets a watcher with its frozen
+// pre-match favourite. Only a strong favourite is traded: pre-match mid 85c or
+// more. The October 2026 point-by-point backtest shows 75-85c favourites win
+// only 77-91% at this entry (a loss against a 91-95c price), while 85c+
+// favourites win 96.3%. Live, buy that favourite ONLY when they are serving
+// and down one point in the game (0-15, 15-30 or 30-40 from their view). An
+// eligible 85c+ favourite may also be taken at 0-30. The favourite must have
+// won at least 3 more games than the opponent in the match, and if serve stats
+// exist they must show 60%+ service points won (easy holds). Buy YES at the
+// live ask, 50-94c, spread 5c or less, smallest whole contract count whose
+// price plus fee reaches $1. One live bet per match; hold to settlement.
 export const ROLLOVER_RULE = "live_fav_serve_down_game_rollover_v1";
 export const ROLLOVER_SERIES = [
   "KXATPCHALLENGERMATCH",
@@ -300,14 +303,14 @@ export const ROLLOVER_SERIES = [
   "KXITFMATCH",
   "KXITFWMATCH",
 ];
-export const ROLLOVER_MIN_PRE_MID = 75; // about -300 moneyline
+export const ROLLOVER_MIN_PRE_MID = 85; // only strong favourites have an edge
 export const ROLLOVER_HEAVY_PRE_MID = 85; // allows the 0-30 trigger
 export const ROLLOVER_MIN_GAME_DIFF = 3; // favourite up 3+ games in the match
 export const ROLLOVER_MIN_SERVE_PCT = 0.6; // easy service games proxy
 export const ROLLOVER_MIN_SERVE_POINTS = 12;
 export const ROLLOVER_MIN_COST_CENTS = 100; // minimum $1 per bet
 export const ROLLOVER_MIN_ENTRY_CENTS = 50;
-export const ROLLOVER_MAX_ENTRY_CENTS = 95;
+export const ROLLOVER_MAX_ENTRY_CENTS = 94;
 export const ROLLOVER_MAX_SPREAD = 5;
 // Older low-conviction live bets used closer exits: take profit at +15% and a
 // trail from +12% with a 7-point giveback. New high-conviction bets (65% or

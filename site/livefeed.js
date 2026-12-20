@@ -18,9 +18,17 @@ import { playerKey } from "./pricing.js";
 
 export const LIVE_API_BASE = "https://api.livetennisapi.com/api/public/v1";
 
-const LIVE_STATUSES = new Set(["live", "in_progress", "inprogress"]);
-const DONE_STATUSES = new Set(["finished", "closed", "ended", "completed", "final", "cancelled", "canceled"]);
-const NOT_STARTED_STATUSES = new Set(["not_started", "scheduled", "upcoming", "pre_match"]);
+// Kalshi tennis milestones use short codes: SCH = scheduled, P = in progress,
+// CO = completed. Live data entries use details.status "started" and
+// widget_status "live". Accept all of these spellings.
+const LIVE_STATUSES = new Set(["live", "in_progress", "inprogress", "p", "started"]);
+const DONE_STATUSES = new Set(["finished", "closed", "ended", "completed", "final", "co", "cancelled", "canceled"]);
+const NOT_STARTED_STATUSES = new Set(["not_started", "scheduled", "sch", "upcoming", "pre_match"]);
+
+// True for any status spelling that means the match is in play.
+export function isLiveStatus(value) {
+  return LIVE_STATUSES.has(String(value || "").toLowerCase());
+}
 
 // Is the match in its live window? A live score source can keep a long match
 // live up to LIVE_MAX_MINUTES_AFTER past its expected end. A known start time
@@ -213,7 +221,7 @@ export function kalshiLiveRow(entry, namesById = new Map(), milestone = null) {
     : null;
   return {
     id: entry.milestone_id || (milestone && milestone.id) || null,
-    status: details.status || msDetails.status || null,
+    status: details.status || details.widget_status || msDetails.status || null,
     match_status: details.match_status || null,
     p1,
     p2,

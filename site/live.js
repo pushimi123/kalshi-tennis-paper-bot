@@ -33,6 +33,7 @@ import {
   PAPER_ADDON_RULE,
   PAPER_GULIN_DOUBLES_RULE,
   ROLLOVER_RULE,
+  ROLLOVER_SERIES,
   PAPER_GULIN_MIN_PRE_MID,
   PAPER_GULIN_RULE,
   PAPER_LIVE_HIGH_FAV_RULE,
@@ -50,6 +51,7 @@ import {
   PAPER_SWING_MAX_OPEN,
   PAPER_SWING_MAX_SIGNAL_AGE_SECONDS,
   PAPER_SWING_RULE,
+  PAPER_SWING_SERIES,
   PAPER_SWING_TAKE_PROFIT_CENTS,
   PREMATCH_BETS_ENABLED,
   isLegacySwingRule,
@@ -78,14 +80,14 @@ import {
 } from "./db.js";
 import { surfaceFor, tournamentFromRules } from "./context.js";
 import { groupEvents } from "./feed.js";
-import { gameRolloverPreMatchRef, gameRolloverTrigger } from "./game_rollover.js";
+import { gameRolloverTrigger } from "./game_rollover.js";
 import { budgetLeft, getJson, MAX_CALLS, resetCalls, setOutboundReserve } from "./kalshi.js";
-import { annotateLive, fetchLiveMatches, kalshiLiveRow, liveBetReady, seriesHasLiveWindow } from "./livefeed.js";
+import { annotateLive, fetchLiveMatches, isLiveStatus, kalshiLiveRow, liveBetReady, seriesHasLiveWindow } from "./livefeed.js";
 import { calibratedProb, evaluate, fitSkillWeight, isDoublesRow, isItfRow, itfDataReady, liveHighFavPaperEntry, skillFor } from "./model.js";
 import { gulinTrigger, inAddonBand, liveSnapshotRows, paperAddonResult, paperAddonTrigger, prematchFavorite, prematchPaperEntry, set1EventInfo, set1PaperEntries } from "./paper_addons.js";
 import { feeCents, playerKey, playerName, quote, skillFromFutures } from "./pricing.js";
 import { CONTEXT_QUERIES, contextFor, contextStoreFromRows, h2hFor, matchupFor, recentNews, skillAdjustment } from "./signals.js";
-import { collectSwingEntries, swingDiagnostics, swingPreMatchRef } from "./swing.js";
+import { collectSwingEntries, swingDiagnostics } from "./swing.js";
 import { exitCents, exitDecision } from "./trading.js";
 import { prematchUnderdogEntry } from "./underdog.js";
 import { liveServeRates, liveScorePaperEntry, liveWinProbability } from "./winprob.js";
@@ -1563,14 +1565,24 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     }
   }
 
-  // Main favourite-dip rule: freeze the pre-match favourite for eligible
-  // singles only when its YES mid is 89c or more. The frozen reference stays
-  // in paper_addons as a watcher; the main bets book opens and settles the
-  // trade. It is removed if the favourite leaves the 89c+ band before start.
+  // Freeze the pre-match favourite for every eligible singles match as a
+  // watcher row in paper_addons. The strategy rules check their own price band
+  // when they look for a live entry, so the bot watches every match that
+  // appears on the board.
+  const watcherRef = (rows, seriesList) => {
+    if (!Array.isArray(rows) || !rows.length) return null;
+    if (!seriesList.includes(String(rows[0].series || "").toUpperCase())) return null;
+    return prematchFavorite(rows);
+  };
+
+  // Main favourite-dip rule. Every eligible singles match has a watcher with
+  // the frozen pre-match favourite. The main bets book opens a trade only when
+  // the favourite was 89c or more before the match, falls 15c+ live and the
+  // live YES ask is 45-60c.
   for (const [eventTicker, rows] of paperGroups) {
     const key = `${PAPER_SWING_RULE}|${eventTicker}`;
     const existing = paperAddonByEvent.get(key);
-    const ref = swingPreMatchRef(rows);
+    const ref = watcherRef(rows, PAPER_SWING_SERIES);
     const isLive = rows.some((row) => row.live);
     const bandOk = Boolean(ref) && ref.start_ms > now * 1000;
     if (bandOk && !isLive) {
@@ -1643,20 +1655,20 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
         );
       }
     } else if (existing && existing.status === "watching" && !isLive && !ref) {
-      // The favourite left the 89c+ band before the match started.
+      // The match group is no longer a usable pre-match pair.
       paperAddonByEvent.delete(key);
       writes.push(env.DB.prepare("DELETE FROM paper_addons WHERE id = ? AND status = 'watching'").bind(existing.id));
     }
   }
 
-  // Live rollover moneyline rule: freeze the pre-match moneyline favourite
-  // when its YES mid is 75c or more (-300 or better). The frozen reference
-  // stays in paper_addons as a watcher; the live cycle buys the match moneyline
-  // when the scenario occurs. Removed if it leaves the band before start.
+  // Live rollover moneyline rule. Every eligible singles match has a watcher
+  // with the frozen pre-match favourite. The live cycle buys the match
+  // moneyline only when the favourite's pre-match mid is 85c or more and the
+  // serve/down-one-point scenario occurs.
   for (const [eventTicker, rows] of paperGroups) {
     const key = `${ROLLOVER_RULE}|${eventTicker}`;
     const existing = paperAddonByEvent.get(key);
-    const ref = gameRolloverPreMatchRef(rows);
+    const ref = watcherRef(rows, ROLLOVER_SERIES);
     const isLive = rows.some((row) => row.live);
     const bandOk = Boolean(ref) && ref.start_ms > now * 1000;
     if (bandOk && !isLive) {
@@ -1729,7 +1741,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
         );
       }
     } else if (existing && existing.status === "watching" && !isLive && !ref) {
-      // The favourite left the 75c+ band before the match started.
+      // The match group is no longer a usable pre-match pair.
       paperAddonByEvent.delete(key);
       writes.push(env.DB.prepare("DELETE FROM paper_addons WHERE id = ? AND status = 'watching'").bind(existing.id));
     }
@@ -2962,7 +2974,7 @@ export async function buildLive(env, options = {}) {
     const inWindow = minutes !== null && minutes <= LIVE_WINDOW_MINUTES && minutes >= -LIVE_MAX_MINUTES_AFTER;
     const start = Date.parse(row.start_time || "");
     const started = !Number.isFinite(start) || now * 1000 >= start - 5 * 60000;
-    if (status === "live" || status === "in_progress" || (inWindow && started)) liveEventTickers.add(row.event_ticker);
+    if (isLiveStatus(row.milestone_status) || (inWindow && started)) liveEventTickers.add(row.event_ticker);
   }
   const milestoneInfo = new Map();
   const milestoneToEvent = new Map();
@@ -2994,9 +3006,9 @@ export async function buildLive(env, options = {}) {
   const milestoneCandidates = [];
   for (const row of data.matches) {
     if (!liveEventTickers.has(row.event_ticker) || !row.milestone_id) continue;
-    const status = String(row.milestone_status || "").toLowerCase();
+    const liveStatus = isLiveStatus(row.milestone_status);
     const end = Date.parse(row.close_time || "") || now * 1000;
-    milestoneCandidates.push({ id: row.milestone_id, priority: status === "live" ? 0 : 1, gap: Math.abs(end - now * 1000) });
+    milestoneCandidates.push({ id: row.milestone_id, priority: liveStatus ? 0 : 1, gap: Math.abs(end - now * 1000) });
   }
   milestoneCandidates.sort((a, b) => a.priority - b.priority || a.gap - b.gap);
   const milestoneIds = [];
