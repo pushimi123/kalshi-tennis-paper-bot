@@ -230,41 +230,32 @@ export const PAPER_LIVE_SNAPSHOT_SERIES = [
   "KXITFWMATCH",
 ];
 export const PAPER_LIVE_SNAPSHOT_KEEP_DAYS = 30;
-// Main in-play strategy: live dip swing (uses the main paper bets book and
-// ledger). It is the only rule that opens new bets; pre-match and live
+// Main in-play strategy: strong-favourite dip (uses the main paper bets book
+// and ledger). It is the only rule that opens new bets; pre-match and live
 // high-favorite bets are off.
-// Backtest on settled Kalshi tennis markets (Oct-Dec 2026, 1-minute quotes):
-// after the YES mid moves 25c or more in 45 minutes, buy the side that fell.
-// A full-series backtest over 69 days (Oct 11 - Dec 18) put the 25c move
-// threshold above 20c for every group, and a 90-minute hold above 60 minutes:
-// ITF Women 72.5% winners, +20.67c average; ITF Men 70.8%, +19.29c; current 4
-// series 80.4%, +25.15c. Both halves of the sample were positive. A 30-minute
-// or 45-minute hold lost money in every group. Entry filter: entry 30c or
-// less. Exit: take profit at +40c, else sell at the bid 90 minutes later,
-// else wait for a valid quote or settle. No stop loss (backtest: a stop loss
-// cuts the edge). Live confirmed matches only, entry 3-30c, spread 5c or
-// less, bankroll-scaled size (1 contract per $20, never raised after a drawdown
-// until a new bankroll high), max 25 open swing trades. Rule is tagged with its
-// own model_version; the existing pre-match and live high-favorite bets keep
-// their hold-to-settlement rule.
-export const PAPER_SWING_RULE = "live_swing_drop25_entry30_45m_hold90_v4";
-// Older swing bets still use the swing exit rule. v1-v3 held for 60 minutes.
+// Freeze the pre-match favourite when its YES mid is 89c or more. If that same
+// side is still the favourite live (mid above 50c), has fallen at least 15c
+// from the pre-match mid, and its live YES ask is 45-60c with a spread of 5c
+// or less, buy 1 contract YES at the ask. Exit: take profit at +40c, else hold
+// to settlement. No stop loss, no time exit. Live confirmed fresh quotes only,
+// one trade per match, max 25 open swing trades. 69-day backtest (Oct-Dec
+// 2026, 1-minute quotes): n=282, 62.8% win, +$10.58 quoted, +$4.13 after worse
+// fills; not yet proven, so this is a forward paper test.
+export const PAPER_SWING_RULE = "live_fav_dip_pre89_entry45_60_tp40_v5";
+// Older swing rules are cancelled when this version runs. The list keeps the
+// old rows visible and lets the engine find open legacy bets to cancel.
 export const PAPER_SWING_LEGACY_RULES = [
   "live_swing_drop25_10m_hold60_v1",
   "live_swing_drop20_entry30_10m_hold60_v2",
   "live_swing_drop20_entry30_45m_hold60_v3",
+  "live_swing_drop25_entry30_45m_hold90_v4",
 ];
 export function isPaperSwingRule(version) {
   const value = String(version || "");
   return value === PAPER_SWING_RULE || PAPER_SWING_LEGACY_RULES.includes(value);
 }
-// Hold time for a swing rule version. Older v1-v3 bets keep their 60-minute
-// hold so a rule change does not change an already open bet.
-export const PAPER_SWING_LEGACY_HOLD_MINUTES = 60;
-export function paperSwingHoldMinutes(version) {
-  return String(version || "") === PAPER_SWING_RULE
-    ? PAPER_SWING_HOLD_MINUTES
-    : PAPER_SWING_LEGACY_HOLD_MINUTES;
+export function isLegacySwingRule(version) {
+  return PAPER_SWING_LEGACY_RULES.includes(String(version || ""));
 }
 // ATP, WTA, Challenger singles and ITF singles (Men and Women). ITF doubles
 // are excluded: the backtest was too thin after worse fills.
@@ -276,17 +267,17 @@ export const PAPER_SWING_SERIES = [
   "KXITFMATCH",
   "KXITFWMATCH",
 ];
-export const PAPER_SWING_LOOKBACK_MINUTES = 45;
-export const PAPER_SWING_DROP_CENTS = 25;
-export const PAPER_SWING_HOLD_MINUTES = 90;
-export const PAPER_SWING_MIN_ENTRY_CENTS = 3;
-export const PAPER_SWING_MAX_ENTRY_CENTS = 30;
+export const PAPER_SWING_LOOKBACK_MINUTES = 45; // candle display window on the board
+export const PAPER_SWING_MIN_PRE_MID = 89;
+export const PAPER_SWING_MIN_DROP_CENTS = 15;
+export const PAPER_SWING_MIN_LIVE_MID = 50;
+export const PAPER_SWING_MIN_ENTRY_CENTS = 45;
+export const PAPER_SWING_MAX_ENTRY_CENTS = 60;
 export const PAPER_SWING_MAX_SPREAD = 5;
-export const PAPER_SWING_CONTRACTS = 1; // base size; live size scales by bankroll
-export const PAPER_SWING_BANKROLL_STEP = 20; // one contract per full $20 of equity, capped at the high-water mark
+export const PAPER_SWING_CONTRACTS = 1;
 export const PAPER_SWING_MAX_OPEN = 25;
-export const PAPER_SWING_TAKE_PROFIT_CENTS = 40; // sell early when the exit bid is entry + 40c
-export const PAPER_SWING_MAX_SIGNAL_AGE_SECONDS = 300; // swing candle data must be newer than 5 min
+export const PAPER_SWING_TAKE_PROFIT_CENTS = 40; // sell when the exit bid is entry + 40c
+export const PAPER_SWING_MAX_SIGNAL_AGE_SECONDS = 300; // candle data must be newer than 5 min
 // Older low-conviction live bets used closer exits: take profit at +15% and a
 // trail from +12% with a 7-point giveback. New high-conviction bets (65% or
 // more) hold to settlement; these levels only apply to old open bets.

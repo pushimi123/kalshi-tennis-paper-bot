@@ -75,9 +75,10 @@ function render(state) {
 
   const p = state.params;
   $("paramsLine").textContent =
-    `Rules: in-play only. Pre-match bets are off. Main strategy: live dip swing — ` +
-    `${p.paper_swing_lookback_minutes ?? 45}m YES mid move ≥ ${p.paper_swing_drop_cents ?? 25}c, entry ${p.paper_swing_min_entry_cents ?? 3}-${p.paper_swing_max_entry_cents ?? 30}c, ` +
-    `spread ≤ ${p.paper_swing_max_spread ?? 5}c, 1 contract per $${p.paper_swing_bankroll_step ?? 20} bankroll (never raised after a drawdown until a new bankroll high), take profit +${p.paper_swing_take_profit_cents ?? 40}c or sell after ${p.paper_swing_hold_minutes ?? 90}m, no stop loss, ` +
+    `Rules: in-play only. Pre-match bets are off. Main strategy: strong-favourite dip — ` +
+    `pre-match favourite mid ≥ ${p.paper_swing_min_pre_mid ?? 89}c, live mid above ${p.paper_swing_min_live_mid ?? 50}c and down ${p.paper_swing_min_drop_cents ?? 15}c or more, ` +
+    `entry YES ask ${p.paper_swing_min_entry_cents ?? 45}-${p.paper_swing_max_entry_cents ?? 60}c, spread ≤ ${p.paper_swing_max_spread ?? 5}c, ` +
+    `${p.paper_swing_contracts ?? 1} contract, take profit +${p.paper_swing_take_profit_cents ?? 40}c else hold to settlement, no stop loss, ` +
     `max ${p.paper_swing_max_open ?? 25} open swing trades. ` +
     `Paper-only loggers (no bets, no ledger): live high-favorite YES at ${p.live_high_fav_mid ?? 70}c+ mid, ask ≤ ${p.live_high_fav_max_ask ?? 95}c, ` +
     `spread ≤ ${p.live_high_fav_max_spread ?? 12}c, edge ≥ ${fmtPct(p.live_min_edge ?? 0, 1)} after fee; ` +

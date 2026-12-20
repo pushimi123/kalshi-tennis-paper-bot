@@ -43,17 +43,21 @@ import {
   PAPER_GULIN_RULE,
   PAPER_LIVE_HIGH_FAV_RULE,
   PAPER_LIVE_SCORE_RULE,
-  PAPER_SWING_DROP_CENTS,
-  PAPER_SWING_HOLD_MINUTES,
+  PAPER_SWING_CONTRACTS,
   PAPER_SWING_LEGACY_RULES,
-  PAPER_SWING_LOOKBACK_MINUTES,
   PAPER_SWING_MAX_ENTRY_CENTS,
+  PAPER_SWING_MIN_DROP_CENTS,
+  PAPER_SWING_MIN_ENTRY_CENTS,
+  PAPER_SWING_MIN_LIVE_MID,
+  PAPER_SWING_MIN_PRE_MID,
   PAPER_SWING_RULE,
+  PAPER_SWING_TAKE_PROFIT_CENTS,
   PAPER_UNDERDOG_RULE,
   PREMATCH_BETS_ENABLED,
+  isLegacySwingRule,
 } from "./config.js";
 import { gulinTrigger, paperAddonResult, prematchFavorite } from "./paper_addons.js";
-import { collectSwingEntries, swingCandidate, swingContractSize, swingDiagnostics } from "./swing.js";
+import { collectSwingEntries, swingCandidate, swingDiagnostics, swingPreMatchRef } from "./swing.js";
 import { exitDecision } from "./trading.js";
 import { blendedServePct, liveScorePaperEntry, liveWinProbability, parseLiveScore } from "./winprob.js";
 import { compareExitPolicies, summarizeExitPolicies } from "./exits.js";
@@ -434,197 +438,181 @@ const freshDb = (file) => {
   check("a non-live row is never a live-bet candidate", liveBetReady({ ...base, live: false }) === false);
 }
 
-// ------------------------------------------------------ paper live swing
+// ------------------------------------------ paper live favourite-dip rule
 {
+  const start = new Date(Date.now() + 2 * 3600 * 1000).toISOString();
+  const preRows = [
+    { ticker: "SW-A", event_ticker: "SW-E", player: "Fav One", event_title: "Fav One vs Dog Two", tour: "ATP", series: "KXATPCHALLENGERMATCH", mid: 92, bid: 91, ask: 93, start_time: start, live: false },
+    { ticker: "SW-B", event_ticker: "SW-E", player: "Dog Two", event_title: "Fav One vs Dog Two", tour: "ATP", series: "KXATPCHALLENGERMATCH", mid: 8, bid: 7, ask: 9, start_time: start, live: false },
+  ];
+  const ref = swingPreMatchRef(preRows);
+  check(
+    "favourite-dip rule freezes a pre-match favourite at 89c or more",
+    PAPER_SWING_MIN_PRE_MID === 89 && PAPER_SWING_MIN_DROP_CENTS === 15 &&
+      PAPER_SWING_MIN_LIVE_MID === 50 && PAPER_SWING_MIN_ENTRY_CENTS === 45 &&
+      PAPER_SWING_MAX_ENTRY_CENTS === 60 && PAPER_SWING_TAKE_PROFIT_CENTS === 40 &&
+      PAPER_SWING_CONTRACTS === 1 && PAPER_SWING_RULE.includes("_pre89_") &&
+      PAPER_SWING_RULE.includes("_entry45_60_") && PAPER_SWING_RULE.includes("_tp40_") &&
+      PAPER_SWING_LEGACY_RULES.includes("live_swing_drop25_entry30_45m_hold90_v4") &&
+      isLegacySwingRule("live_swing_drop25_entry30_45m_hold90_v4") &&
+      Boolean(ref) && ref.market_ticker === "SW-A" && ref.pre_mid === 92,
+    JSON.stringify({ ref, rule: PAPER_SWING_RULE })
+  );
+  const lowRows = preRows.map((row) =>
+    row.ticker === "SW-A"
+      ? { ...row, mid: 88, bid: 87, ask: 89 }
+      : { ...row, mid: 12, bid: 11, ask: 13 }
+  );
+  check(
+    "favourite-dip needs a strong pre-match favourite and singles only",
+    swingPreMatchRef(lowRows) === null &&
+      swingPreMatchRef(preRows.map((row) => ({ ...row, series: "KXATPCHALLENGERDOUBLES" }))) === null &&
+      swingPreMatchRef(preRows.map((row) => ({ ...row, series: "KXSOMETHINGMATCH" }))) === null &&
+      Boolean(swingPreMatchRef(preRows.map((row) => ({ ...row, series: "KXITFMATCH" })))),
+    ""
+  );
   const liveSwing = {
-    ticker: "KXATPCHALLENGERMATCH-26DEC18AAA-B",
-    event_ticker: "KXATPCHALLENGERMATCH-26DEC18AAA",
-    series: "KXATPCHALLENGERMATCH",
-    tour: "ATP",
-    event_title: "A Player vs B Player",
-    player: "A Player",
+    ...preRows[0],
     live: true,
     live_source: "kalshi",
     series_age: 30,
-    bid: 20,
-    ask: 22,
-    no_ask: 78,
-    mid: 21,
-    swing_10m: -25,
-    minutes_to_end: 120,
-    model_prob: 0.4,
+    bid: 55,
+    ask: 57,
+    no_ask: 43,
+    mid: 56,
+    model_prob: 0.5,
   };
+  const cand = swingCandidate(liveSwing, ref);
   check(
-    "live dip swing uses a 25c drop over 45 minutes, a 90-minute hold and a 30c entry cap",
-    PAPER_SWING_DROP_CENTS === 25 && PAPER_SWING_MAX_ENTRY_CENTS === 30 && PAPER_SWING_LOOKBACK_MINUTES === 45 &&
-      PAPER_SWING_HOLD_MINUTES === 90 &&
-      PAPER_SWING_RULE.includes("_45m_") && PAPER_SWING_RULE.includes("_hold90_") &&
-      PAPER_SWING_LEGACY_RULES.includes("live_swing_drop20_entry30_10m_hold60_v2") &&
-      PAPER_SWING_LEGACY_RULES.includes("live_swing_drop20_entry30_45m_hold60_v3"),
-    JSON.stringify({ drop: PAPER_SWING_DROP_CENTS, maxEntry: PAPER_SWING_MAX_ENTRY_CENTS, hold: PAPER_SWING_HOLD_MINUTES })
-  );
-  const drop = swingCandidate(liveSwing);
-  check(
-    "a live 25c drop over 45 minutes buys YES at the ask",
-    Boolean(drop) && drop.side === "yes" && drop.price_cents === 22 && drop.price === 0.22 && drop.contracts === 1 && drop.fee === 0.02 && drop.cost === 0.22,
-    JSON.stringify(drop)
-  );
-  const riseRow = { ...liveSwing, ticker: "KXATPCHALLENGERMATCH-26DEC18AAA-A", player: "B Player", bid: 72, ask: 74, no_ask: 28, mid: 73, swing_10m: 25 };
-  const rise = swingCandidate(riseRow);
-  check(
-    "a live 25c rise over 45 minutes buys NO at 100 - YES bid",
-    Boolean(rise) && rise.side === "no" && rise.price_cents === 28 && rise.price === 0.28,
-    JSON.stringify(rise)
+    "a dipped pre-match favourite buys YES at the 45-60c ask",
+    Boolean(cand) && cand.side === "yes" && cand.price_cents === 57 && cand.price === 0.57 &&
+      cand.contracts === 1 && cand.fee === 0.02 && cand.cost === 0.57 &&
+      cand.pre_mid === 92 && cand.live_mid === 56 && cand.drop_cents === 36 && cand.spread === 2,
+    JSON.stringify(cand)
   );
   check(
-    "swing entries need a live confirmed source, fresh price and small spread",
-    swingCandidate({ ...liveSwing, live: false }) === null &&
-      swingCandidate({ ...liveSwing, live_source: "window" }) === null &&
-      swingCandidate({ ...liveSwing, series_age: 121 }) === null &&
-      swingCandidate({ ...liveSwing, bid: 39, ask: 45 }) === null,
+    "favourite-dip needs a confirmed fresh live quote, small spread and the same side",
+    swingCandidate({ ...liveSwing, live: false }, ref) === null &&
+      swingCandidate({ ...liveSwing, live_source: "window" }, ref) === null &&
+      swingCandidate({ ...liveSwing, series_age: 121 }, ref) === null &&
+      swingCandidate({ ...liveSwing, bid: 50, ask: 56 }, ref) === null &&
+      swingCandidate(liveSwing, { ...ref, market_ticker: "OTHER" }) === null &&
+      swingCandidate(liveSwing, { ...ref, pre_mid: 88 }) === null,
     ""
   );
-  const edgeEntry = swingCandidate({ ...liveSwing, bid: 28, ask: 30, mid: 29, swing_10m: -25 });
   check(
-    "swing entries need a 25c move, a price of 30c or less and 90 minutes left",
-    swingCandidate({ ...liveSwing, swing_10m: -24 }) === null &&
-      swingCandidate({ ...liveSwing, swing_10m: null }) === null &&
-      swingCandidate({ ...liveSwing, bid: 29, ask: 31, mid: 30, swing_10m: -25 }) === null &&
-      Boolean(edgeEntry) && edgeEntry.price_cents === 30 &&
-      swingCandidate({ ...liveSwing, minutes_to_end: 45 }) === null &&
-      swingCandidate({ ...liveSwing, minutes_to_end: null }) === null,
-    JSON.stringify({ edgeEntry })
-  );
-  check(
-    "swing entries include ITF singles and skip doubles",
-    swingCandidate({ ...liveSwing, series: "KXATPCHALLENGERDOUBLES" }) === null &&
-      swingCandidate({ ...liveSwing, series: "KXATPDOUBLES" }) === null &&
-      Boolean(swingCandidate({ ...liveSwing, series: "KXITFMATCH" })) &&
-      Boolean(swingCandidate({ ...liveSwing, series: "KXITFWMATCH" })),
+    "favourite-dip keeps the side favourite, under 60c ask, and singles only",
+    swingCandidate({ ...liveSwing, bid: 48, ask: 50, mid: 49 }, ref) === null &&
+      swingCandidate({ ...liveSwing, bid: 60, ask: 61, mid: 60.5 }, ref) === null &&
+      swingCandidate({ ...liveSwing, series: "KXATPDOUBLES" }, ref) === null &&
+      Boolean(swingCandidate({ ...liveSwing, series: "KXITFWMATCH", ticker: "SW-A" }, ref)),
     ""
   );
-  const rows = [
-    liveSwing,
-    { ...liveSwing, ticker: "KXATPCHALLENGERMATCH-26DEC18AAA-A", player: "B Player", bid: 80, ask: 82, no_ask: 20, mid: 81, swing_10m: 30 },
-    { ...liveSwing, ticker: "OTHER-1", event_ticker: "OTHER", player: "C Player", swing_10m: -40 },
-  ];
-  const picked = collectSwingEntries(rows);
+  const twoUp = swingCandidate(liveSwing, ref, 2);
   check(
-    "swing entry picker allows one trade per match and picks the cheaper side",
+    "favourite-dip uses the passed contract count for cost and fee",
+    Boolean(twoUp) && twoUp.contracts === 2 && twoUp.cost === 1.14 && twoUp.fee === 0.04,
+    JSON.stringify(twoUp)
+  );
+  const liveSecond = {
+    ...liveSwing,
+    ticker: "SW2-A",
+    event_ticker: "SW2-E",
+    series: "KXWTAMATCH",
+    player: "E Player",
+    bid: 50,
+    ask: 52,
+    mid: 51,
+  };
+  const refs = new Map([
+    ["SW-A", ref],
+    ["SW2-A", { ...ref, market_ticker: "SW2-A", event_ticker: "SW2-E", pre_mid: 90 }],
+  ]);
+  const rows = [liveSwing, liveSwing, liveSecond, { ...liveSwing, ticker: "NOPE" }];
+  const picked = collectSwingEntries(rows, refs);
+  check(
+    "favourite-dip picker allows one trade per match and sorts by biggest drop",
     picked.length === 2 &&
       picked.filter((item) => item.event_ticker === liveSwing.event_ticker).length === 1 &&
-      picked.find((item) => item.event_ticker === liveSwing.event_ticker).price_cents === 20 &&
-      picked.find((item) => item.event_ticker === liveSwing.event_ticker).side === "no" &&
-      picked[0].event_ticker === "OTHER",
+      picked[0].event_ticker === "SW2-E" && picked[1].event_ticker === "SW-E" &&
+      picked.every((item) => item.side === "yes"),
     JSON.stringify(picked.map((item) => [item.event_ticker, item.side, item.price_cents]))
   );
   check(
-    "swing entry picker keeps matches that already have a bet and respects the limit",
-    collectSwingEntries(rows, { limit: 5 }).length === 2 &&
-      collectSwingEntries(rows, { limit: 1 })[0].event_ticker === "OTHER",
+    "favourite-dip picker respects the limit and contract count",
+    collectSwingEntries(rows, refs, { limit: 1 }).length === 1 &&
+      collectSwingEntries(rows, refs, { limit: 1 })[0].event_ticker === "SW2-E" &&
+      collectSwingEntries(rows, refs, { contracts: 2 }).every(
+        (item) => item.contracts === 2 && Math.abs(item.cost - 2 * item.price) < 1e-9
+      ),
     ""
   );
-  check(
-    "swing size scales by $20 of equity and caps growth at the high-water mark",
-    swingContractSize(20, { peakEquity: 20, lastContracts: 1 }).contracts === 1 &&
-      swingContractSize(39.99, { peakEquity: 39.99, lastContracts: 1 }).contracts === 1 &&
-      swingContractSize(40, { peakEquity: 39.99, lastContracts: 1 }).contracts === 2 &&
-      swingContractSize(60, { peakEquity: 40, lastContracts: 2 }).contracts === 3 &&
-      swingContractSize(41, { peakEquity: 60, lastContracts: 3 }).contracts === 2 &&
-      swingContractSize(40, { peakEquity: 60, lastContracts: 1 }).contracts === 1 &&
-      swingContractSize(59, { peakEquity: 60, lastContracts: 1 }).contracts === 1 &&
-      swingContractSize(60, { peakEquity: 60, lastContracts: 1 }).contracts === 1 &&
-      swingContractSize(60.01, { peakEquity: 60, lastContracts: 1 }).contracts === 3 &&
-      swingContractSize(50, { peakEquity: 60, lastContracts: 2 }).peak_equity === 60,
-    JSON.stringify({
-      at40: swingContractSize(40, { peakEquity: 39.99, lastContracts: 1 }),
-      drawdown: swingContractSize(41, { peakEquity: 60, lastContracts: 3 }),
-      reHigh: swingContractSize(60.01, { peakEquity: 60, lastContracts: 1 }),
-    })
-  );
-  const threeUp = swingCandidate(liveSwing, 3);
-  check(
-    "swing candidate uses the scaled contract count for cost and fee",
-    Boolean(threeUp) && threeUp.contracts === 3 && threeUp.cost === 0.66 && threeUp.fee === 0.04,
-    JSON.stringify(threeUp)
-  );
-  check(
-    "swing entry picker passes the scaled contract count",
-    collectSwingEntries(rows, { contracts: 2 }).every((item) => item.contracts === 2 && Math.abs(item.cost - 2 * item.price) < 1e-9),
-    JSON.stringify(collectSwingEntries(rows, { contracts: 2 }).map((item) => [item.contracts, item.cost]))
-  );
-  const diag = swingDiagnostics([
-    liveSwing,
-    { ...liveSwing, ticker: "X1", live: false },
-    { ...liveSwing, ticker: "X2", bid: 10, ask: 17 },
-    { ...liveSwing, ticker: "X3", swing_10m: -5 },
-    { ...liveSwing, ticker: "X4", bid: 40, ask: 42, mid: 41 },
-    { ...liveSwing, ticker: "X5", minutes_to_end: 30 },
-    { ...liveSwing, ticker: "X6", series: "KXATPCHALLENGERDOUBLES" },
+  const diagRefs = new Map([
+    ["SW-A", ref],
+    ["X3", { ...ref, market_ticker: "X3", event_ticker: "X3" }],
+    ["X4", { ...ref, market_ticker: "X4", event_ticker: "X4" }],
+    ["X5", { ...ref, market_ticker: "X5", event_ticker: "X5" }],
+    ["X7", { ...ref, market_ticker: "X7", event_ticker: "X7", pre_mid: 88 }],
   ]);
+  const diag = swingDiagnostics(
+    [
+      liveSwing,
+      { ...liveSwing, ticker: "X1", live: false },
+      { ...liveSwing, ticker: "X2", event_ticker: "X2" },
+      { ...liveSwing, ticker: "X3", event_ticker: "X3", bid: 10, ask: 17 },
+      { ...liveSwing, ticker: "X4", event_ticker: "X4", bid: 48, ask: 50, mid: 49 },
+      { ...liveSwing, ticker: "X5", event_ticker: "X5", bid: 60, ask: 61, mid: 60.5 },
+      { ...liveSwing, ticker: "X6", event_ticker: "X6", series: "KXATPCHALLENGERDOUBLES" },
+      { ...liveSwing, ticker: "X7", event_ticker: "X7" },
+    ],
+    diagRefs
+  );
   check(
-    "swing diagnostics count each failed filter once",
-    diag.live === 6 && diag.eligible === 6 && diag.other_series === 1 && diag.pass === 1 &&
-      diag.not_live === 1 && diag.spread === 1 && diag.move === 1 && diag.price === 1 && diag.time === 1,
+    "favourite-dip diagnostics count each failed filter once",
+    diag.live === 7 && diag.eligible === 7 && diag.other_series === 1 && diag.pass === 1 &&
+      diag.not_live === 1 && diag.no_ref === 1 && diag.spread === 1 &&
+      diag.mid === 1 && diag.drop === 1 && diag.price === 1,
     JSON.stringify(diag)
   );
   const nowSeconds = Date.parse("2026-12-18T12:00:00Z") / 1000;
   const swingBet = {
     created_at: "2026-12-18T10:55:00Z",
     side: "yes",
-    price: 0.42,
+    price: 0.57,
     contracts: 1,
-    cost: 0.42,
+    cost: 0.57,
     fee: 0.02,
-    last_cents: 42,
-    peak_cents: 42,
+    last_cents: 57,
+    peak_cents: 57,
     model_version: PAPER_SWING_RULE,
     is_live: 1,
   };
-  const hold = exitDecision({ ...swingBet, created_at: "2026-12-18T11:30:00Z" }, { bid: 48, ask: 49 }, null, nowSeconds);
-  check("a v4 swing trade holds until 90 minutes pass", hold.sell === false && hold.reason === `swing hold 90m`, JSON.stringify(hold));
-  const sixty = exitDecision(swingBet, { bid: 48, ask: 49 }, null, nowSeconds);
-  check("a v4 swing trade still holds at 65 minutes", sixty.sell === false && sixty.reason === `swing hold 90m`, JSON.stringify(sixty));
-  const sell = exitDecision({ ...swingBet, created_at: "2026-12-18T10:25:00Z" }, { bid: 48, ask: 49 }, null, nowSeconds);
-  const expectedFee = Math.ceil(0.07 * 0.48 * 0.52 * 100) / 100;
+  const hold = exitDecision(swingBet, { bid: 65, ask: 66 }, null, nowSeconds + 4 * 3600);
   check(
-    "a v4 swing trade sells at the bid after 90 minutes",
-    sell.sell === true && sell.cents === 48 && sell.value === 0.48 && Math.abs(sell.pnl - (0.48 - 0.42 - 0.02)) < 1e-9 && expectedFee > 0 &&
-      sell.reason === "swing 90m exit",
-    JSON.stringify(sell)
+    "a favourite-dip trade holds to settlement with no time exit",
+    hold.sell === false && hold.reason === "swing hold to settlement",
+    JSON.stringify(hold)
   );
-  const v3Sell = exitDecision({ ...swingBet, model_version: PAPER_SWING_LEGACY_RULES[2] }, { bid: 48, ask: 49 }, null, nowSeconds);
-  check("old v3 swing bets keep the 60-minute hold", v3Sell.sell === true && v3Sell.reason === "swing 60m exit", JSON.stringify(v3Sell));
-  const legacySell = exitDecision(
-    { ...swingBet, model_version: PAPER_SWING_LEGACY_RULES[0] },
-    { bid: 48, ask: 49 },
-    null,
-    nowSeconds
-  );
+  const tp = exitDecision(swingBet, { bid: 97, ask: 98 }, null, nowSeconds);
   check(
-    "old v1 swing bets still use the swing exit rule",
-    legacySell.sell === true && legacySell.cents === 48,
-    JSON.stringify(legacySell)
-  );
-  const noSell = exitDecision({ ...swingBet, side: "no", created_at: "2026-12-18T10:25:00Z" }, { bid: 65, ask: 68 }, null, nowSeconds);
-  check("a NO swing trade sells at the NO bid (100 - YES ask)", noSell.sell === true && noSell.cents === 32, JSON.stringify(noSell));
-  const wide = exitDecision({ ...swingBet, created_at: "2026-12-18T10:25:00Z" }, { bid: 40, ask: 48 }, null, nowSeconds);
-  check("a swing trade waits out a wide spread", wide.sell === false && wide.reason === "swing waiting for spread", JSON.stringify(wide));
-  const missing = exitDecision(swingBet, null, null, nowSeconds);
-  check("a swing trade waits when the quote is missing", missing.sell === false && missing.cents === null, JSON.stringify(missing));
-  const early = { ...swingBet, created_at: "2026-12-18T11:55:00Z" };
-  const tp = exitDecision(early, { bid: 82, ask: 83 }, null, nowSeconds);
-  check(
-    "a swing trade takes profit at +40c before 90 minutes",
-    tp.sell === true && tp.cents === 82 && tp.reason === "swing take profit +40c",
+    "a favourite-dip trade takes profit at +40c",
+    tp.sell === true && tp.cents === 97 && tp.reason === "swing take profit +40c",
     JSON.stringify(tp)
   );
-  const belowTp = exitDecision(early, { bid: 81, ask: 82 }, null, nowSeconds);
-  check("a swing trade does not take profit below +40c", belowTp.sell === false && belowTp.reason === "swing hold 90m", JSON.stringify(belowTp));
-  const tpWide = exitDecision(early, { bid: 82, ask: 90 }, null, nowSeconds);
-  check("a swing trade needs a valid quote to take profit", tpWide.sell === false && tpWide.reason === "swing hold 90m", JSON.stringify(tpWide));
-  const noTp = exitDecision({ ...early, side: "no" }, { bid: 17, ask: 18 }, null, nowSeconds);
-  check("a NO swing trade takes profit at +40c", noTp.sell === true && noTp.cents === 82 && noTp.reason === "swing take profit +40c", JSON.stringify(noTp));
+  const belowTp = exitDecision(swingBet, { bid: 96, ask: 97 }, null, nowSeconds);
+  check(
+    "a favourite-dip trade does not take profit below +40c",
+    belowTp.sell === false && belowTp.reason === "swing hold to settlement",
+    JSON.stringify(belowTp)
+  );
+  const wide = exitDecision(swingBet, { bid: 97, ask: 103 }, null, nowSeconds);
+  check(
+    "a favourite-dip trade waits out a wide spread",
+    wide.sell === false && wide.reason === "swing waiting for spread",
+    JSON.stringify(wide)
+  );
+  const missing = exitDecision(swingBet, null, null, nowSeconds);
+  check("a favourite-dip trade waits when the quote is missing", missing.sell === false && missing.cents === null, JSON.stringify(missing));
 }
 
 // ------------------------------------------------------ paper Gulin logger

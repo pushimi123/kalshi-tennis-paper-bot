@@ -45,12 +45,14 @@ import {
   PAPER_LIVE_SCORE_RULE,
   PAPER_UNDERDOG_RULE,
   LIVE_SERVE_PRIOR_POINTS,
-  PAPER_SWING_HOLD_MINUTES,
+  PAPER_SWING_CONTRACTS,
   PAPER_SWING_LOOKBACK_MINUTES,
   PAPER_SWING_MAX_OPEN,
   PAPER_SWING_MAX_SIGNAL_AGE_SECONDS,
   PAPER_SWING_RULE,
+  PAPER_SWING_TAKE_PROFIT_CENTS,
   PREMATCH_BETS_ENABLED,
+  isLegacySwingRule,
   isPaperSwingRule,
   PREDICT_SECONDS,
   SEED_PAGES,
@@ -82,7 +84,7 @@ import { calibratedProb, evaluate, fitSkillWeight, isDoublesRow, isItfRow, itfDa
 import { gulinTrigger, inAddonBand, liveSnapshotRows, paperAddonResult, paperAddonTrigger, prematchFavorite, prematchPaperEntry, set1EventInfo, set1PaperEntries } from "./paper_addons.js";
 import { feeCents, playerKey, playerName, quote, skillFromFutures } from "./pricing.js";
 import { CONTEXT_QUERIES, contextFor, contextStoreFromRows, h2hFor, matchupFor, recentNews, skillAdjustment } from "./signals.js";
-import { collectSwingEntries, swingContractSize, swingDiagnostics } from "./swing.js";
+import { collectSwingEntries, swingDiagnostics, swingPreMatchRef } from "./swing.js";
 import { exitCents, exitDecision } from "./trading.js";
 import { prematchUnderdogEntry } from "./underdog.js";
 import { liveServeRates, liveScorePaperEntry, liveWinProbability } from "./winprob.js";
@@ -652,6 +654,42 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   const matchesByTicker = new Map((data.matches || []).map((row) => [row.ticker, row]));
   let balance = balanceRows.length ? Number(balanceRows[0].balance) : STARTING_BANKROLL;
 
+  // --- cancel open bets from old swing rules ---
+  // The favourite-dip rule replaces the old dip swing rules. An open old bet
+  // is cancelled and its stake is returned, so no old position stays live.
+  let swingCancelled = 0;
+  for (const bet of betRows) {
+    if (bet.status !== "open") continue;
+    if (!isLegacySwingRule(bet.model_version)) continue;
+    const stake = round(Number(bet.cost) + Number(bet.fee), 4);
+    balance = round(balance + stake, 4);
+    bet.status = "cancelled";
+    bet.payout = stake;
+    bet.pnl = 0;
+    bet.settled_at = stamp;
+    writes.push(
+      env.DB.prepare(
+        "UPDATE bets SET status = 'cancelled', payout = ?, pnl = 0, settled_at = ? WHERE id = ? AND status = 'open'"
+      ).bind(stake, stamp, bet.id)
+    );
+    writes.push(
+      ledgerStatement(env, {
+        ts: stamp,
+        kind: "cancel",
+        amount: stake,
+        balance,
+        note: `Cancelled old swing bet #${bet.id} ${bet.player}`,
+        eventKey: `cancel:${bet.id}`,
+      })
+    );
+    addLog(
+      "settle",
+      `SWING CANCEL ${bet.event_title} | ${bet.side.toUpperCase()} ${bet.player} -> CANCELLED | ` +
+        `refunded $${stake.toFixed(2)} | balance $${balance.toFixed(2)}`
+    );
+    swingCancelled += 1;
+  }
+
   // --- settle finished matches ---
   // Kalshi marks a finished market with a result and moves it out of the open
   // list, while the market close_time of an active market is only the outer
@@ -730,6 +768,20 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
       for (const watcher of paperAddonByEvent.values()) {
         if (watcher.market_ticker !== market.ticker) continue;
         if (watcher.status !== "watching" && watcher.status !== "triggered") continue;
+        // The swing watcher is only the frozen pre-match reference. The main
+        // bets book settles the trade, so mark the reference done with no P&L.
+        if (watcher.rule === PAPER_SWING_RULE) {
+          const nextStatus = watcher.status === "triggered" ? "settled" : "no_trigger";
+          watcher.status = nextStatus;
+          watcher.outcome = round(settledMarket.yesValue, 6);
+          watcher.settled_at = stamp;
+          writes.push(
+            env.DB.prepare(
+              "UPDATE paper_addons SET status = ?, outcome = ?, settled_at = ? WHERE id = ? AND status IN ('watching', 'triggered')"
+            ).bind(nextStatus, watcher.outcome, stamp, watcher.id)
+          );
+          continue;
+        }
         const result = paperAddonResult(watcher, settledMarket.yesValue);
         if (!result) continue;
         watcher.status = result.status;
@@ -1509,6 +1561,92 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     }
   }
 
+  // Main favourite-dip rule: freeze the pre-match favourite for eligible
+  // singles only when its YES mid is 89c or more. The frozen reference stays
+  // in paper_addons as a watcher; the main bets book opens and settles the
+  // trade. It is removed if the favourite leaves the 89c+ band before start.
+  for (const [eventTicker, rows] of paperGroups) {
+    const key = `${PAPER_SWING_RULE}|${eventTicker}`;
+    const existing = paperAddonByEvent.get(key);
+    const ref = swingPreMatchRef(rows);
+    const isLive = rows.some((row) => row.live);
+    const bandOk = Boolean(ref) && ref.start_ms > now * 1000;
+    if (bandOk && !isLive) {
+      if (!existing) {
+        const watcher = {
+          rule: PAPER_SWING_RULE,
+          event_ticker: eventTicker,
+          market_ticker: ref.market_ticker,
+          tour: ref.tour,
+          event_title: ref.event_title,
+          player: ref.player,
+          pre_mid: ref.pre_mid,
+          pre_ask: ref.pre_ask,
+          start_time: ref.start_time,
+          recorded_at: stamp,
+          status: "watching",
+        };
+        paperAddonByEvent.set(key, watcher);
+        writes.push(
+          env.DB.prepare(
+            `INSERT INTO paper_addons(rule, event_ticker, market_ticker, tour, event_title, player,
+                pre_mid, pre_ask, start_time, recorded_at, status)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'watching')`
+          ).bind(
+            watcher.rule,
+            watcher.event_ticker,
+            watcher.market_ticker,
+            watcher.tour,
+            watcher.event_title,
+            watcher.player,
+            watcher.pre_mid,
+            watcher.pre_ask,
+            watcher.start_time,
+            watcher.recorded_at
+          )
+        );
+      } else if (existing.status === "watching") {
+        if (
+          existing.market_ticker === ref.market_ticker &&
+          existing.player === ref.player &&
+          near(existing.pre_mid, ref.pre_mid, 0.01) &&
+          near(existing.pre_ask, ref.pre_ask, 0.01) &&
+          existing.start_time === ref.start_time &&
+          existing.event_title === ref.event_title
+        ) {
+          continue;
+        }
+        existing.market_ticker = ref.market_ticker;
+        existing.player = ref.player;
+        existing.tour = ref.tour;
+        existing.event_title = ref.event_title;
+        existing.pre_mid = ref.pre_mid;
+        existing.pre_ask = ref.pre_ask;
+        existing.start_time = ref.start_time;
+        writes.push(
+          env.DB.prepare(
+            `UPDATE paper_addons SET market_ticker = ?, tour = ?, event_title = ?, player = ?,
+                pre_mid = ?, pre_ask = ?, start_time = ?
+             WHERE id = ? AND status = 'watching'`
+          ).bind(
+            existing.market_ticker,
+            existing.tour,
+            existing.event_title,
+            existing.player,
+            existing.pre_mid,
+            existing.pre_ask,
+            existing.start_time,
+            existing.id
+          )
+        );
+      }
+    } else if (existing && existing.status === "watching" && !isLive && !ref) {
+      // The favourite left the 89c+ band before the match started.
+      paperAddonByEvent.delete(key);
+      writes.push(env.DB.prepare("DELETE FROM paper_addons WHERE id = ? AND status = 'watching'").bind(existing.id));
+    }
+  }
+
   // Paper-only pre-match logger for the 50-74c ask band. One hypothetical
   // 1-contract YES buy at the real ask, logged at the first pre-match quote in
   // the band. No bets, no stakes, no ledger.
@@ -1893,6 +2031,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   let paperGulinEntries = 0;
   for (const watcher of paperAddonByEvent.values()) {
     if (watcher.status !== "watching") continue;
+    if (watcher.rule === PAPER_SWING_RULE) continue;
     const row = matchesByTicker.get(watcher.market_ticker);
     if (!row) continue;
     const isGulin = watcher.rule === PAPER_GULIN_RULE || watcher.rule === PAPER_GULIN_DOUBLES_RULE;
@@ -1934,13 +2073,12 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     }
   }
 
-  // --- paper live swing trades (in-play mean reversion) ---
+  // --- paper live favourite-dip trades ---
   // Uses the main paper bets book and ledger, tagged with PAPER_SWING_RULE.
-  // Entry 3-30c, live confirmed price, 45-minute YES mid move of 25c or more.
-  // Size is 1 contract per full $20 of equity, capped by the high-water mark
-  // saved in bot_state so a drawdown cannot raise the stake. Sells 90 minutes
-  // later (v4). A match can already have a model bet; only a market that already
-  // has a bet is skipped (bets.market_ticker is unique).
+  // The pre-match favourite mid is 89c or more; live the same side is still the
+  // favourite (mid above 50c), has dropped 15c or more, and its YES ask is
+  // 45-60c with a spread of 5c or less. 1 contract YES. Take profit at +40c,
+  // else hold to settlement. No stop loss. One trade per match.
   const openValueNow = () => {
     let value = 0;
     for (const bet of betRows) {
@@ -1951,20 +2089,6 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     }
     return value;
   };
-  const swingEquity = round(balance + openValueNow(), 4);
-  const swingSizing = swingContractSize(swingEquity, {
-    peakEquity: bot.swing_peak_equity,
-    lastContracts: bot.swing_contracts,
-  });
-  next.swing_peak_equity = swingSizing.peak_equity;
-  next.swing_contracts = swingSizing.contracts;
-  if (Number(bot.swing_contracts) !== swingSizing.contracts) {
-    addLog(
-      "info",
-      `SWING SIZE ${swingSizing.contracts}x at equity $${swingEquity.toFixed(2)} ` +
-        `(peak $${swingSizing.peak_equity.toFixed(2)}${swingSizing.new_high ? ", new high" : ", capped"})`
-    );
-  }
   let swingOpened = 0;
   const usedEvents = new Set(betRows.map((bet) => bet.event_ticker));
   const betMarkets = new Set(betRows.map((bet) => bet.market_ticker));
@@ -1982,12 +2106,19 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     (bet) => isPaperSwingRule(bet.model_version)
   ).length;
   const swingCapacity = Math.min(PAPER_SWING_MAX_OPEN - swingOpenCount, MAX_OPEN_BETS - openRowsNow.length);
+  const swingRefs = new Map();
+  for (const watcher of paperAddonByEvent.values()) {
+    if (watcher.rule !== PAPER_SWING_RULE || watcher.status !== "watching") continue;
+    swingRefs.set(watcher.market_ticker, watcher);
+  }
   if (swingCapacity > 0) {
-    const candidates = collectSwingEntries(data.matches || [], {
-      limit: swingCapacity,
-      contracts: swingSizing.contracts,
+    const candidates = collectSwingEntries(data.matches || [], swingRefs, {
+      limit: Infinity,
+      contracts: PAPER_SWING_CONTRACTS,
     });
     for (const cand of candidates) {
+      if (swingOpened >= swingCapacity) break;
+      if (usedEvents.has(cand.event_ticker)) continue;
       if (betMarkets.has(cand.ticker)) continue;
       const debit = round(cand.cost + cand.fee, 4);
       if (debit > balance) break;
@@ -2029,9 +2160,42 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
       addLog(
         "bet",
         `SWING BET ${title}: ${cand.side.toUpperCase()} ${cand.contracts}x ${cand.player} @ ${cand.price_cents}c | ` +
-          `${PAPER_SWING_LOOKBACK_MINUTES}m swing ${cand.swing_cents > 0 ? "+" : ""}${cand.swing_cents}c, spread ${cand.spread}c | ` +
-          `sell after ${PAPER_SWING_HOLD_MINUTES}m | balance $${balance.toFixed(2)}`
+          `pre ${cand.pre_mid}c -> mid ${cand.live_mid}c (drop ${cand.drop_cents}c), spread ${cand.spread}c | ` +
+          `take profit +${PAPER_SWING_TAKE_PROFIT_CENTS}c else settle | balance $${balance.toFixed(2)}`
       );
+      const watcher = swingRefs.get(cand.ticker);
+      if (watcher) {
+        const startMs = Date.parse(String(watcher.start_time || cand.start_time || ""));
+        const triggerMinute = Number.isFinite(startMs) ? Math.floor((now * 1000 - startMs) / 60000) : null;
+        Object.assign(watcher, {
+          status: "triggered",
+          trigger_at: stamp,
+          trigger_ts: now,
+          trigger_minute: triggerMinute,
+          trigger_bid: cand.bid,
+          trigger_ask: cand.price_cents,
+          trigger_mid: cand.live_mid,
+          trigger_age: cand.series_age,
+          fee: cand.fee,
+        });
+        writes.push(
+          env.DB.prepare(
+            `UPDATE paper_addons SET status = 'triggered', trigger_at = ?, trigger_ts = ?, trigger_minute = ?,
+                trigger_bid = ?, trigger_ask = ?, trigger_mid = ?, trigger_age = ?, fee = ?
+             WHERE id = ? AND status = 'watching'`
+          ).bind(
+            watcher.trigger_at,
+            watcher.trigger_ts,
+            watcher.trigger_minute,
+            watcher.trigger_bid,
+            watcher.trigger_ask,
+            watcher.trigger_mid,
+            watcher.trigger_age,
+            watcher.fee,
+            watcher.id
+          )
+        );
+      }
       betRows.push({
         created_at: stamp,
         event_ticker: cand.event_ticker,
@@ -2061,15 +2225,14 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   }
 
   // One compact diagnostic line per cycle: live market count, eligible-series
-  // markets, and how many fail each swing filter (first failed filter wins).
+  // markets, frozen pre-match references, and each failed filter (first wins).
   {
-    const diag = swingDiagnostics(data.matches || []);
+    const diag = swingDiagnostics(data.matches || [], swingRefs);
     addLog(
       "info",
       `SWING DIAG live ${diag.live} | eligible series ${diag.eligible} | other series ${diag.other_series} | ` +
-        `fail: not_live ${diag.not_live}, spread ${diag.spread}, move ${diag.move}, price ${diag.price}, time ${diag.time} | ` +
-        `pass ${diag.pass} | opened ${swingOpened} | size ${swingSizing.contracts}x ` +
-        `(equity $${swingEquity.toFixed(2)}, peak $${swingSizing.peak_equity.toFixed(2)})`
+        `refs ${swingRefs.size} | fail: not_live ${diag.not_live}, no_ref ${diag.no_ref}, spread ${diag.spread}, ` +
+        `mid ${diag.mid}, drop ${diag.drop}, price ${diag.price} | pass ${diag.pass} | opened ${swingOpened}`
     );
   }
 
@@ -2276,7 +2439,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
 
   return {
     bot: next,
-    summary: { placed, live_placed: livePlaced, settled, sold, legacy_closed: legacyClosed, swing_opened: swingOpened, swing_closed: swingClosed, paper_triggered: paperTriggered, paper_entries: paperEntries, paper_underdog_entries: paperUnderdogEntries, paper_live_high_fav_entries: paperLiveHighFavEntries, paper_live_score_entries: paperLiveScoreEntries, paper_set1_entries: set1Entries, paper_gulin_entries: paperGulinEntries, paper_live_snapshots: liveSnapshots, enrich: null },
+    summary: { placed, live_placed: livePlaced, settled, sold, legacy_closed: legacyClosed, swing_opened: swingOpened, swing_cancelled: swingCancelled, swing_closed: swingClosed, paper_triggered: paperTriggered, paper_entries: paperEntries, paper_underdog_entries: paperUnderdogEntries, paper_live_high_fav_entries: paperLiveHighFavEntries, paper_live_score_entries: paperLiveScoreEntries, paper_set1_entries: set1Entries, paper_gulin_entries: paperGulinEntries, paper_live_snapshots: liveSnapshots, enrich: null },
   };
   } finally {
     if (!lockReleased) {
