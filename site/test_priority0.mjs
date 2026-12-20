@@ -43,9 +43,9 @@ import {
   PAPER_GULIN_RULE,
   PAPER_LIVE_HIGH_FAV_RULE,
   PAPER_LIVE_SCORE_RULE,
-  PAPER_SWING_CONTRACTS,
   PAPER_SWING_LEGACY_RULES,
   PAPER_SWING_MAX_ENTRY_CENTS,
+  PAPER_SWING_MIN_COST_CENTS,
   PAPER_SWING_MIN_DROP_CENTS,
   PAPER_SWING_MIN_ENTRY_CENTS,
   PAPER_SWING_MIN_LIVE_MID,
@@ -57,7 +57,7 @@ import {
   isLegacySwingRule,
 } from "./config.js";
 import { gulinTrigger, paperAddonResult, prematchFavorite } from "./paper_addons.js";
-import { collectSwingEntries, swingCandidate, swingDiagnostics, swingPreMatchRef } from "./swing.js";
+import { collectSwingEntries, swingCandidate, swingContracts, swingDiagnostics, swingPreMatchRef } from "./swing.js";
 import { exitDecision } from "./trading.js";
 import { blendedServePct, liveScorePaperEntry, liveWinProbability, parseLiveScore } from "./winprob.js";
 import { compareExitPolicies, summarizeExitPolicies } from "./exits.js";
@@ -451,7 +451,7 @@ const freshDb = (file) => {
     PAPER_SWING_MIN_PRE_MID === 89 && PAPER_SWING_MIN_DROP_CENTS === 15 &&
       PAPER_SWING_MIN_LIVE_MID === 50 && PAPER_SWING_MIN_ENTRY_CENTS === 45 &&
       PAPER_SWING_MAX_ENTRY_CENTS === 60 && PAPER_SWING_TAKE_PROFIT_CENTS === 40 &&
-      PAPER_SWING_CONTRACTS === 1 && PAPER_SWING_RULE.includes("_pre89_") &&
+      PAPER_SWING_MIN_COST_CENTS === 100 && PAPER_SWING_RULE.includes("_pre89_") &&
       PAPER_SWING_RULE.includes("_entry45_60_") && PAPER_SWING_RULE.includes("_tp40_") &&
       PAPER_SWING_LEGACY_RULES.includes("live_swing_drop25_entry30_45m_hold90_v4") &&
       isLegacySwingRule("live_swing_drop25_entry30_45m_hold90_v4") &&
@@ -482,11 +482,18 @@ const freshDb = (file) => {
     mid: 56,
     model_prob: 0.5,
   };
+  check(
+    "favourite-dip bets at least $1 cash per trade using whole contracts",
+    swingContracts(60) === 2 && swingContracts(57) === 2 && swingContracts(48) === 2 &&
+      swingContracts(47) === 3 && swingContracts(45) === 3 &&
+      swingContracts(60) * 60 + Math.ceil(0.07 * 0.6 * 0.4 * swingContracts(60) * 100) >= 100,
+    JSON.stringify({ 60: swingContracts(60), 57: swingContracts(57), 48: swingContracts(48), 47: swingContracts(47), 45: swingContracts(45) })
+  );
   const cand = swingCandidate(liveSwing, ref);
   check(
     "a dipped pre-match favourite buys YES at the 45-60c ask",
     Boolean(cand) && cand.side === "yes" && cand.price_cents === 57 && cand.price === 0.57 &&
-      cand.contracts === 1 && cand.fee === 0.02 && cand.cost === 0.57 &&
+      cand.contracts === 2 && cand.fee === 0.04 && cand.cost === 1.14 &&
       cand.pre_mid === 92 && cand.live_mid === 56 && cand.drop_cents === 36 && cand.spread === 2,
     JSON.stringify(cand)
   );
@@ -508,11 +515,11 @@ const freshDb = (file) => {
       Boolean(swingCandidate({ ...liveSwing, series: "KXITFWMATCH", ticker: "SW-A" }, ref)),
     ""
   );
-  const twoUp = swingCandidate(liveSwing, ref, 2);
+  const fourUp = swingCandidate(liveSwing, ref, 4);
   check(
     "favourite-dip uses the passed contract count for cost and fee",
-    Boolean(twoUp) && twoUp.contracts === 2 && twoUp.cost === 1.14 && twoUp.fee === 0.04,
-    JSON.stringify(twoUp)
+    Boolean(fourUp) && fourUp.contracts === 4 && fourUp.cost === 2.28 && fourUp.fee === 0.07,
+    JSON.stringify(fourUp)
   );
   const liveSecond = {
     ...liveSwing,

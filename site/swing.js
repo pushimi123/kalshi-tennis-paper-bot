@@ -3,11 +3,12 @@
 // Freeze the pre-match favourite when its YES mid is 89c or more. If that same
 // side is still the favourite live (mid above 50c), has fallen at least 15c
 // from the pre-match mid, and its live YES ask is 45-60c with a spread of 5c
-// or less, buy 1 contract YES at the ask. Exit: take profit at +40c, else hold
-// to settlement. No stop loss and no time exit. Live confirmed fresh quotes
-// only, one trade per match, max 25 open swing trades.
+// or less, buy the smallest whole number of YES contracts whose price plus fee
+// is at least $1 (2 contracts at 48-60c; 3 at 45-47c). Exit: take profit at
+// +40c, else hold to settlement. No stop loss and no time exit. Live confirmed
+// fresh quotes only, one trade per match, max 25 open swing trades.
 import {
-  PAPER_SWING_CONTRACTS,
+  PAPER_SWING_MIN_COST_CENTS,
   PAPER_SWING_MAX_ENTRY_CENTS,
   PAPER_SWING_MAX_SPREAD,
   PAPER_SWING_MIN_DROP_CENTS,
@@ -34,9 +35,19 @@ export function swingPreMatchRef(rows) {
   return { ...ref, series };
 }
 
+// Smallest whole number of contracts whose price plus fee reaches the minimum
+// cash stake. Kalshi prices are in cents and fees are charged per order.
+export function swingContracts(entryCents, minCostCents = PAPER_SWING_MIN_COST_CENTS) {
+  const price = Math.max(1, Number(entryCents) || 0);
+  const floorCents = Math.max(1, Number(minCostCents) || 1);
+  let qty = Math.max(1, Math.floor(floorCents / price));
+  while (qty * price + feeCents(price, qty) < floorCents) qty += 1;
+  return qty;
+}
+
 // One live row + its frozen pre-match favourite reference -> one candidate, or
 // null when the rule does not fit.
-export function swingCandidate(row, ref, contracts = PAPER_SWING_CONTRACTS) {
+export function swingCandidate(row, ref, contracts = null) {
   if (!row || !row.ticker || !row.event_ticker || !row.player || !ref) return null;
   const series = String(row.series || ref.series || "").toUpperCase();
   if (!PAPER_SWING_SERIES.includes(series)) return null;
@@ -57,7 +68,10 @@ export function swingCandidate(row, ref, contracts = PAPER_SWING_CONTRACTS) {
   if (!(drop >= PAPER_SWING_MIN_DROP_CENTS)) return null;
   const entryCents = round(ask, 2);
   if (entryCents < PAPER_SWING_MIN_ENTRY_CENTS || entryCents > PAPER_SWING_MAX_ENTRY_CENTS) return null;
-  const qty = Math.max(1, Math.floor(Number(contracts) || 1));
+  const qty =
+    contracts === null || contracts === undefined
+      ? swingContracts(entryCents)
+      : Math.max(1, Math.floor(Number(contracts) || 1));
   const price = round(entryCents / 100, 4);
   const fee = round(feeCents(entryCents, qty) / 100, 4);
   const cost = round(qty * price, 4);
@@ -152,7 +166,7 @@ export function swingDiagnostics(rows, refsByTicker = new Map()) {
 
 // Pick at most one candidate per match, largest drop first. Each frozen
 // favourite reference belongs to one market and one event.
-export function collectSwingEntries(rows, refsByTicker = new Map(), { limit = Infinity, contracts = PAPER_SWING_CONTRACTS } = {}) {
+export function collectSwingEntries(rows, refsByTicker = new Map(), { limit = Infinity, contracts = null } = {}) {
   const refs = refsByTicker instanceof Map ? refsByTicker : new Map();
   const byEvent = new Map();
   for (const row of rows || []) {

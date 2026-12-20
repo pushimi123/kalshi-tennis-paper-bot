@@ -45,7 +45,6 @@ import {
   PAPER_LIVE_SCORE_RULE,
   PAPER_UNDERDOG_RULE,
   LIVE_SERVE_PRIOR_POINTS,
-  PAPER_SWING_CONTRACTS,
   PAPER_SWING_LOOKBACK_MINUTES,
   PAPER_SWING_MAX_OPEN,
   PAPER_SWING_MAX_SIGNAL_AGE_SECONDS,
@@ -2114,7 +2113,6 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   if (swingCapacity > 0) {
     const candidates = collectSwingEntries(data.matches || [], swingRefs, {
       limit: Infinity,
-      contracts: PAPER_SWING_CONTRACTS,
     });
     for (const cand of candidates) {
       if (swingOpened >= swingCapacity) break;

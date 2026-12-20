@@ -236,11 +236,13 @@ export const PAPER_LIVE_SNAPSHOT_KEEP_DAYS = 30;
 // Freeze the pre-match favourite when its YES mid is 89c or more. If that same
 // side is still the favourite live (mid above 50c), has fallen at least 15c
 // from the pre-match mid, and its live YES ask is 45-60c with a spread of 5c
-// or less, buy 1 contract YES at the ask. Exit: take profit at +40c, else hold
-// to settlement. No stop loss, no time exit. Live confirmed fresh quotes only,
-// one trade per match, max 25 open swing trades. 69-day backtest (Oct-Dec
-// 2026, 1-minute quotes): n=282, 62.8% win, +$10.58 quoted, +$4.13 after worse
-// fills; not yet proven, so this is a forward paper test.
+// or less, buy the smallest whole number of YES contracts whose price plus
+// fee is at least $1 (2 contracts at 48-60c; 3 at 45-47c). Exit: take profit
+// at +40c, else hold to settlement. No stop loss, no time exit. Live confirmed
+// fresh quotes only, one trade per match, max 25 open swing trades. Per-contract
+// 69-day backtest (Oct-Dec 2026, 1-minute quotes): n=282, 62.8% win, +$10.58
+// quoted, +$4.13 after worse fills; not yet proven, so this is a forward paper
+// test.
 export const PAPER_SWING_RULE = "live_fav_dip_pre89_entry45_60_tp40_v5";
 // Older swing rules are cancelled when this version runs. The list keeps the
 // old rows visible and lets the engine find open legacy bets to cancel.
@@ -274,7 +276,7 @@ export const PAPER_SWING_MIN_LIVE_MID = 50;
 export const PAPER_SWING_MIN_ENTRY_CENTS = 45;
 export const PAPER_SWING_MAX_ENTRY_CENTS = 60;
 export const PAPER_SWING_MAX_SPREAD = 5;
-export const PAPER_SWING_CONTRACTS = 1;
+export const PAPER_SWING_MIN_COST_CENTS = 100;
 export const PAPER_SWING_MAX_OPEN = 25;
 export const PAPER_SWING_TAKE_PROFIT_CENTS = 40; // sell when the exit bid is entry + 40c
 export const PAPER_SWING_MAX_SIGNAL_AGE_SECONDS = 300; // candle data must be newer than 5 min
