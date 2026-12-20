@@ -32,6 +32,7 @@ import {
   MODEL_VERSION,
   PAPER_ADDON_RULE,
   PAPER_GULIN_DOUBLES_RULE,
+  ROLLOVER_RULE,
   PAPER_GULIN_MIN_PRE_MID,
   PAPER_GULIN_RULE,
   PAPER_LIVE_HIGH_FAV_RULE,
@@ -77,6 +78,7 @@ import {
 } from "./db.js";
 import { surfaceFor, tournamentFromRules } from "./context.js";
 import { groupEvents } from "./feed.js";
+import { gameRolloverPreMatchRef, gameRolloverTrigger } from "./game_rollover.js";
 import { budgetLeft, getJson, MAX_CALLS, resetCalls, setOutboundReserve } from "./kalshi.js";
 import { annotateLive, fetchLiveMatches, kalshiLiveRow, liveBetReady, seriesHasLiveWindow } from "./livefeed.js";
 import { calibratedProb, evaluate, fitSkillWeight, isDoublesRow, isItfRow, itfDataReady, liveHighFavPaperEntry, skillFor } from "./model.js";
@@ -767,9 +769,10 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
       for (const watcher of paperAddonByEvent.values()) {
         if (watcher.market_ticker !== market.ticker) continue;
         if (watcher.status !== "watching" && watcher.status !== "triggered") continue;
-        // The swing watcher is only the frozen pre-match reference. The main
-        // bets book settles the trade, so mark the reference done with no P&L.
-        if (watcher.rule === PAPER_SWING_RULE) {
+        // The swing and rollover watchers are only frozen pre-match
+        // references. The main bets book settles the trade, so mark the
+        // reference done with no paper P&L.
+        if (watcher.rule === PAPER_SWING_RULE || watcher.rule === ROLLOVER_RULE) {
           const nextStatus = watcher.status === "triggered" ? "settled" : "no_trigger";
           watcher.status = nextStatus;
           watcher.outcome = round(settledMarket.yesValue, 6);
@@ -1646,6 +1649,92 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     }
   }
 
+  // Live rollover moneyline rule: freeze the pre-match moneyline favourite
+  // when its YES mid is 75c or more (-300 or better). The frozen reference
+  // stays in paper_addons as a watcher; the live cycle buys the match moneyline
+  // when the scenario occurs. Removed if it leaves the band before start.
+  for (const [eventTicker, rows] of paperGroups) {
+    const key = `${ROLLOVER_RULE}|${eventTicker}`;
+    const existing = paperAddonByEvent.get(key);
+    const ref = gameRolloverPreMatchRef(rows);
+    const isLive = rows.some((row) => row.live);
+    const bandOk = Boolean(ref) && ref.start_ms > now * 1000;
+    if (bandOk && !isLive) {
+      if (!existing) {
+        const watcher = {
+          rule: ROLLOVER_RULE,
+          event_ticker: eventTicker,
+          market_ticker: ref.market_ticker,
+          tour: ref.tour,
+          event_title: ref.event_title,
+          player: ref.player,
+          pre_mid: ref.pre_mid,
+          pre_ask: ref.pre_ask,
+          start_time: ref.start_time,
+          recorded_at: stamp,
+          status: "watching",
+        };
+        paperAddonByEvent.set(key, watcher);
+        writes.push(
+          env.DB.prepare(
+            `INSERT INTO paper_addons(rule, event_ticker, market_ticker, tour, event_title, player,
+                pre_mid, pre_ask, start_time, recorded_at, status)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'watching')`
+          ).bind(
+            watcher.rule,
+            watcher.event_ticker,
+            watcher.market_ticker,
+            watcher.tour,
+            watcher.event_title,
+            watcher.player,
+            watcher.pre_mid,
+            watcher.pre_ask,
+            watcher.start_time,
+            watcher.recorded_at
+          )
+        );
+      } else if (existing.status === "watching") {
+        if (
+          existing.market_ticker === ref.market_ticker &&
+          existing.player === ref.player &&
+          near(existing.pre_mid, ref.pre_mid, 0.01) &&
+          near(existing.pre_ask, ref.pre_ask, 0.01) &&
+          existing.start_time === ref.start_time &&
+          existing.event_title === ref.event_title
+        ) {
+          continue;
+        }
+        existing.market_ticker = ref.market_ticker;
+        existing.player = ref.player;
+        existing.tour = ref.tour;
+        existing.event_title = ref.event_title;
+        existing.pre_mid = ref.pre_mid;
+        existing.pre_ask = ref.pre_ask;
+        existing.start_time = ref.start_time;
+        writes.push(
+          env.DB.prepare(
+            `UPDATE paper_addons SET market_ticker = ?, tour = ?, event_title = ?, player = ?,
+                pre_mid = ?, pre_ask = ?, start_time = ?
+             WHERE id = ? AND status = 'watching'`
+          ).bind(
+            existing.market_ticker,
+            existing.tour,
+            existing.event_title,
+            existing.player,
+            existing.pre_mid,
+            existing.pre_ask,
+            existing.start_time,
+            existing.id
+          )
+        );
+      }
+    } else if (existing && existing.status === "watching" && !isLive && !ref) {
+      // The favourite left the 75c+ band before the match started.
+      paperAddonByEvent.delete(key);
+      writes.push(env.DB.prepare("DELETE FROM paper_addons WHERE id = ? AND status = 'watching'").bind(existing.id));
+    }
+  }
+
   // Paper-only pre-match logger for the 50-74c ask band. One hypothetical
   // 1-contract YES buy at the real ask, logged at the first pre-match quote in
   // the band. No bets, no stakes, no ledger.
@@ -2030,7 +2119,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   let paperGulinEntries = 0;
   for (const watcher of paperAddonByEvent.values()) {
     if (watcher.status !== "watching") continue;
-    if (watcher.rule === PAPER_SWING_RULE) continue;
+    if (watcher.rule === PAPER_SWING_RULE || watcher.rule === ROLLOVER_RULE) continue;
     const row = matchesByTicker.get(watcher.market_ticker);
     if (!row) continue;
     const isGulin = watcher.rule === PAPER_GULIN_RULE || watcher.rule === PAPER_GULIN_DOUBLES_RULE;
@@ -2232,6 +2321,127 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
         `refs ${swingRefs.size} | fail: not_live ${diag.not_live}, no_ref ${diag.no_ref}, spread ${diag.spread}, ` +
         `mid ${diag.mid}, drop ${diag.drop}, price ${diag.price} | pass ${diag.pass} | opened ${swingOpened}`
     );
+  }
+
+  // Live favourite-serve moneyline (scenario from a FanDuel post by
+  // DigNew6526). The scenario only decides when to buy. The bet is a real
+  // main-ledger YES buy on the favourite to win the match at the live ask.
+  // One live bet per match; hold to settlement.
+  let rolloverOpened = 0;
+  const rolloverWatchers = [...paperAddonByEvent.values()].filter(
+    (watcher) => watcher.rule === ROLLOVER_RULE && watcher.status === "watching"
+  );
+  if (rolloverWatchers.length) {
+    const openNowCount = betRows.filter((bet) => bet.status === "open").length;
+    const rolloverCapacity = Math.max(0, MAX_OPEN_BETS - openNowCount);
+    for (const watcher of rolloverWatchers) {
+      if (rolloverOpened >= rolloverCapacity) break;
+      const rows = paperGroups.get(watcher.event_ticker) || [];
+      if (!rows.length) continue;
+      if (usedEvents.has(watcher.event_ticker)) continue;
+      const cand = gameRolloverTrigger(rows, watcher, { liveBetReady, nowMs: now * 1000 });
+      if (!cand) continue;
+      if (usedEvents.has(cand.event_ticker) || betMarkets.has(cand.ticker) || betMarketLive.has(`${cand.ticker}|1`)) continue;
+      const debit = round(cand.cost + cand.fee, 4);
+      if (debit > balance) break;
+      const title = cand.event_title || `${cand.player} match`;
+      writes.push(
+        env.DB.prepare(
+          `INSERT OR IGNORE INTO bets(created_at, event_ticker, market_ticker, tour, event_title, player,
+              side, price, contracts, cost, fee, model_prob, edge, status, last_cents, peak_cents, model_version, is_live)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'open', ?, ?, ?, 1)`
+        ).bind(
+          stamp,
+          cand.event_ticker,
+          cand.ticker,
+          cand.tour,
+          title,
+          cand.player,
+          cand.side,
+          cand.price,
+          cand.contracts,
+          cand.cost,
+          cand.fee,
+          cand.model_prob,
+          cand.price_cents,
+          cand.price_cents,
+          ROLLOVER_RULE
+        )
+      );
+      balance = round(balance - debit, 4);
+      writes.push(
+        ledgerStatement(env, {
+          ts: stamp,
+          kind: "bet",
+          amount: -debit,
+          balance,
+          note: `${cand.side.toUpperCase()} ${cand.contracts}x ${cand.player} @ ${cand.price.toFixed(2)}`,
+          eventKey: betEventKey(cand.ticker, 1),
+        })
+      );
+      addLog(
+        "bet",
+        `ROLLOVER BET ${title}: ${cand.side.toUpperCase()} ${cand.contracts}x ${cand.player} @ ${cand.price_cents}c | ` +
+          `pre ${cand.pre_mid}c, serving down ${cand.points_for}-${cand.points_against}, ` +
+          `games ${cand.fav_games}-${cand.opp_games}, spread ${cand.spread}c | hold to settlement | balance $${balance.toFixed(2)}`
+      );
+      const startMs = Date.parse(String(cand.start_time || watcher.start_time || ""));
+      const triggerMinute = Number.isFinite(startMs) ? Math.floor((now * 1000 - startMs) / 60000) : null;
+      Object.assign(watcher, {
+        status: "triggered",
+        trigger_at: stamp,
+        trigger_ts: now,
+        trigger_minute: triggerMinute,
+        trigger_bid: cand.bid,
+        trigger_ask: cand.price_cents,
+        trigger_mid: cand.live_mid,
+        trigger_age: cand.series_age,
+        fee: cand.fee,
+      });
+      writes.push(
+        env.DB.prepare(
+          `UPDATE paper_addons SET status = 'triggered', trigger_at = ?, trigger_ts = ?, trigger_minute = ?,
+              trigger_bid = ?, trigger_ask = ?, trigger_mid = ?, trigger_age = ?, fee = ?
+           WHERE id = ? AND status = 'watching'`
+        ).bind(
+          watcher.trigger_at,
+          watcher.trigger_ts,
+          watcher.trigger_minute,
+          watcher.trigger_bid,
+          watcher.trigger_ask,
+          watcher.trigger_mid,
+          watcher.trigger_age,
+          watcher.fee,
+          watcher.id
+        )
+      );
+      betRows.push({
+        created_at: stamp,
+        event_ticker: cand.event_ticker,
+        market_ticker: cand.ticker,
+        tour: cand.tour,
+        event_title: title,
+        player: cand.player,
+        side: cand.side,
+        price: cand.price,
+        contracts: cand.contracts,
+        cost: cand.cost,
+        fee: cand.fee,
+        model_prob: cand.model_prob,
+        edge: 0,
+        status: "open",
+        last_cents: cand.price_cents,
+        peak_cents: cand.price_cents,
+        model_version: ROLLOVER_RULE,
+        is_live: 1,
+      });
+      usedEvents.add(cand.event_ticker);
+      betMarkets.add(cand.ticker);
+      betMarketLive.add(`${cand.ticker}|1`);
+      liveEvents.add(cand.event_ticker);
+      rolloverOpened += 1;
+    }
+    addLog("info", `ROLLOVER DIAG watchers ${rolloverWatchers.length} | opened ${rolloverOpened}`);
   }
 
   // --- place paper bets ---
@@ -2437,7 +2647,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
 
   return {
     bot: next,
-    summary: { placed, live_placed: livePlaced, settled, sold, legacy_closed: legacyClosed, swing_opened: swingOpened, swing_cancelled: swingCancelled, swing_closed: swingClosed, paper_triggered: paperTriggered, paper_entries: paperEntries, paper_underdog_entries: paperUnderdogEntries, paper_live_high_fav_entries: paperLiveHighFavEntries, paper_live_score_entries: paperLiveScoreEntries, paper_set1_entries: set1Entries, paper_gulin_entries: paperGulinEntries, paper_live_snapshots: liveSnapshots, enrich: null },
+    summary: { placed, live_placed: livePlaced, settled, sold, legacy_closed: legacyClosed, swing_opened: swingOpened, swing_cancelled: swingCancelled, swing_closed: swingClosed, paper_triggered: paperTriggered, paper_entries: paperEntries, paper_underdog_entries: paperUnderdogEntries, paper_live_high_fav_entries: paperLiveHighFavEntries, paper_live_score_entries: paperLiveScoreEntries, paper_set1_entries: set1Entries, paper_gulin_entries: paperGulinEntries, paper_live_snapshots: liveSnapshots, rollover_opened: rolloverOpened, enrich: null },
   };
   } finally {
     if (!lockReleased) {

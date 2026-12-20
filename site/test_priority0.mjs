@@ -39,6 +39,14 @@ import { advanceSettlementCursor, planSeriesRefresh, planSettlementSeries } from
 import { liveBetReady } from "./livefeed.js";
 import {
   LIVE_HIGH_FAV_BETS_ENABLED,
+  ROLLOVER_HEAVY_PRE_MID,
+  ROLLOVER_MAX_ENTRY_CENTS,
+  ROLLOVER_MAX_SPREAD,
+  ROLLOVER_MIN_COST_CENTS,
+  ROLLOVER_MIN_ENTRY_CENTS,
+  ROLLOVER_MIN_GAME_DIFF,
+  ROLLOVER_MIN_PRE_MID,
+  ROLLOVER_RULE,
   PAPER_GULIN_DOUBLES_RULE,
   PAPER_GULIN_RULE,
   PAPER_LIVE_HIGH_FAV_RULE,
@@ -58,6 +66,7 @@ import {
 } from "./config.js";
 import { gulinTrigger, paperAddonResult, prematchFavorite } from "./paper_addons.js";
 import { collectSwingEntries, swingCandidate, swingContracts, swingDiagnostics, swingPreMatchRef } from "./swing.js";
+import { gameRolloverPreMatchRef, gameRolloverTrigger } from "./game_rollover.js";
 import { exitDecision } from "./trading.js";
 import { blendedServePct, liveScorePaperEntry, liveWinProbability, parseLiveScore } from "./winprob.js";
 import { compareExitPolicies, summarizeExitPolicies } from "./exits.js";
@@ -1123,6 +1132,109 @@ const freshDb = (file) => {
     "the paper underdog logger picks a 20-45c underdog with a strong surface record",
     Boolean(entry) && entry.rule === PAPER_UNDERDOG_RULE && entry.market_ticker === "DOG-1" && entry.trigger_ask === 32 && entry.side === "yes",
     JSON.stringify(entry)
+  );
+}
+
+// ------------------------------------------------ live rollover moneyline
+{
+  const start = new Date(Date.now() + 3600 * 1000).toISOString();
+  const preRows = [
+    { ticker: "GR-A", event_ticker: "GR-E", player: "Fav One", event_title: "Fav One vs Dog Two", tour: "ATP", series: "KXATPCHALLENGERMATCH", mid: 76, bid: 75, ask: 77, start_time: start, live: false },
+    { ticker: "GR-B", event_ticker: "GR-E", player: "Dog Two", event_title: "Fav One vs Dog Two", tour: "ATP", series: "KXATPCHALLENGERMATCH", mid: 24, bid: 23, ask: 25, start_time: start, live: false },
+  ];
+  const ref = gameRolloverPreMatchRef(preRows);
+  check(
+    "rollover freezes a pre-match heavy favourite at 75c or more (-300)",
+    ROLLOVER_MIN_PRE_MID === 75 && ROLLOVER_HEAVY_PRE_MID === 85 &&
+      ROLLOVER_MIN_GAME_DIFF === 3 && ROLLOVER_MIN_COST_CENTS === 100 &&
+      ROLLOVER_MIN_ENTRY_CENTS === 50 && ROLLOVER_MAX_ENTRY_CENTS === 95 &&
+      ROLLOVER_MAX_SPREAD === 5 && ROLLOVER_RULE.includes("rollover") &&
+      Boolean(ref) && ref.market_ticker === "GR-A" && ref.pre_mid === 76,
+    JSON.stringify({ ref, rule: ROLLOVER_RULE })
+  );
+  const lowRows = preRows.map((row) => row.ticker === "GR-A" ? { ...row, mid: 74, bid: 73, ask: 75 } : { ...row, mid: 26, bid: 25, ask: 27 });
+  check(
+    "rollover rejects a favourite below 75c and doubles",
+    gameRolloverPreMatchRef(lowRows) === null &&
+      gameRolloverPreMatchRef(preRows.map((row) => ({ ...row, series: "KXATPCHALLENGERDOUBLES" }))) === null &&
+      Boolean(gameRolloverPreMatchRef(preRows.map((row) => ({ ...row, series: "KXITFMATCH" })))),
+    ""
+  );
+
+  const makeRows = (opts = {}) => {
+    const bid = opts.favBid ?? 84;
+    const ask = opts.favAsk ?? 86;
+    const mid = (bid + ask) / 2;
+    const state = {
+      p1: "Fav One",
+      p2: "Dog Two",
+      score: {
+        sets: [1, 0],
+        games: opts.games || [[6, 3], [2, 4]],
+        points: opts.points || [30, 40],
+        tiebreak: opts.tiebreak || null,
+        server: opts.server ?? 1,
+      },
+      stats: opts.stats === undefined ? { p1: { service_points_won: 34, service_points_lost: 16 }, p2: null } : opts.stats,
+      advantage: opts.advantage ?? null,
+      best_of: 3,
+    };
+    return [
+      { ticker: "GR-A", event_ticker: "GR-E", player: "Fav One", tour: "ATP", series: "KXATPCHALLENGERMATCH", event_title: "Fav One vs Dog Two", live: opts.live ?? true, live_source: "kalshi", series_age: opts.age ?? 20, bid, ask, mid, model_prob: 0.87, start_time: start, live_state: state, live_score: "6-2 3-4 (30-40)" },
+      { ticker: "GR-B", event_ticker: "GR-E", player: "Dog Two", tour: "ATP", series: "KXATPCHALLENGERMATCH", event_title: "Fav One vs Dog Two", live: opts.live ?? true, live_source: "kalshi", series_age: opts.age ?? 20, bid: 10, ask: 12, mid: 11, start_time: start, live_state: state, live_score: "2-6 4-3 (40-30)" },
+    ];
+  };
+  const watcher = { rule: ROLLOVER_RULE, id: 1, event_ticker: "GR-E", market_ticker: "GR-A", player: "Fav One", pre_mid: 80, series: "KXATPCHALLENGERMATCH", event_title: "Fav One vs Dog Two", tour: "ATP", start_time: start };
+  const cand = gameRolloverTrigger(makeRows(), watcher, { liveBetReady, nowMs: Date.now() });
+  check(
+    "rollover buys the match moneyline on a serving favourite down one point after a +3 game difference",
+    Boolean(cand) && cand.rule === ROLLOVER_RULE && cand.side === "yes" && cand.ticker === "GR-A" &&
+      cand.price_cents === 86 && cand.price === 0.86 && cand.contracts === 2 &&
+      Math.abs(cand.cost - 1.72) < 1e-9 && Math.abs(cand.fee - 0.02) < 1e-9 && cand.spread === 2 &&
+      cand.set_index === 1 && cand.fav_games === 3 && cand.opp_games === 4 &&
+      cand.points_for === 30 && cand.points_against === 40 && cand.set_game_no === 8 &&
+      cand.match_game_no === 16 && cand.game_key === "1:3:4" && cand.serve_pct === 0.68,
+    JSON.stringify(cand)
+  );
+  check(
+    "rollover needs the favourite serving",
+    gameRolloverTrigger(makeRows({ server: 2 }), watcher, { liveBetReady, nowMs: Date.now() }) === null,
+    ""
+  );
+  check(
+    "rollover takes one-point deficits and 0-30 only for very heavy favourites",
+    Boolean(gameRolloverTrigger(makeRows({ points: [0, 15] }), watcher, { liveBetReady, nowMs: Date.now() })) &&
+      Boolean(gameRolloverTrigger(makeRows({ points: [15, 30] }), watcher, { liveBetReady, nowMs: Date.now() })) &&
+      gameRolloverTrigger(makeRows({ points: [0, 30] }), watcher, { liveBetReady, nowMs: Date.now() }) === null &&
+      Boolean(gameRolloverTrigger(makeRows({ points: [0, 30] }), { ...watcher, pre_mid: 86 }, { liveBetReady, nowMs: Date.now() })) &&
+      gameRolloverTrigger(makeRows({ points: [0, 40] }), watcher, { liveBetReady, nowMs: Date.now() }) === null &&
+      gameRolloverTrigger(makeRows({ points: [40, 40] }), watcher, { liveBetReady, nowMs: Date.now() }) === null,
+    ""
+  );
+  check(
+    "rollover skips tiebreaks, advantage, small game leads, low serve stats and stale feeds",
+    gameRolloverTrigger(makeRows({ games: [[6, 6], [0, 6]], points: [30, 40] }), watcher, { liveBetReady, nowMs: Date.now() }) === null &&
+      gameRolloverTrigger(makeRows({ points: [50, 40] }), watcher, { liveBetReady, nowMs: Date.now() }) === null &&
+      gameRolloverTrigger(makeRows({ games: [[6, 2], [4, 3]] }), watcher, { liveBetReady, nowMs: Date.now() }) === null &&
+      gameRolloverTrigger(makeRows({ stats: { p1: { service_points_won: 10, service_points_lost: 20 }, p2: null } }), watcher, { liveBetReady, nowMs: Date.now() }) === null &&
+      gameRolloverTrigger(makeRows({ live: false }), watcher, { liveBetReady, nowMs: Date.now() }) === null &&
+      gameRolloverTrigger(makeRows({ age: 300 }), watcher, { liveBetReady, nowMs: Date.now() }) === null,
+    ""
+  );
+  check(
+    "rollover skips a wide spread or an entry price outside 50-95c",
+    gameRolloverTrigger(makeRows({ favBid: 78, favAsk: 86 }), watcher, { liveBetReady, nowMs: Date.now() }) === null &&
+      gameRolloverTrigger(makeRows({ favBid: 96, favAsk: 97 }), watcher, { liveBetReady, nowMs: Date.now() }) === null &&
+      gameRolloverTrigger(makeRows({ favBid: 47, favAsk: 49 }), watcher, { liveBetReady, nowMs: Date.now() }) === null &&
+      gameRolloverTrigger(makeRows({ favBid: 0, favAsk: 86 }), watcher, { liveBetReady, nowMs: Date.now() }) === null,
+    ""
+  );
+  check(
+    "rollover stake is the smallest whole contract count whose price plus fee reaches $1",
+    swingContracts(86, ROLLOVER_MIN_COST_CENTS) === 2 &&
+      swingContracts(60, ROLLOVER_MIN_COST_CENTS) === 2 &&
+      swingContracts(45, ROLLOVER_MIN_COST_CENTS) === 3,
+    JSON.stringify({ at86: swingContracts(86, 100), at60: swingContracts(60, 100), at45: swingContracts(45, 100) })
   );
 }
 

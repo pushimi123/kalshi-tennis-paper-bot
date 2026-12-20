@@ -17,6 +17,7 @@
     { "name": "livefeed.js", "type": "esm", "path": "livefeed.js" },
     { "name": "paper_addons.js", "type": "esm", "path": "paper_addons.js" },
     { "name": "swing.js", "type": "esm", "path": "swing.js" },
+    { "name": "game_rollover.js", "type": "esm", "path": "game_rollover.js" },
     { "name": "winprob.js", "type": "esm", "path": "winprob.js" },
     { "name": "underdog.js", "type": "esm", "path": "underdog.js" },
     { "name": "live.js", "type": "esm", "path": "live.js" },

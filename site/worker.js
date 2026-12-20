@@ -142,12 +142,12 @@ async function route(url, request, ctx, env) {
     url.pathname === "/api/export/paper_addons.csv" ||
     url.pathname === "/api/export/paper_live_snapshots.csv"
   ) {
-    const table = url.pathname.includes("bets")
-      ? "bets"
-      : url.pathname.includes("paper_live_snapshots")
-        ? "paper_live_snapshots"
-        : url.pathname.includes("paper_addons")
-          ? "paper_addons"
+    const table = url.pathname.includes("paper_live_snapshots")
+      ? "paper_live_snapshots"
+      : url.pathname.includes("paper_addons")
+        ? "paper_addons"
+        : url.pathname.includes("bets")
+          ? "bets"
           : "predictions";
     return new Response(await exportCsv(ctx, table), {
       headers: {
