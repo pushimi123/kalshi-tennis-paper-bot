@@ -1176,17 +1176,17 @@ const freshDb = (file) => {
   ];
   const ref = gameRolloverPreMatchRef(preRows);
   check(
-    "rollover freezes a pre-match strong favourite at 85c or more",
-    ROLLOVER_MIN_PRE_MID === 85 && ROLLOVER_HEAVY_PRE_MID === 85 &&
+    "rollover freezes a pre-match favourite at 60c or more",
+    ROLLOVER_MIN_PRE_MID === 60 && ROLLOVER_HEAVY_PRE_MID === 85 &&
       ROLLOVER_MIN_GAME_DIFF === 3 && ROLLOVER_MIN_COST_CENTS === 100 &&
       ROLLOVER_MIN_ENTRY_CENTS === 50 && ROLLOVER_MAX_ENTRY_CENTS === 94 &&
       ROLLOVER_MAX_SPREAD === 5 && ROLLOVER_RULE.includes("rollover") &&
       Boolean(ref) && ref.market_ticker === "GR-A" && ref.pre_mid === 86,
     JSON.stringify({ ref, rule: ROLLOVER_RULE })
   );
-  const lowRows = preRows.map((row) => row.ticker === "GR-A" ? { ...row, mid: 84, bid: 83, ask: 85 } : { ...row, mid: 16, bid: 15, ask: 17 });
+  const lowRows = preRows.map((row) => row.ticker === "GR-A" ? { ...row, mid: 59, bid: 58, ask: 60 } : { ...row, mid: 41, bid: 40, ask: 42 });
   check(
-    "rollover rejects a favourite below 85c and doubles",
+    "rollover rejects a favourite below 60c and doubles",
     gameRolloverPreMatchRef(lowRows) === null &&
       gameRolloverPreMatchRef(preRows.map((row) => ({ ...row, series: "KXATPCHALLENGERDOUBLES" }))) === null &&
       Boolean(gameRolloverPreMatchRef(preRows.map((row) => ({ ...row, series: "KXITFMATCH" })))),
@@ -1234,12 +1234,14 @@ const freshDb = (file) => {
     ""
   );
   check(
-    "rollover takes one-point deficits and 0-30 for 85c+ favourites, and rejects lower favourites",
+    "rollover takes one-point deficits for 60c+ favourites, 0-30 only for 85c+ favourites, and rejects lower favourites",
     Boolean(gameRolloverTrigger(makeRows({ points: [0, 15] }), watcher, { liveBetReady, nowMs: Date.now() })) &&
       Boolean(gameRolloverTrigger(makeRows({ points: [15, 30] }), watcher, { liveBetReady, nowMs: Date.now() })) &&
       Boolean(gameRolloverTrigger(makeRows({ points: [0, 30] }), watcher, { liveBetReady, nowMs: Date.now() })) &&
+      Boolean(gameRolloverTrigger(makeRows({ points: [0, 15] }), { ...watcher, pre_mid: 60 }, { liveBetReady, nowMs: Date.now() })) &&
       Boolean(gameRolloverTrigger(makeRows({ points: [0, 30] }), { ...watcher, pre_mid: 90 }, { liveBetReady, nowMs: Date.now() })) &&
-      gameRolloverTrigger(makeRows({ points: [0, 15] }), { ...watcher, pre_mid: 84 }, { liveBetReady, nowMs: Date.now() }) === null &&
+      gameRolloverTrigger(makeRows({ points: [0, 30] }), { ...watcher, pre_mid: 70 }, { liveBetReady, nowMs: Date.now() }) === null &&
+      gameRolloverTrigger(makeRows({ points: [0, 15] }), { ...watcher, pre_mid: 59 }, { liveBetReady, nowMs: Date.now() }) === null &&
       gameRolloverTrigger(makeRows({ points: [0, 40] }), watcher, { liveBetReady, nowMs: Date.now() }) === null &&
       gameRolloverTrigger(makeRows({ points: [40, 40] }), watcher, { liveBetReady, nowMs: Date.now() }) === null,
     ""
@@ -1261,7 +1263,8 @@ const freshDb = (file) => {
       gameRolloverTrigger(makeRows({ favBid: 96, favAsk: 97 }), watcher, { liveBetReady, nowMs: Date.now() }) === null &&
       gameRolloverTrigger(makeRows({ favBid: 47, favAsk: 49 }), watcher, { liveBetReady, nowMs: Date.now() }) === null &&
       gameRolloverTrigger(makeRows({ favBid: 0, favAsk: 86 }), watcher, { liveBetReady, nowMs: Date.now() }) === null &&
-      Boolean(gameRolloverTrigger(makeRows({ favBid: 92, favAsk: 94 }), watcher, { liveBetReady, nowMs: Date.now() })),
+      Boolean(gameRolloverTrigger(makeRows({ favBid: 92, favAsk: 94 }), { ...watcher, pre_mid: 95 }, { liveBetReady, nowMs: Date.now() })),
+      Boolean(gameRolloverTrigger(makeRows({ favBid: 64, favAsk: 66 }), { ...watcher, pre_mid: 70 }, { liveBetReady, nowMs: Date.now() })),
     ""
   );
   check(
