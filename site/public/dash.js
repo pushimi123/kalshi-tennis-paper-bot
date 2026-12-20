@@ -82,7 +82,7 @@ function render(state) {
     `minimum ${fmtMoney((p.paper_swing_min_cost_cents ?? 100) / 100)} cash per bet in whole contracts, ` +
     `take profit +${p.paper_swing_take_profit_cents ?? 40}c else hold to settlement, no stop loss, ` +
     `max ${p.paper_swing_max_open ?? 25} open swing trades. ` +
-    `Also on the main ledger, live favourite-serve: pre-match favourite mid ≥ ${p.rollover_min_pre_mid ?? 60}c (0-30 only for ${p.rollover_heavy_pre_mid ?? 85}c+), ` +
+    `Also on the main ledger, live favourite-serve: pre-match favourite mid ≥ ${p.rollover_min_pre_mid ?? 65}c (0-30 only for ${p.rollover_heavy_pre_mid ?? 85}c+), ` +
     `serving and down one point after a +${p.rollover_min_game_diff ?? 3} game difference (0-30 also allowed), ` +
     `buy YES on the match at the live ask ${p.rollover_min_entry_cents ?? 50}-${p.rollover_max_entry_cents ?? 94}c, ` +
     `spread ≤ ${p.rollover_max_spread ?? 5}c, minimum ${fmtMoney((p.rollover_min_cost_cents ?? 100) / 100)} cash per bet, ` +

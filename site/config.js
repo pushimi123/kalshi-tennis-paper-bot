@@ -284,9 +284,9 @@ export const PAPER_SWING_MAX_SIGNAL_AGE_SECONDS = 300; // candle data must be ne
 // FanDuel post by DigNew6526. The scenario only decides when to buy. The bet
 // is a real main-ledger YES buy on the favourite to win the match (Kalshi
 // moneyline). Every eligible singles match gets a watcher with its frozen
-// pre-match favourite. The pre-match favourite must be 60c or more. The
+// pre-match favourite. The pre-match favourite must be 65c or more. The
 // October 2026 point-by-point backtest showed the 75-85c band wins only
-// 77-91% at this entry, so 60-85c is a forward paper test. Live, buy that
+// 77-91% at this entry, so 65-85c is a forward paper test. Live, buy that
 // favourite ONLY when they are serving and down one point in the game (0-15,
 // 15-30 or 30-40 from their view). A heavy favourite (85c or more) may also
 // be taken at 0-30. The favourite must have
@@ -303,7 +303,7 @@ export const ROLLOVER_SERIES = [
   "KXITFMATCH",
   "KXITFWMATCH",
 ];
-export const ROLLOVER_MIN_PRE_MID = 60; // favourite floor; 60-85c is a forward test
+export const ROLLOVER_MIN_PRE_MID = 65; // favourite floor; 65-85c is a forward test
 export const ROLLOVER_HEAVY_PRE_MID = 85; // allows the 0-30 trigger
 export const ROLLOVER_MIN_GAME_DIFF = 3; // favourite up 3+ games in the match
 export const ROLLOVER_MIN_SERVE_PCT = 0.6; // easy service games proxy

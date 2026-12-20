@@ -4,9 +4,9 @@
 //
 // Step 1: freeze the pre-match moneyline favourite before the match starts.
 //         Every eligible singles match gets a watcher. The trigger trades a
-//         favourite with a Kalshi pre-match mid of 60c or more. The October
+//         favourite with a Kalshi pre-match mid of 65c or more. The October
 //         2026 point-by-point backtest showed the 75-85c band wins only
-//         77-91% here, so 60-85c is a forward paper test.
+//         77-91% here, so 65-85c is a forward paper test.
 // Step 2: the favourite must be serving.
 // Step 3: buy YES on the favourite to win the match ONLY when they are down
 //         one point in the current game (0-15, 15-30, 30-40). An eligible
