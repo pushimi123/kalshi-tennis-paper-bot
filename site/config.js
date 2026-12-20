@@ -25,7 +25,7 @@ export const CONVICT_MIN_EDGE = 0.0;
 export const KELLY_FRACTION = 0.0;
 export const MAX_STAKE_FRACTION = 0.0;
 export const MIN_STAKE = 0.0;
-export const MAX_OPEN_BETS = 40;
+export const MAX_OPEN_BETS = 100;
 // ITF singles need recent ITF match history for both players before the model
 // will price or bet the match. The archive uses season tier 3 for ITF.
 export const ITF_SEASON_TIER = 3;
@@ -312,6 +312,19 @@ export const ROLLOVER_MIN_COST_CENTS = 100; // minimum $1 per bet
 export const ROLLOVER_MIN_ENTRY_CENTS = 50;
 export const ROLLOVER_MAX_ENTRY_CENTS = 94;
 export const ROLLOVER_MAX_SPREAD = 5;
+// In-play every-match rule (main paper bets book). It is the fallback after the
+// dip swing and the favourite-serve moneyline, so every live singles match
+// gets one bet. The live score and serve model picks the side with the best
+// edge after fee. It enters at once on a non-negative edge, or takes the best
+// side after 20 minutes in play if no positive edge appears. Ask 5-95c, spread
+// 10c or less, smallest whole contract count whose price plus fee reaches $1.
+export const EVERY_MATCH_RULE = "live_every_match_model_v1";
+export const EVERY_MATCH_MIN_PRICE = 5;
+export const EVERY_MATCH_MAX_PRICE = 95;
+export const EVERY_MATCH_MAX_SPREAD = 10;
+export const EVERY_MATCH_MIN_EDGE = 0;
+export const EVERY_MATCH_FALLBACK_MINUTES = 20;
+export const EVERY_MATCH_MIN_COST_CENTS = 100;
 // Older low-conviction live bets used closer exits: take profit at +15% and a
 // trail from +12% with a 7-point giveback. New high-conviction bets (65% or
 // more) hold to settlement; these levels only apply to old open bets.

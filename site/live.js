@@ -5,6 +5,7 @@
 // needs in one Neon batch, stays inside a small Kalshi budget, and sends every
 // write of the step as one transaction.
 import {
+  EVERY_MATCH_RULE,
   CONTEXT_HISTORY_DAYS,
   CYCLE_LOCK_SECONDS,
   CYCLE_SECONDS,
@@ -80,6 +81,7 @@ import {
 } from "./db.js";
 import { surfaceFor, tournamentFromRules } from "./context.js";
 import { groupEvents } from "./feed.js";
+import { everyMatchCandidate } from "./every_match.js";
 import { gameRolloverTrigger } from "./game_rollover.js";
 import { budgetLeft, getJson, MAX_CALLS, resetCalls, setOutboundReserve } from "./kalshi.js";
 import { annotateLive, fetchLiveMatches, isLiveStatus, kalshiLiveRow, liveBetReady, seriesHasLiveWindow } from "./livefeed.js";
@@ -2454,6 +2456,105 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
       rolloverOpened += 1;
     }
     addLog("info", `ROLLOVER DIAG watchers ${rolloverWatchers.length} | opened ${rolloverOpened}`);
+  }
+
+  // In-play every-match rule: the fallback after the two setups above, so
+  // every live singles match gets one bet from the live score and serve model.
+  // One live bet per match; hold to settlement.
+  let everyOpened = 0;
+  let everyLive = 0;
+  let everyNoCash = 0;
+  {
+    const openNowCount = betRows.filter((bet) => bet.status === "open").length;
+    const everyCapacity = Math.max(0, MAX_OPEN_BETS - openNowCount);
+    for (const [eventTicker, rows] of paperGroups) {
+      if (everyOpened >= everyCapacity) break;
+      if (!rows.some((row) => row.live)) continue;
+      const series = String(rows[0].series || "").toUpperCase();
+      if (!PAPER_SWING_SERIES.includes(series)) continue;
+      everyLive += 1;
+      if (usedEvents.has(eventTicker)) continue;
+      const cand = everyMatchCandidate(rows, { liveBetReady, nowMs: now * 1000 });
+      if (!cand) continue;
+      if (betMarkets.has(cand.ticker) || betMarketLive.has(`${cand.ticker}|1`)) continue;
+      const debit = round(cand.cost + cand.fee, 4);
+      if (debit > balance) {
+        everyNoCash += 1;
+        continue;
+      }
+      const title = cand.event_title || `${cand.player} match`;
+      writes.push(
+        env.DB.prepare(
+          `INSERT OR IGNORE INTO bets(created_at, event_ticker, market_ticker, tour, event_title, player,
+              side, price, contracts, cost, fee, model_prob, edge, status, last_cents, peak_cents, model_version, is_live)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, 1)`
+        ).bind(
+          stamp,
+          cand.event_ticker,
+          cand.ticker,
+          cand.tour,
+          title,
+          cand.player,
+          cand.side,
+          cand.price,
+          cand.contracts,
+          cand.cost,
+          cand.fee,
+          cand.model_prob,
+          cand.edge,
+          cand.price_cents,
+          cand.price_cents,
+          EVERY_MATCH_RULE
+        )
+      );
+      balance = round(balance - debit, 4);
+      writes.push(
+        ledgerStatement(env, {
+          ts: stamp,
+          kind: "bet",
+          amount: -debit,
+          balance,
+          note: `${cand.side.toUpperCase()} ${cand.contracts}x ${cand.player} @ ${cand.price.toFixed(2)}`,
+          eventKey: betEventKey(cand.ticker, 1),
+        })
+      );
+      addLog(
+        "bet",
+        `EVERY BET ${title}: ${cand.side.toUpperCase()} ${cand.contracts}x ${cand.player} @ ${cand.price_cents}c | ` +
+          `${cand.reason} edge ${cand.edge >= 0 ? "+" : ""}${(cand.edge * 100).toFixed(1)}c, ` +
+          `model ${(cand.model_prob * 100).toFixed(1)}%, spread ${cand.spread}c | ` +
+          `hold to settlement | balance $${balance.toFixed(2)}`
+      );
+      betRows.push({
+        created_at: stamp,
+        event_ticker: cand.event_ticker,
+        market_ticker: cand.ticker,
+        tour: cand.tour,
+        event_title: title,
+        player: cand.player,
+        side: cand.side,
+        price: cand.price,
+        contracts: cand.contracts,
+        cost: cand.cost,
+        fee: cand.fee,
+        model_prob: cand.model_prob,
+        edge: cand.edge,
+        status: "open",
+        last_cents: cand.price_cents,
+        peak_cents: cand.price_cents,
+        model_version: EVERY_MATCH_RULE,
+        is_live: 1,
+      });
+      usedEvents.add(cand.event_ticker);
+      betMarkets.add(cand.ticker);
+      betMarketLive.add(`${cand.ticker}|1`);
+      liveEvents.add(cand.event_ticker);
+      everyOpened += 1;
+    }
+    addLog(
+      "info",
+      `EVERY DIAG live ${everyLive} | opened ${everyOpened} | no cash ${everyNoCash}`
+    );
   }
 
   // --- place paper bets ---

@@ -1,0 +1,122 @@
+// In-play every-match rule (main paper bets book and ledger).
+//
+// Every live singles match gets one in-play bet. This rule is the fallback
+// after the two stronger setups (strong-favourite dip and live favourite-serve
+// moneyline). It chooses the side from the live score, serve stats and price:
+// the live win model turns the score and the blended serve rates into a win
+// chance for both players, and the side with the best edge after the real fee
+// is picked. It enters at once when that edge is not negative; otherwise it
+// waits and takes the best side anyway after EVERY_MATCH_FALLBACK_MINUTES in
+// play, so no match is left without a bet. The live ask must be 5-95c, the
+// spread 10c or less, and the quote fresh and confirmed live. The smallest
+// whole contract count whose price plus fee reaches $1 is bought. One live bet
+// per match; hold to settlement.
+import {
+  EVERY_MATCH_FALLBACK_MINUTES,
+  EVERY_MATCH_MAX_PRICE,
+  EVERY_MATCH_MAX_SPREAD,
+  EVERY_MATCH_MIN_COST_CENTS,
+  EVERY_MATCH_MIN_EDGE,
+  EVERY_MATCH_MIN_PRICE,
+  EVERY_MATCH_RULE,
+  LIVE_SERVE_PRIOR_POINTS,
+  PAPER_SWING_SERIES,
+} from "./config.js";
+import { round } from "./db.js";
+import { liveBetReady } from "./livefeed.js";
+import { isDoublesRows } from "./paper_addons.js";
+import { feeCents, playerKey } from "./pricing.js";
+import { swingContracts } from "./swing.js";
+import { liveServeRates, liveWinProbability } from "./winprob.js";
+
+const servePctOf = (row) => {
+  const raw =
+    row && row.matchup && row.matchup.me && row.matchup.me.serve && row.matchup.me.serve.overall
+      ? row.matchup.me.serve.overall.serve_points_pct
+      : null;
+  if (raw === null || raw === undefined || raw === "") return 0.62;
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? value / 100 : 0.62;
+};
+
+// One live match group -> one every-match candidate, or null.
+export function everyMatchCandidate(rows, options = {}) {
+  if (!Array.isArray(rows) || rows.length !== 2) return null;
+  if (isDoublesRows(rows)) return null;
+  const series = String(rows[0].series || "").toUpperCase();
+  if (!PAPER_SWING_SERIES.includes(series)) return null;
+  const state = rows.map((row) => row.live_state).find((item) => item && item.score);
+  if (!state || !state.score) return null;
+  const r1 = rows.find((row) => playerKey(row.player) === playerKey(state.p1)) || null;
+  const r2 = rows.find((row) => playerKey(row.player) === playerKey(state.p2)) || null;
+  if (!r1 || !r2) return null;
+  const live = options.liveBetReady || liveBetReady;
+  const [serve1, serve2] = liveServeRates(
+    servePctOf(r1),
+    servePctOf(r2),
+    state.stats,
+    LIVE_SERVE_PRIOR_POINTS
+  );
+  const bestOf = Number(state.best_of || r1._best_of || r1.matchup_best_of || 3) === 5 ? 5 : 3;
+  const p1 = liveWinProbability(state.score, { serveA: serve1, serveB: serve2, bestOf });
+  const props = new Map([
+    [r1.ticker, p1],
+    [r2.ticker, round(1 - p1, 6)],
+  ]);
+  const nowMs = options.nowMs ?? Date.now();
+  const startRaw = rows.map((row) => row.start_time).find(Boolean) || null;
+  const startMs = Date.parse(String(startRaw || ""));
+  const elapsedMin = Number.isFinite(startMs) ? (nowMs - startMs) / 60000 : null;
+  const fallback = !Number.isFinite(startMs) || elapsedMin >= EVERY_MATCH_FALLBACK_MINUTES;
+  let best = null;
+  for (const row of [r1, r2]) {
+    if (!live(row)) continue;
+    const bid = Number(row.bid);
+    const ask = Number(row.ask);
+    if (!(bid > 0 && ask > bid && ask < 100)) continue;
+    const spread = round(ask - bid, 2);
+    if (spread > EVERY_MATCH_MAX_SPREAD) continue;
+    if (!(ask >= EVERY_MATCH_MIN_PRICE && ask <= EVERY_MATCH_MAX_PRICE)) continue;
+    const prob = Number(props.get(row.ticker));
+    if (!Number.isFinite(prob)) continue;
+    const qty = swingContracts(ask, EVERY_MATCH_MIN_COST_CENTS);
+    const fee = round(feeCents(ask, qty) / 100, 4);
+    const edge = round(prob - ask / 100 - fee / qty, 6);
+    if (!best || edge > best.edge || (edge === best.edge && ask < best.ask)) {
+      best = { row, prob, bid, ask, spread, qty, fee, edge };
+    }
+  }
+  if (!best) return null;
+  const value = best.edge >= EVERY_MATCH_MIN_EDGE;
+  if (!value && !fallback) return null;
+  const { row, prob, bid, ask, spread, qty, fee, edge } = best;
+  const age = Number(row.series_age);
+  const price = round(ask / 100, 4);
+  const cost = round(qty * price, 4);
+  return {
+    rule: EVERY_MATCH_RULE,
+    ticker: row.ticker,
+    market_ticker: row.ticker,
+    event_ticker: row.event_ticker,
+    tour: row.tour || null,
+    series,
+    event_title: row.event_title || null,
+    player: row.player,
+    side: "yes",
+    price,
+    price_cents: round(ask, 2),
+    contracts: qty,
+    cost,
+    fee,
+    bid: round(bid, 2),
+    live_mid: round(Number(row.mid) > 0 ? Number(row.mid) : (bid + ask) / 2, 2),
+    spread,
+    edge,
+    reason: value ? "value" : "fallback",
+    model_prob: round(prob, 6),
+    series_age: Number.isFinite(age) && age >= 0 ? Math.round(age) : null,
+    start_time: startRaw,
+    elapsed_min: Number.isFinite(elapsedMin) ? Math.round(elapsedMin) : null,
+    score_line: row.live_score || null,
+  };
+}

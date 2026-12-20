@@ -38,6 +38,8 @@ import {
 import { advanceSettlementCursor, planSeriesRefresh, planSettlementSeries } from "./live.js";
 import { annotateLive, liveBetReady } from "./livefeed.js";
 import {
+  EVERY_MATCH_FALLBACK_MINUTES,
+  EVERY_MATCH_RULE,
   LIVE_HIGH_FAV_BETS_ENABLED,
   ROLLOVER_HEAVY_PRE_MID,
   ROLLOVER_MAX_ENTRY_CENTS,
@@ -67,6 +69,7 @@ import {
 import { gulinTrigger, paperAddonResult, prematchFavorite } from "./paper_addons.js";
 import { collectSwingEntries, swingCandidate, swingContracts, swingDiagnostics, swingPreMatchRef } from "./swing.js";
 import { gameRolloverPreMatchRef, gameRolloverTrigger } from "./game_rollover.js";
+import { everyMatchCandidate } from "./every_match.js";
 import { exitDecision } from "./trading.js";
 import { blendedServePct, liveScorePaperEntry, liveWinProbability, parseLiveScore } from "./winprob.js";
 import { compareExitPolicies, summarizeExitPolicies } from "./exits.js";
@@ -1273,6 +1276,62 @@ const freshDb = (file) => {
       swingContracts(60, ROLLOVER_MIN_COST_CENTS) === 2 &&
       swingContracts(45, ROLLOVER_MIN_COST_CENTS) === 3,
     JSON.stringify({ at86: swingContracts(86, 100), at60: swingContracts(60, 100), at45: swingContracts(45, 100) })
+  );
+}
+
+// ------------------------------------------------ every-match in-play bet
+{
+  const state = {
+    p1: "Alpha One",
+    p2: "Beta Two",
+    score: { sets: [0, 0], games: [[0], [0]], points: [0, 0], server: 1 },
+    stats: null,
+    best_of: 3,
+  };
+  const serveMatchup = (name, opp, pct) => ({
+    me: { name, serve: { overall: { serve_points_pct: pct } } },
+    opp: { name: opp, serve: { overall: { serve_points_pct: pct } } },
+  });
+  const makeRows = (opts = {}) => [
+    {
+      ticker: "EM-1", event_ticker: "EM-E", player: "Alpha One", tour: "ATP", series: "KXATPMATCH",
+      event_title: "Alpha One vs Beta Two", live: true, live_source: "kalshi", series_age: 10,
+      bid: opts.aBid ?? 42, ask: opts.aAsk ?? 44, mid: opts.aMid ?? 43, no_ask: 58,
+      start_time: opts.start || new Date(Date.now() - 5 * 60000).toISOString(), live_state: state,
+      matchup: serveMatchup("Alpha One", "Beta Two", opts.serve ?? 62), live_score: "0-0",
+    },
+    {
+      ticker: "EM-2", event_ticker: "EM-E", player: "Beta Two", tour: "ATP", series: "KXATPMATCH",
+      event_title: "Alpha One vs Beta Two", live: true, live_source: "kalshi", series_age: 10,
+      bid: opts.bBid ?? 56, ask: opts.bAsk ?? 58, mid: opts.bMid ?? 57, no_ask: 44,
+      start_time: opts.start || new Date(Date.now() - 5 * 60000).toISOString(), live_state: state,
+      matchup: serveMatchup("Beta Two", "Alpha One", opts.serve ?? 62), live_score: "0-0",
+    },
+  ];
+  const valuePick = everyMatchCandidate(makeRows(), { liveBetReady, nowMs: Date.now() });
+  check(
+    "every-match bets the side with the best model edge after fee",
+    Boolean(valuePick) && valuePick.rule === EVERY_MATCH_RULE && valuePick.side === "yes" &&
+      valuePick.ticker === "EM-1" && valuePick.reason === "value" && valuePick.edge >= 0 &&
+      valuePick.price_cents === 44 && valuePick.contracts === swingContracts(44, 100),
+    JSON.stringify(valuePick)
+  );
+  const minusFive = new Date(Date.now() - 5 * 60000).toISOString();
+  const minusTwentyFive = new Date(Date.now() - 25 * 60000).toISOString();
+  const fairRows = (start) => makeRows({ aBid: 49, aAsk: 51, aMid: 50, bBid: 49, bAsk: 51, bMid: 50, serve: 50, start });
+  check(
+    "every-match waits for value early and takes the best side after 20 minutes in play",
+    EVERY_MATCH_FALLBACK_MINUTES === 20 &&
+      everyMatchCandidate(fairRows(minusFive), { liveBetReady, nowMs: Date.now() }) === null &&
+      everyMatchCandidate(fairRows(minusTwentyFive), { liveBetReady, nowMs: Date.now() })?.reason === "fallback",
+    JSON.stringify(everyMatchCandidate(fairRows(minusTwentyFive), { liveBetReady, nowMs: Date.now() }))
+  );
+  check(
+    "every-match skips a wide spread, doubles and a stale quote",
+    everyMatchCandidate(makeRows({ aBid: 30, aAsk: 45 }), { liveBetReady, nowMs: Date.now() }) === null &&
+      everyMatchCandidate(makeRows().map((row) => ({ ...row, series: "KXATPCHALLENGERDOUBLES" })), { liveBetReady, nowMs: Date.now() }) === null &&
+      everyMatchCandidate(makeRows().map((row) => ({ ...row, series_age: 300 })), { liveBetReady, nowMs: Date.now() }) === null,
+    ""
   );
 }
 
