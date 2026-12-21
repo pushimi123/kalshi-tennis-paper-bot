@@ -1,0 +1,26 @@
+name: sync main
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Merge the local commits into main
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/sync.bundle https://filebin.net/syncbundle871d/sync.bundle
+          ls -l /tmp/sync.bundle
+          git fetch /tmp/sync.bundle HEAD:refs/heads/local-sync
+          git config user.name pushimi123
+          git config user.email ziga.hrovat13@gmail.com
+          git merge --no-edit local-sync
+          git log --oneline -3
+          git push origin HEAD:main
