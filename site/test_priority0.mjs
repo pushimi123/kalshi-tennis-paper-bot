@@ -69,7 +69,7 @@ import {
 import { gulinTrigger, paperAddonResult, prematchFavorite } from "./paper_addons.js";
 import { collectSwingEntries, swingCandidate, swingContracts, swingDiagnostics, swingPreMatchRef } from "./swing.js";
 import { gameRolloverPreMatchRef, gameRolloverTrigger } from "./game_rollover.js";
-import { everyMatchCandidate } from "./every_match.js";
+import { everyMatchCandidate, strengthTilt } from "./every_match.js";
 import { exitDecision } from "./trading.js";
 import { blendedServePct, liveScorePaperEntry, liveWinProbability, parseLiveScore } from "./winprob.js";
 import { compareExitPolicies, summarizeExitPolicies } from "./exits.js";
@@ -1312,9 +1312,56 @@ const freshDb = (file) => {
   check(
     "every-match bets the side with the best model edge after fee",
     Boolean(valuePick) && valuePick.rule === EVERY_MATCH_RULE && valuePick.side === "yes" &&
-      valuePick.ticker === "EM-1" && valuePick.reason === "value" && valuePick.edge >= 0 &&
-      valuePick.price_cents === 44 && valuePick.contracts === swingContracts(44, 100),
+      valuePick.ticker === "EM-1" && valuePick.reason === "value" && valuePick.strategy === "leader_value" &&
+      valuePick.edge >= 0 && valuePick.price_cents === 44 && valuePick.contracts === swingContracts(44, 100),
     JSON.stringify(valuePick)
+  );
+  // All-data per-match strategy: strong pre-match data tilts the live win chance.
+  const richMatchup = (strong, weak) => ({
+    me: {
+      name: strong ? "Alpha One" : "Beta Two",
+      rank: strong ? 50 : 400,
+      form: { string: strong ? "WWWWW" : "LLLLL" },
+      overall: { matches: 30, wins: strong ? 21 : 12, win_pct: strong ? 70 : 40 },
+      surface_record: { matches: 10, wins: strong ? 6 : 4, win_pct: strong ? 65 : 40 },
+      matches_14d: strong ? 1 : 4,
+      serve: { overall: { serve_points_pct: 62 } },
+    },
+    opp: {
+      name: strong ? "Beta Two" : "Alpha One",
+      rank: strong ? 400 : 50,
+      form: { string: strong ? "LLLLL" : "WWWWW" },
+      overall: { matches: 30, wins: strong ? 12 : 21, win_pct: strong ? 40 : 70 },
+      surface_record: { matches: 10, wins: strong ? 4 : 6, win_pct: strong ? 40 : 65 },
+      matches_14d: strong ? 4 : 1,
+      serve: { overall: { serve_points_pct: 62 } },
+    },
+    h2h: strong ? { me: 3, opp: 1, total: 4 } : { me: 1, opp: 3, total: 4 },
+  });
+  const tiltedRows = makeRows().map((row, index) => ({
+    ...row,
+    matchup: richMatchup(index === 0, index === 1),
+  }));
+  const tiltedPick = everyMatchCandidate(tiltedRows, { liveBetReady, nowMs: Date.now() });
+  check(
+    "every-match uses all match data: form, rank, surface, head-to-head and fatigue tilt the win chance",
+    strengthTilt(tiltedRows[0], tiltedRows[1]) > 0.1 &&
+      Boolean(tiltedPick) && tiltedPick.ticker === "EM-1" &&
+      tiltedPick.strength_tilt > 0.1 && tiltedPick.model_prob > tiltedPick.score_prob &&
+      tiltedPick.strategy === "leader_value",
+    JSON.stringify({ tilt: strengthTilt(tiltedRows[0], tiltedRows[1]), pick: tiltedPick })
+  );
+  const comebackRows = makeRows({ aBid: 18, aAsk: 20, aMid: 19, bBid: 78, bAsk: 80, bMid: 79 }).map((row, index) => ({
+    ...row,
+    matchup: richMatchup(index === 1, index === 0),
+  }));
+  const comebackPick = everyMatchCandidate(comebackRows, { liveBetReady, nowMs: Date.now() });
+  check(
+    "every-match backs the weaker side when its comeback chance is underpriced",
+    Boolean(comebackPick) && comebackPick.ticker === "EM-1" &&
+      comebackPick.strategy === "comeback_value" && comebackPick.model_prob < 0.5 &&
+      comebackPick.edge >= 0,
+    JSON.stringify(comebackPick)
   );
   const minusFive = new Date(Date.now() - 5 * 60000).toISOString();
   const minusTwentyFive = new Date(Date.now() - 25 * 60000).toISOString();
@@ -1323,7 +1370,8 @@ const freshDb = (file) => {
     "every-match waits for value early and takes the best side after 20 minutes in play",
     EVERY_MATCH_FALLBACK_MINUTES === 20 &&
       everyMatchCandidate(fairRows(minusFive), { liveBetReady, nowMs: Date.now() }) === null &&
-      everyMatchCandidate(fairRows(minusTwentyFive), { liveBetReady, nowMs: Date.now() })?.reason === "fallback",
+      everyMatchCandidate(fairRows(minusTwentyFive), { liveBetReady, nowMs: Date.now() })?.reason === "fallback" &&
+      everyMatchCandidate(fairRows(minusTwentyFive), { liveBetReady, nowMs: Date.now() })?.strategy === "best_price_fallback",
     JSON.stringify(everyMatchCandidate(fairRows(minusTwentyFive), { liveBetReady, nowMs: Date.now() }))
   );
   check(

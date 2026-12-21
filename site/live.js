@@ -2521,8 +2521,8 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
       addLog(
         "bet",
         `EVERY BET ${title}: ${cand.side.toUpperCase()} ${cand.contracts}x ${cand.player} @ ${cand.price_cents}c | ` +
-          `${cand.reason} edge ${cand.edge >= 0 ? "+" : ""}${(cand.edge * 100).toFixed(1)}c, ` +
-          `model ${(cand.model_prob * 100).toFixed(1)}%, spread ${cand.spread}c | ` +
+          `${cand.strategy} (${cand.reason}) edge ${cand.edge >= 0 ? "+" : ""}${(cand.edge * 100).toFixed(1)}c, ` +
+          `model ${(cand.model_prob * 100).toFixed(1)}% (score ${(cand.score_prob * 100).toFixed(1)}%, tilt ${cand.strength_tilt >= 0 ? "+" : ""}${(cand.strength_tilt * 100).toFixed(1)}%), spread ${cand.spread}c | ` +
           `hold to settlement | balance $${balance.toFixed(2)}`
       );
       betRows.push({

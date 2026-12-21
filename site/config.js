@@ -314,11 +314,14 @@ export const ROLLOVER_MAX_ENTRY_CENTS = 94;
 export const ROLLOVER_MAX_SPREAD = 5;
 // In-play every-match rule (main paper bets book). It is the fallback after the
 // dip swing and the favourite-serve moneyline, so every live singles match
-// gets one bet. The live score and serve model picks the side with the best
-// edge after fee. It enters at once on a non-negative edge, or takes the best
-// side after 20 minutes in play if no positive edge appears. Ask 5-95c, spread
-// 10c or less, smallest whole contract count whose price plus fee reaches $1.
-export const EVERY_MATCH_RULE = "live_every_match_model_v1";
+// gets one bet. For each match the bot chooses a strategy from all available
+// data: live score and serve plus pre-match form, win rate, surface, rank,
+// head-to-head and fatigue. It picks the side with the best edge after fee and
+// enters at once on a non-negative edge (leader_value or comeback_value), or
+// takes the best priced side after 20 minutes in play (best_price_fallback).
+// Ask 5-95c, spread 10c or less, smallest whole contract count whose price
+// plus fee reaches $1.
+export const EVERY_MATCH_RULE = "live_every_match_choice_v2";
 export const EVERY_MATCH_MIN_PRICE = 5;
 export const EVERY_MATCH_MAX_PRICE = 95;
 export const EVERY_MATCH_MAX_SPREAD = 10;

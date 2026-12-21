@@ -87,9 +87,10 @@ function render(state) {
     `buy YES on the match at the live ask ${p.rollover_min_entry_cents ?? 50}-${p.rollover_max_entry_cents ?? 94}c, ` +
     `spread ≤ ${p.rollover_max_spread ?? 5}c, minimum ${fmtMoney((p.rollover_min_cost_cents ?? 100) / 100)} cash per bet, ` +
     `one live bet per match, hold to settlement. ` +
-    `Every live singles match gets one in-play bet: dip swing first, then favourite-serve, then the every-match model ` +
-    `(live score and serve win chance picks the side with the best edge after fee; waits for a positive edge, takes the best side after ` +
-    `${p.every_match_fallback_minutes ?? 20} minutes in play), ask ${p.every_match_min_price ?? 5}-${p.every_match_max_price ?? 95}c, ` +
+    `Every live singles match gets one in-play bet: dip swing first, then favourite-serve. Any other live match gets a per-match strategy ` +
+    `chosen from all match data (live score, serve, form, win rate, surface, rank, head-to-head, fatigue): back the stronger side at value ` +
+    `(leader_value), back a comeback at value (comeback_value), or after ${p.every_match_fallback_minutes ?? 20} minutes in play take the best priced side ` +
+    `(best_price_fallback); ask ${p.every_match_min_price ?? 5}-${p.every_match_max_price ?? 95}c, ` +
     `spread ≤ ${p.every_match_max_spread ?? 10}c, minimum ${fmtMoney((p.every_match_min_cost_cents ?? 100) / 100)} cash per bet, hold to settlement. ` +
     `Paper-only loggers (no bets, no ledger): live high-favorite YES at ${p.live_high_fav_mid ?? 70}c+ mid, ask ≤ ${p.live_high_fav_max_ask ?? 95}c, ` +
     `spread ≤ ${p.live_high_fav_max_spread ?? 12}c, edge ≥ ${fmtPct(p.live_min_edge ?? 0, 1)} after fee; ` +
