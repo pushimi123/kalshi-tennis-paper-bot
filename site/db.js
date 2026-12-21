@@ -13,7 +13,7 @@ import { noteOutbound, outboundLeft } from "./kalshi.js";
 export const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, kind TEXT NOT NULL, amount REAL NOT NULL, balance REAL NOT NULL, note TEXT, event_key TEXT)",
-  "CREATE TABLE IF NOT EXISTS bets (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, event_ticker TEXT NOT NULL, market_ticker TEXT NOT NULL, tour TEXT, event_title TEXT, player TEXT, side TEXT NOT NULL, price REAL NOT NULL, contracts REAL NOT NULL, cost REAL NOT NULL, fee REAL NOT NULL DEFAULT 0, model_prob REAL, edge REAL, status TEXT NOT NULL DEFAULT 'open', payout REAL, pnl REAL, settled_at TEXT, last_cents REAL, peak_cents REAL, model_version TEXT, is_live INTEGER NOT NULL DEFAULT 0, close_cents REAL)",
+  "CREATE TABLE IF NOT EXISTS bets (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, event_ticker TEXT NOT NULL, market_ticker TEXT NOT NULL, tour TEXT, event_title TEXT, player TEXT, side TEXT NOT NULL, price REAL NOT NULL, contracts REAL NOT NULL, cost REAL NOT NULL, fee REAL NOT NULL DEFAULT 0, model_prob REAL, edge REAL, status TEXT NOT NULL DEFAULT 'open', payout REAL, pnl REAL, settled_at TEXT, last_cents REAL, peak_cents REAL, model_version TEXT, is_live INTEGER NOT NULL DEFAULT 0, close_cents REAL, strategy TEXT, score_prob REAL, strength_tilt REAL)",
   "CREATE UNIQUE INDEX IF NOT EXISTS idx_bets_market_live ON bets(market_ticker, is_live)",
   "CREATE TABLE IF NOT EXISTS predictions (market_ticker TEXT PRIMARY KEY, event_ticker TEXT NOT NULL, tour TEXT, event_title TEXT, player TEXT, opponent TEXT, side_skill_diff REAL, model_prob REAL, market_price REAL, market_prob REAL, is_live INTEGER NOT NULL DEFAULT 0, close_time TEXT, updated_at TEXT, outcome REAL, resolved_at TEXT)",
   // Paper-mode log. One row per rule and match; records the pre-match
@@ -321,6 +321,9 @@ export async function ensureSchema(env) {
     statements.push(env.DB.prepare("ALTER TABLE predictions ADD COLUMN IF NOT EXISTS market_prob REAL"));
     statements.push(env.DB.prepare("ALTER TABLE bets ADD COLUMN IF NOT EXISTS is_live INTEGER NOT NULL DEFAULT 0"));
     statements.push(env.DB.prepare("ALTER TABLE bets ADD COLUMN IF NOT EXISTS close_cents REAL"));
+    statements.push(env.DB.prepare("ALTER TABLE bets ADD COLUMN IF NOT EXISTS strategy TEXT"));
+    statements.push(env.DB.prepare("ALTER TABLE bets ADD COLUMN IF NOT EXISTS score_prob REAL"));
+    statements.push(env.DB.prepare("ALTER TABLE bets ADD COLUMN IF NOT EXISTS strength_tilt REAL"));
     // A match can hold one pre-match bet and one live bet, so the market ticker
     // is unique per live flag, not on its own.
     statements.push(env.DB.prepare("ALTER TABLE bets DROP CONSTRAINT IF EXISTS bets_market_ticker_key"));
@@ -350,6 +353,9 @@ export async function ensureSchema(env) {
       "ALTER TABLE predictions ADD COLUMN market_prob REAL",
       "ALTER TABLE bets ADD COLUMN is_live INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE bets ADD COLUMN close_cents REAL",
+      "ALTER TABLE bets ADD COLUMN strategy TEXT",
+      "ALTER TABLE bets ADD COLUMN score_prob REAL",
+      "ALTER TABLE bets ADD COLUMN strength_tilt REAL",
       "ALTER TABLE predictions ADD COLUMN is_live INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE ledger ADD COLUMN event_key TEXT",
       "ALTER TABLE player_meta ADD COLUMN country TEXT",

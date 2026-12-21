@@ -2515,8 +2515,9 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
       writes.push(
         env.DB.prepare(
           `INSERT OR IGNORE INTO bets(created_at, event_ticker, market_ticker, tour, event_title, player,
-              side, price, contracts, cost, fee, model_prob, edge, status, last_cents, peak_cents, model_version, is_live)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, 1)`
+              side, price, contracts, cost, fee, model_prob, edge, status, last_cents, peak_cents, model_version, is_live,
+              strategy, score_prob, strength_tilt)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, 1, ?, ?, ?)`
         ).bind(
           stamp,
           cand.event_ticker,
@@ -2533,7 +2534,10 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
           cand.edge,
           cand.price_cents,
           cand.price_cents,
-          version
+          version,
+          cand.strategy || null,
+          cand.score_prob === null || cand.score_prob === undefined ? null : cand.score_prob,
+          cand.strength_tilt === null || cand.strength_tilt === undefined ? null : cand.strength_tilt
         )
       );
       balance = round(balance - debit, 4);
@@ -2576,6 +2580,9 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
         peak_cents: cand.price_cents,
         model_version: version,
         is_live: 1,
+        strategy: cand.strategy || null,
+        score_prob: cand.score_prob ?? null,
+        strength_tilt: cand.strength_tilt ?? null,
       });
       usedEvents.add(cand.event_ticker);
       betMarkets.add(cand.ticker);
