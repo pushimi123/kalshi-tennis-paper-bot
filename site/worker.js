@@ -9,6 +9,11 @@ import { pgSendCount, pgSendTrace, resetPgSends, withDatabase } from "./db.js";
 import { enrichStep } from "./external.js";
 import { buildLive } from "./live.js";
 import { buildState, exportCsv, health, setPaused } from "./state.js";
+import { all } from "./db.js";
+import { analyzeLiveMatch } from "./analyst.js";
+import { buildPayload } from "./ai_analyst.js";
+import { liveBetReady } from "./livefeed.js";
+import { CHAT_PICK_TTL_MIN, PAPER_SWING_RULE, PAPER_SWING_SERIES, ROLLOVER_RULE } from "./config.js";
 
 const FEED_CACHE_MS = 45 * 1000;
 
@@ -128,6 +133,51 @@ async function route(url, request, ctx, env) {
     // reserveAfter keeps room for the dashboard read that follows the feed.
     const { data } = await getFeed(ctx, { reserveAfter: 1 });
     return json(await buildState(ctx, data));
+  }
+  // Chat analyst queue: live matches that still need a pick, with the same
+  // data the AI analyst gets. The owner's coding chat reads this list and posts
+  // picks into the chat_picks table.
+  if (url.pathname === "/api/analyst/queue") {
+    const { data } = await getFeed(ctx, { reserveAfter: 3 });
+    const nowMs = Date.now();
+    const [openRows, watcherRows, pickRows] = await Promise.all([
+      all(ctx, "SELECT event_ticker FROM bets WHERE status = 'open'"),
+      all(ctx, "SELECT * FROM paper_addons WHERE status = 'watching'"),
+      all(ctx, "SELECT event_ticker, player, strategy, exit_policy, confidence, reason, created_at FROM chat_picks"),
+    ]);
+    const openEvents = new Set(openRows.map((row) => row.event_ticker));
+    const watcherByEvent = new Map(watcherRows.map((row) => [`${row.rule}|${row.event_ticker}`, row]));
+    const pickByEvent = new Map(pickRows.map((row) => [row.event_ticker, row]));
+    const groups = new Map();
+    for (const row of data.matches || []) {
+      if (!row.live || !row.event_ticker) continue;
+      if (!groups.has(row.event_ticker)) groups.set(row.event_ticker, []);
+      groups.get(row.event_ticker).push(row);
+    }
+    const pending = [];
+    for (const [eventTicker, rows] of groups) {
+      const series = String(rows[0].series || "").toUpperCase();
+      if (!PAPER_SWING_SERIES.includes(series)) continue;
+      if (openEvents.has(eventTicker)) continue;
+      const favRef =
+        watcherByEvent.get(`${PAPER_SWING_RULE}|${eventTicker}`) ||
+        watcherByEvent.get(`${ROLLOVER_RULE}|${eventTicker}`) ||
+        null;
+      const quant = analyzeLiveMatch(rows, { liveBetReady, nowMs, favRef });
+      if (!quant) continue;
+      const payload = buildPayload(rows, quant, { favRef });
+      pending.push({
+        event_ticker: eventTicker,
+        payload,
+        quant: quant.analysis,
+        chat_pick: pickByEvent.get(eventTicker) || null,
+      });
+    }
+    return json({
+      generated_at: new Date(nowMs).toISOString(),
+      chat_pick_ttl_min: CHAT_PICK_TTL_MIN,
+      pending,
+    });
   }
   if (url.pathname === "/api/health") return json(await health(ctx));
   if (url.pathname === "/api/pause") {

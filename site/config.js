@@ -324,6 +324,10 @@ export const ANALYST_AI_RULE = "live_match_analyst_ai_v1";
 export const ANALYST_AI_DEFAULT_URL = "https://api.openai.com/v1/chat/completions";
 export const ANALYST_AI_DEFAULT_MODEL = "gpt-4o-mini";
 export const ANALYST_AI_MAX_CALLS = 3;
+// Chat analyst: picks posted by the owner's coding chat into chat_picks. A fresh
+// pick is used before the AI model and the statistical analyst.
+export const CHAT_ANALYST_RULE = "live_match_analyst_chat_v1";
+export const CHAT_PICK_TTL_MIN = 15;
 // Kept for the analyst limits and older ledger rows.
 export const EVERY_MATCH_RULE = "live_every_match_choice_v2";
 export const EVERY_MATCH_MIN_PRICE = 5;

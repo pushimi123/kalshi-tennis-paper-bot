@@ -12,6 +12,7 @@ import {
   ANALYST_AI_DEFAULT_MODEL,
   ANALYST_AI_DEFAULT_URL,
   ANALYST_AI_RULE,
+  CHAT_ANALYST_RULE,
   EVERY_MATCH_MIN_COST_CENTS,
 } from "./config.js";
 import { analyzeLiveMatch } from "./analyst.js";
@@ -89,7 +90,7 @@ function playerInfo(row, prob) {
   };
 }
 
-function buildPayload(rows, quant, options) {
+export function buildPayload(rows, quant, options) {
   const state = rows.map((row) => row.live_state).find((item) => item && item.score) || null;
   const favRef = options.favRef || null;
   const analysis = quant.analysis;
@@ -121,7 +122,10 @@ function buildPayload(rows, quant, options) {
   };
 }
 
-function buildBetFromAI(rows, pick, quant, options) {
+function buildBetFromPick(rows, pick, quant, options, meta = {}) {
+  const rule = meta.rule || ANALYST_AI_RULE;
+  const source = meta.source || "ai";
+  const reasonTag = meta.reason || "ai";
   const live = options.liveBetReady || defaultLiveBetReady;
   const name = String(pick.player || "").trim();
   const row =
@@ -156,7 +160,7 @@ function buildBetFromAI(rows, pick, quant, options) {
   const reason = String(pick.reason || "").slice(0, 160);
   return {
     bet: {
-      rule: ANALYST_AI_RULE,
+      rule,
       ticker: row.ticker,
       market_ticker: row.ticker,
       event_ticker: row.event_ticker,
@@ -176,7 +180,7 @@ function buildBetFromAI(rows, pick, quant, options) {
       edge,
       strategy,
       exit_policy: exitPolicy,
-      reason: "ai",
+      reason: reasonTag,
       model_prob: round(prob, 6),
       score_prob: analysis.score_prob ?? null,
       strength_tilt: analysis.strength_tilt ?? null,
@@ -196,11 +200,21 @@ function buildBetFromAI(rows, pick, quant, options) {
       model_prob: round(prob, 6),
       edge,
       strategy,
-      source: "ai",
+      source,
       ai_confidence: Number.isFinite(Number(pick.confidence)) ? Number(pick.confidence) : null,
       ai_reason: reason || null,
     },
   };
+}
+
+// Apply a pick posted by the owner's coding chat. The same safety limits as
+// the AI analyst apply; returns null when the pick cannot be used.
+export function applyChatPick(rows, pick, quant, options = {}) {
+  return buildBetFromPick(rows, pick, quant, options, {
+    rule: CHAT_ANALYST_RULE,
+    reason: "chat",
+    source: "chat",
+  });
 }
 
 // Analyse one live match with the AI model. Falls back to the statistical
@@ -237,7 +251,7 @@ export async function aiAnalyzeLiveMatch(rows, options = {}) {
       "";
     const pick = parseJsonContent(content);
     if (!pick || !pick.player) return quant;
-    const aiResult = buildBetFromAI(rows, pick, quant, options);
+    const aiResult = buildBetFromPick(rows, pick, quant, options);
     if (!aiResult) return quant;
     return aiResult;
   } catch {

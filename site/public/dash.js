@@ -82,7 +82,8 @@ function render(state) {
     `take profit +${p.paper_swing_take_profit_cents ?? 40}c else settle), favourite_hold (favourite with positive edge), ` +
     `leader_hold (model leader with positive edge), comeback_value (trailing side with underpriced comeback chance), ` +
     `best_price_fallback (no positive edge: after ${p.every_match_fallback_minutes ?? 20} minutes in play take the side with the best edge). ` +
-    `AI analyst: ${p.analyst_ai === "on" ? "on" : "off (statistical analyst only)"}. ` +
+    `Chat analyst: on (a fresh pick posted in the owner's chat, valid for ${p.chat_pick_ttl_min ?? 15} min, is used first). ` +
+    `AI analyst: ${p.analyst_ai === "on" ? "on" : "off"}. ` +
     `No fixed entry bands. One live bet per match in whole contracts worth at least ${fmtMoney((p.every_match_min_cost_cents ?? 100) / 100)} cash, ` +
     `ask ${p.every_match_min_price ?? 5}-${p.every_match_max_price ?? 95}c, spread ≤ ${p.every_match_max_spread ?? 10}c, live quote fresh and confirmed. ` +
     `Paper-only loggers (no bets, no ledger): live high-favorite YES at ${p.live_high_fav_mid ?? 70}c+ mid, ask ≤ ${p.live_high_fav_max_ask ?? 95}c, ` +

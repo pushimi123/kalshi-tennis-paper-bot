@@ -29,6 +29,9 @@ export const SCHEMA = [
   // bets and the ledger.
   "CREATE TABLE IF NOT EXISTS paper_live_snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, ts_unix INTEGER NOT NULL, event_ticker TEXT NOT NULL, tour TEXT, series TEXT, event_title TEXT, start_time TEXT, minute INTEGER, match_status TEXT, live_source TEXT, p1 TEXT, p2 TEXT, sets TEXT, games TEXT, points TEXT, tiebreak TEXT, server INTEGER, advantage INTEGER, stats_p1 TEXT, stats_p2 TEXT, p1_bid REAL, p1_ask REAL, p1_mid REAL, p1_last REAL, p2_bid REAL, p2_ask REAL, p2_mid REAL, p2_last REAL, price_age INTEGER, live_score TEXT, UNIQUE(event_ticker, ts_unix))",
   "CREATE INDEX IF NOT EXISTS idx_paper_live_snapshots_ts ON paper_live_snapshots(ts_unix)",
+  // Per-match picks posted by the owner's coding chat. One row per match;
+  // the bot reads fresh rows and deletes a row after it opens the bet.
+  "CREATE TABLE IF NOT EXISTS chat_picks (event_ticker TEXT PRIMARY KEY, player TEXT NOT NULL, strategy TEXT, exit_policy TEXT, confidence REAL, reason TEXT, created_at TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS elo (player_key TEXT NOT NULL, player TEXT NOT NULL, tour TEXT NOT NULL, rating REAL NOT NULL, matches INTEGER NOT NULL DEFAULT 0, updated_at TEXT, PRIMARY KEY (player_key, tour))",
   "CREATE TABLE IF NOT EXISTS settled_events (event_ticker TEXT PRIMARY KEY, winner TEXT, loser TEXT, settled_at TEXT)",
   "CREATE TABLE IF NOT EXISTS seed_series (ticker TEXT PRIMARY KEY, ts INTEGER NOT NULL, since TEXT)",

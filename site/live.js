@@ -7,6 +7,7 @@
 import {
   ANALYST_RULE,
   ANALYST_AI_MAX_CALLS,
+  CHAT_PICK_TTL_MIN,
   CONTEXT_HISTORY_DAYS,
   CYCLE_LOCK_SECONDS,
   CYCLE_SECONDS,
@@ -83,7 +84,7 @@ import {
 import { surfaceFor, tournamentFromRules } from "./context.js";
 import { groupEvents } from "./feed.js";
 import { analyzeLiveMatch } from "./analyst.js";
-import { aiAnalyzeLiveMatch, aiAnalystConfig } from "./ai_analyst.js";
+import { aiAnalyzeLiveMatch, aiAnalystConfig, applyChatPick } from "./ai_analyst.js";
 import { gameRolloverTrigger } from "./game_rollover.js";
 import { budgetLeft, getJson, MAX_CALLS, resetCalls, setOutboundReserve } from "./kalshi.js";
 import { annotateLive, fetchLiveMatches, isLiveStatus, kalshiLiveRow, liveBetReady, seriesHasLiveWindow } from "./livefeed.js";
@@ -613,7 +614,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   await env.DB.batch([...cacheWrites, settingStatement(env, "bot_state", JSON.stringify(next))]);
 
   // Everything the cycle reads, in one more batch.
-  const [seedRows, betRows, predRows, settledRows, balanceRows, paperAddonRows] = await many(env, [
+  const [seedRows, betRows, predRows, settledRows, balanceRows, paperAddonRows, chatPickRows] = await many(env, [
     ["SELECT ticker, ts, since, cursor FROM seed_series", []],
     ["SELECT * FROM bets ORDER BY id", []],
     [
@@ -623,6 +624,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     ["SELECT event_ticker FROM settled_events", []],
     ["SELECT balance FROM ledger ORDER BY id DESC LIMIT 1", []],
     ["SELECT * FROM paper_addons ORDER BY id", []],
+    ["SELECT event_ticker, player, strategy, exit_policy, confidence, reason, created_at FROM chat_picks", []],
   ]);
 
   const writes = [];
@@ -641,6 +643,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   const paperAddonByEvent = new Map(
     (paperAddonRows || []).map((row) => [`${row.rule}|${row.event_ticker}`, row])
   );
+  const chatPickByEvent = new Map((chatPickRows || []).map((row) => [row.event_ticker, row]));
   // Fit the skill tilt on every resolved prediction. The prior shrinks the
   // weight toward zero, so a noisy sample cannot create a large made-up edge.
   const skillFit = fitSkillWeight(predRows);
@@ -2455,9 +2458,11 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   let analystOpened = 0;
   let analystLive = 0;
   let analystNoCash = 0;
+  let analystChatUsed = 0;
   const analystAiOn = Boolean(aiAnalystConfig(env));
   let analystAiCalls = 0;
   {
+    const chatCutoff = now * 1000 - CHAT_PICK_TTL_MIN * 60000;
     const openNowCount = betRows.filter((bet) => bet.status === "open").length;
     const analystCapacity = Math.max(0, MAX_OPEN_BETS - openNowCount);
     const notes = [];
@@ -2473,17 +2478,29 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
         (swingWatcher && swingWatcher.status === "watching" ? swingWatcher : null) ||
         (rollWatcher && rollWatcher.status === "watching" ? rollWatcher : null);
       let result = null;
-      if (analystAiOn && analystAiCalls < ANALYST_AI_MAX_CALLS) {
+      const chatPick = chatPickByEvent.get(eventTicker);
+      const chatPickAt = chatPick ? Date.parse(String(chatPick.created_at || "")) : NaN;
+      if (chatPick && Number.isFinite(chatPickAt) && chatPickAt >= chatCutoff) {
+        const quant = analyzeLiveMatch(rows, { liveBetReady, nowMs: now * 1000, favRef });
+        const chatResult = quant
+          ? applyChatPick(rows, chatPick, quant, { liveBetReady, nowMs: now * 1000, favRef })
+          : null;
+        if (chatResult && chatResult.bet) {
+          result = chatResult;
+          analystChatUsed += 1;
+        }
+      }
+      if (!result && analystAiOn && analystAiCalls < ANALYST_AI_MAX_CALLS) {
         analystAiCalls += 1;
         result = await aiAnalyzeLiveMatch(rows, { liveBetReady, nowMs: now * 1000, favRef, env });
-      } else {
-        result = analyzeLiveMatch(rows, { liveBetReady, nowMs: now * 1000, favRef });
       }
+      if (!result) result = analyzeLiveMatch(rows, { liveBetReady, nowMs: now * 1000, favRef });
       if (!result) continue;
       const { bet: cand, analysis } = result;
       notes.push(
         `${analysis.player || analysis.event_title}: ${analysis.strategy} @ ${analysis.ask_cents}c, ` +
-          `model ${(analysis.model_prob * 100).toFixed(1)}%, edge ${analysis.edge >= 0 ? "+" : ""}${(analysis.edge * 100).toFixed(1)}c`
+          `model ${(analysis.model_prob * 100).toFixed(1)}%, edge ${analysis.edge >= 0 ? "+" : ""}${(analysis.edge * 100).toFixed(1)}c` +
+          `${analysis.source === "chat" ? " [chat]" : analysis.source === "ai" ? " [ai]" : ""}`
       );
       if (!cand) continue;
       if (analystOpened >= analystCapacity) continue;
@@ -2530,10 +2547,13 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
           eventKey: betEventKey(cand.ticker, 1),
         })
       );
+      if (analysis.source === "chat") {
+        writes.push(env.DB.prepare("DELETE FROM chat_picks WHERE event_ticker = ?").bind(eventTicker));
+      }
       addLog(
         "bet",
         `ANALYST BET ${title}: ${cand.side.toUpperCase()} ${cand.contracts}x ${cand.player} @ ${cand.price_cents}c | ` +
-          `${cand.strategy} edge ${cand.edge >= 0 ? "+" : ""}${(cand.edge * 100).toFixed(1)}c, ` +
+          `${analysis.source === "chat" ? "chat " : analysis.source === "ai" ? "ai " : ""}${cand.strategy} edge ${cand.edge >= 0 ? "+" : ""}${(cand.edge * 100).toFixed(1)}c, ` +
           `model ${(cand.model_prob * 100).toFixed(1)}% (score ${(cand.score_prob * 100).toFixed(1)}%, tilt ${cand.strength_tilt >= 0 ? "+" : ""}${(cand.strength_tilt * 100).toFixed(1)}%), spread ${cand.spread}c | ` +
           `${cand.exit_policy === "take_profit_40c" ? `take profit +${PAPER_SWING_TAKE_PROFIT_CENTS}c else settle` : "hold to settlement"} | balance $${balance.toFixed(2)}`
       );
@@ -2563,9 +2583,14 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
       liveEvents.add(cand.event_ticker);
       analystOpened += 1;
     }
+    writes.push(
+      env.DB.prepare("DELETE FROM chat_picks WHERE created_at < ?").bind(
+        new Date(now * 1000 - 24 * 3600 * 1000).toISOString()
+      )
+    );
     addLog(
       "info",
-      `ANALYST live ${analystLive} | opened ${analystOpened} | no cash ${analystNoCash} | AI ${analystAiOn ? `on (${analystAiCalls})` : "off"} | ${notes.slice(0, 4).join(" ; ")}`
+      `ANALYST live ${analystLive} | opened ${analystOpened} | no cash ${analystNoCash} | chat ${analystChatUsed} | AI ${analystAiOn ? `on (${analystAiCalls})` : "off"} | ${notes.slice(0, 4).join(" ; ")}`
     );
   }
 
