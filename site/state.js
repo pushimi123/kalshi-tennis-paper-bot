@@ -440,8 +440,8 @@ export async function buildState(env, data) {
     }
   }
 
-  // BTC 15-minute bets: model chance (spot vs strike) against the market
-  // de-vig chance saved as score_prob. Kept apart from the tennis analyst.
+  // BTC 15-minute bets: market chance at entry is saved as model_prob and
+  // score_prob. Kept apart from the tennis analyst.
   const btcBets = bets.filter((bet) => isBtcBet(bet));
   const btcStrategyMap = new Map();
   for (const bet of btcBets) {

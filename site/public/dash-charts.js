@@ -141,15 +141,15 @@ export function renderAnalystLearning(calibration, strategies, tilts) {
       : "");
 }
 
-// BTC 15-minute learning: model chance (spot vs strike) against the market
-// de-vig chance, plus results per side.
+// BTC 15-minute learning: market chance at entry against the real win rate,
+// plus results per strategy.
 export function renderBtcLearning(strategies, calibration) {
   const box = $("btcLearning");
   if (!box) return;
   const strat = strategies || [];
   const cal = calibration || [];
   if (!strat.length && !cal.length) {
-    box.innerHTML = `<div class="cal-empty">BTC 15-minute learning appears after BTC paper bets settle. It shows the model chance (BTC spot vs strike) and the market chance, plus results per side.</div>`;
+    box.innerHTML = `<div class="cal-empty">BTC 15-minute learning appears after BTC paper bets settle. It shows the market chance at entry and the real win rate, plus results per strategy.</div>`;
     return;
   }
   const pct = (value) => (value === null || value === undefined ? "n/a" : fmtPct(Number(value), 0));
@@ -188,7 +188,7 @@ export function renderBtcLearning(strategies, calibration) {
     )
     .join("");
   box.innerHTML =
-    `<div class="learning-sub">BTC 15-minute bets: bar = model (BTC spot vs strike), thin line = market de-vig, white line = real win rate.</div>` +
+    `<div class="learning-sub">BTC 15-minute bets: bar = market chance at entry, thin line = market chance, white line = real win rate.</div>` +
     (bars ? `<div class="calibration">${bars}</div>` : "") +
     (stratRows
       ? `<div class="learning-sub">BTC 15-minute results (settled bets)</div><div class="table-wrap"><table>

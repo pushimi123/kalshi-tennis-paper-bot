@@ -428,27 +428,36 @@ the close is at least the strike (a tie counts as YES). Trading runs around the
 clock. The taker fee is the same quadratic formula (7% × p × (1−p) per
 contract, rounded up to a cent), about 2c at 50c and 1c at 90c.
 
-Research (Dec 14-21 2026, 602 settled markets with 1-minute candles):
+Research (full sample: 6,017 settled windows, 19 Oct-21 Dec 2026, 1-minute
+Kalshi quotes and Coinbase BTC-USD candles):
 
 - The market is liquid and close to fair. Buying YES at the ask at a random
-  minute and holding to settlement lost about 3-4c per contract after the
-  spread and fee (for example, 51c average ask, 48.6% win rate).
-- A simple BTC spot vs strike model with 1-minute realised volatility was
-  slightly worse than the market price (Brier 0.196 vs 0.190 with 10 minutes
-  left), so the market already reflects spot and order flow.
-- Buying the side the spot model calls cheap only when the edge after fee is
-  at least 3c gave about 55-62 paper trades a day in the sample, with results
-  that moved a lot by day (about +$14 over the 7 days). That is noise, not a
-  proven edge.
+  minute and holding to settlement lost about 2-5c per contract after the
+  spread and fee.
+- The spot vs strike model with realised volatility was slightly worse than
+  the market mid (Brier 0.1660 vs 0.1634). The old rule (buy the best model
+  edge of at least 3c) placed 5,045 bets and lost 1.79% after fees; it lost
+  6.87% on the last 40% of the sample. Lowering the threshold to 0-2c did not
+  make it profitable.
+- Late entry worked better than entry at the open. In the last 2-3 minutes,
+  buying YES when the market mid was at least 92c and the ask was at most 95c
+  gave 352 bets, 96.6% wins, +$17.02 on $662.98 staked (+2.57% ROI after
+  fees), t=2.52. The first third (Oct 19-Nov 9) made +3.54%, the second
+  (Nov 9-30) +2.45% and the third (Nov 30-Dec 21) +1.71%. A 1c worse fill
+  still gave +1.51%. Losses are rare (12 of 352) but large compared with the
+  gain on a win: about -$1.89 against +$0.12 at a 94c ask. The sample is only
+  nine weeks, so this is a forward paper test, not a proven edge.
 
-The bot runs this as a forward paper test (`btc15m_spot_edge_v1`): one bet per
-window, max 4 open; asks 5-95c, spread 4c or less, at least 2 minutes left;
-whole contracts worth at least $1; entry only when the spot model edge after
-the real fee is at least 3c. `model_prob` is the model chance of the chosen
-side and `score_prob` is the market de-vig chance of that side. Settlement uses
+The bot runs this as a forward paper test (`btc15m_late_favorite_v2`): one bet
+per window, max 4 open; entry only around the last 2-3 minutes (1.5-3.1 minutes
+left so the minute tick catches both checks); ask 5-95c, market mid at least
+92c, spread 4c or less; whole contracts worth at least $1. The stake target is
+10% of available cash (about $2 at $20, $10 at $100), so bet size grows with
+the bankroll. The side is always YES and every bet holds to settlement. `model_prob` and
+`score_prob` both hold the market mid chance of YES at entry. Settlement uses
 the normal open-bet sweep, and the result feeds the BTC learning stats. The
-sources are the Kalshi open market, the Coinbase BTC-USD ticker and 1-minute
-candles (cached 15 minutes).
+source is the Kalshi open market; the bot no longer reads Coinbase spot or
+candles for entry.
 
 ## Dashboard
 
@@ -483,9 +492,9 @@ the live price board is `site/public/board.html`.
   only, not for the win chance check. `/api/state` returns `analyst_calibration`,
   `strategy_stats`, `tilt_buckets` and `learning.analyst_samples`,
   `learning.analyst_brier`, `learning.analyst_score_brier`.
-- BTC 15-minute learning: calibration of settled KXBTC15M bets (model chance from
-  BTC spot vs strike against the market de-vig chance and the real win rate),
-  results per side (`btc_spot_edge_yes`, `btc_spot_edge_no`) with profit and ROI.
+- BTC 15-minute learning: calibration of settled KXBTC15M bets (market chance
+  at entry against the real win rate), results per strategy (`btc_late_fav_yes`,
+  plus old `btc_spot_edge_yes` / `btc_spot_edge_no` rows) with profit and ROI.
   BTC bets are kept apart from the tennis analyst stats. `/api/state` returns
   `btc_stats`, `btc_calibration` and `learning.btc_samples`, `learning.btc_brier`,
   `learning.btc_market_brier`.
