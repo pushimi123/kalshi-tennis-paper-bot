@@ -1,15 +1,12 @@
-// Exit rules for open paper bets: the cents a holder gets for selling now, and
-// whether a stop loss or a take profit sells the bet before the result.
+// Exit rules for open paper bets. New rules hold every bet to settlement: no
+// stop loss, take profit, trailing stop or early sale. The one exception is
+// the paper live favourite-dip rule: it takes profit at +40c, else holds to
+// settlement. No stop loss and no time exit. exitCents is kept for the legacy
+// close path (old bets with no model version).
 import {
-  HOLD_EDGE,
-  LIVE_TAKE_PROFIT_RETURN,
-  LIVE_TRAILING_GIVEBACK,
-  LIVE_TRAILING_START,
-  STOP_LOSS_RETURN,
-  TAKE_PROFIT_MIN,
-  TAKE_PROFIT_RETURN,
-  TRAILING_GIVEBACK,
-  TRAILING_START,
+  PAPER_SWING_MAX_SPREAD,
+  PAPER_SWING_TAKE_PROFIT_CENTS,
+  isPaperSwingRule,
 } from "./config.js";
 import { round } from "./db.js";
 
@@ -22,54 +19,103 @@ export function exitCents(bet, row) {
   return round(100 - row.ask, 2);
 }
 
-// Hold while the model still sees an edge. Sell on a stop loss, a hard
-// trailing stop after a good profit, a take profit when the edge has gone, or
-// a momentum take profit when price momentum and the edge have both gone.
-//
-// The bet remembers its previous exit price (last_cents) and its best exit
-// price since entry (peak_cents), so momentum and the trail need no history.
-export function exitDecision(bet, row, modelProb) {
+// Every open bet holds to settlement. The function still reports the current
+// mark, value, P&L and edge for the dashboard and tests.
+export function exitDecision(bet, row, modelProb, nowSeconds = Date.now() / 1000) {
+  if (isPaperSwingRule(bet.model_version)) {
+    return swingExitDecision(bet, row, nowSeconds);
+  }
   const cents = exitCents(bet, row);
   const stake = Number(bet.cost) + Number(bet.fee);
   const contracts = Number(bet.contracts);
-  if (cents === null || cents <= 0) return { sell: false, reason: "no price", cents: null, pnl: 0, ret: 0, lastCents: bet.last_cents ?? null, peakCents: bet.peak_cents ?? null };
+  if (cents === null || cents <= 0) {
+    return {
+      sell: false,
+      reason: "holding to settlement",
+      cents: null,
+      pnl: 0,
+      ret: 0,
+      lastCents: bet.last_cents ?? null,
+      peakCents: bet.peak_cents ?? null,
+    };
+  }
   const entryCents = Number(bet.price) * 100;
-  const previous = bet.last_cents === null || bet.last_cents === undefined ? cents : Number(bet.last_cents);
   const peakCents = Math.max(Number(bet.peak_cents) || 0, entryCents, cents);
-  const momentum = round(cents - previous, 2);
   const value = round((contracts * cents) / 100, 4);
   const pnl = round(value - stake, 4);
   const ret = stake ? round(pnl / stake, 4) : 0;
   const peakValue = round((contracts * peakCents) / 100, 4);
   const peakRet = stake ? round((peakValue - stake) / stake, 4) : 0;
-  // A live bet is sold sooner: live prices swing fast on breaks and sets, so
-  // the take profit and the trail sit closer to the entry.
-  const live = Boolean(Number(bet.is_live || 0));
-  const takeProfit = live ? LIVE_TAKE_PROFIT_RETURN : TAKE_PROFIT_RETURN;
-  const trailStart = live ? LIVE_TRAILING_START : TRAILING_START;
-  const trailGiveback = live ? LIVE_TRAILING_GIVEBACK : TRAILING_GIVEBACK;
   const edgeNow =
     modelProb === null || modelProb === undefined
       ? null
       : bet.side === "yes"
         ? round(modelProb - cents / 100, 4)
         : round(1 - modelProb - cents / 100, 4);
-  const base = { cents, value, pnl, ret, edgeNow, momentum, peakCents, peakRet, lastCents: cents, live };
-  if (ret <= -STOP_LOSS_RETURN) return { ...base, sell: true, reason: "stop loss" };
-  // Hard trailing stop: armed once the position was up trailStart, then sells
-  // when the return falls trailGiveback from its peak.
-  if (peakRet >= trailStart && ret <= peakRet - trailGiveback) {
-    return { ...base, sell: true, reason: "trailing stop" };
+  return {
+    sell: false,
+    reason: "holding to settlement",
+    cents,
+    value,
+    pnl,
+    ret,
+    edgeNow,
+    momentum: 0,
+    peakCents,
+    peakRet,
+    lastCents: cents,
+    live: Boolean(Number(bet.is_live || 0)),
+  };
+}
+
+// Paper live favourite-dip exit: take profit when the exit bid is entry + 40c,
+// else hold to settlement. Take profit needs a valid quote (two-sided, spread
+// 5c or less). No stop loss and no time exit: the backtest shows a stop loss
+// cuts the edge and a time exit loses the recovery. If the quote is missing or
+// wide, the trade stays open and tries again.
+export function swingExitDecision(bet, row, nowSeconds = Date.now() / 1000) {
+  const cents = exitCents(bet, row);
+  const stake = Number(bet.cost) + Number(bet.fee);
+  const contracts = Number(bet.contracts);
+  if (cents === null || cents <= 0) {
+    return {
+      sell: false,
+      reason: "waiting for swing exit quote",
+      cents: null,
+      pnl: 0,
+      ret: 0,
+      lastCents: bet.last_cents ?? null,
+      peakCents: bet.peak_cents ?? null,
+    };
   }
-  const edgeGone = edgeNow !== null && edgeNow < HOLD_EDGE;
-  if (ret >= takeProfit && edgeGone) {
-    return { ...base, sell: true, reason: "take profit" };
-  }
-  // Momentum take profit: in profit, price is falling (momentum < 0) and the
-  // model no longer sees an edge.
-  if (ret >= TAKE_PROFIT_MIN && edgeGone && momentum < 0) {
-    return { ...base, sell: true, reason: "take profit (momentum)" };
-  }
-  const holding = edgeNow !== null && edgeNow >= HOLD_EDGE ? "holding, model still sees value" : "holding";
-  return { ...base, sell: false, reason: holding };
+  const entryCents = Number(bet.price) * 100;
+  const peakCents = Math.max(Number(bet.peak_cents) || 0, entryCents, cents);
+  const value = round((contracts * cents) / 100, 4);
+  const pnl = round(value - stake, 4);
+  const ret = stake ? round(pnl / stake, 4) : 0;
+  const bid = Number(row && row.bid);
+  const ask = Number(row && row.ask);
+  const spread = ask - bid;
+  const quoteReady = bid > 0 && ask > 0 && Number.isFinite(spread) && spread <= PAPER_SWING_MAX_SPREAD;
+  const takeProfit = quoteReady && cents >= entryCents + PAPER_SWING_TAKE_PROFIT_CENTS;
+  const sell = takeProfit;
+  const reason = takeProfit
+    ? `swing take profit +${PAPER_SWING_TAKE_PROFIT_CENTS}c`
+    : quoteReady
+      ? "swing hold to settlement"
+      : "swing waiting for spread";
+  return {
+    sell,
+    reason,
+    cents,
+    value,
+    pnl,
+    ret,
+    edgeNow: null,
+    momentum: 0,
+    peakCents,
+    peakRet: stake ? round(((contracts * peakCents) / 100 - stake) / stake, 4) : 0,
+    lastCents: cents,
+    live: Boolean(Number(bet.is_live || 0)),
+  };
 }

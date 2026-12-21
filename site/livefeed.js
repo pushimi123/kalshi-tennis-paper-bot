@@ -1,35 +1,55 @@
 // Live match state for in-play betting.
 //
-// Kalshi prices move during a match, but the Kalshi API does not say whether a
-// match has started. Two sources mark a match live:
-//  1. The optional Live Tennis API (LIVETENNIS_API_KEY) gives live status and
-//     the score line. The free plan allows 100 calls a day, so the Worker caches
-//     the answer for LIVE_FEED_TTL seconds.
-//  2. Without a key, the expected end of the market gives a clock window: a
-//     match is in the live window from LIVE_WINDOW_MINUTES before its expected
-//     end until LIVE_GRACE_MINUTES after it.
+// Kalshi gives live tennis status and scores through milestones and live data:
+//   GET /events?with_milestones=true returns one milestone per match.
+//   GET /live_data/batch returns the score, serve, advantage and match status.
+// The clock window (expected end) remains the fallback when live data is not
+// there, and the optional Live Tennis API key is a last fallback.
 import {
   LIVE_GRACE_MINUTES,
   LIVE_MAX_MINUTES_AFTER,
+  LIVE_MAX_PRICE_AGE_SECONDS,
+  LIVE_STARTED_MIN_MINUTES,
   LIVE_WINDOW_MINUTES,
 } from "./config.js";
 import { round } from "./db.js";
+import { noteOutbound, outboundLeft } from "./kalshi.js";
 import { playerKey } from "./pricing.js";
 
 export const LIVE_API_BASE = "https://api.livetennisapi.com/api/public/v1";
 
-// Is the match in its live window? A score feed can keep a long match live up
-// to LIVE_MAX_MINUTES_AFTER past its expected end.
-export function liveWindow(closeTime, nowSeconds, feedLive = false) {
+// Kalshi tennis milestones use short codes: SCH = scheduled, P = in progress,
+// CO = completed. Live data entries use details.status "started" and
+// widget_status "live". Accept all of these spellings.
+const LIVE_STATUSES = new Set(["live", "in_progress", "inprogress", "p", "started"]);
+const DONE_STATUSES = new Set(["finished", "closed", "ended", "completed", "final", "co", "cancelled", "canceled"]);
+const NOT_STARTED_STATUSES = new Set(["not_started", "scheduled", "sch", "upcoming", "pre_match"]);
+
+// True for any status spelling that means the match is in play.
+export function isLiveStatus(value) {
+  return LIVE_STATUSES.has(String(value || "").toLowerCase());
+}
+
+// Is the match in its live window? A live score source can keep a long match
+// live up to LIVE_MAX_MINUTES_AFTER past its expected end. A known start time
+// keeps a match that has not started out of the live window.
+export function liveWindow(closeTime, nowSeconds, feedLive = false, startTime = null) {
   const end = Date.parse(closeTime || "");
-  if (!Number.isFinite(end)) return { live: false, minutes: null, source: null };
+  if (!Number.isFinite(end)) return { live: false, minutes: null, source: null, starts_in: null };
   const minutes = (end - nowSeconds * 1000) / 60000;
-  const clock = minutes <= LIVE_WINDOW_MINUTES && minutes >= -LIVE_GRACE_MINUTES;
+  const start = Date.parse(startTime || "");
+  const startsIn = Number.isFinite(start) ? (start - nowSeconds * 1000) / 60000 : null;
+  const started = startsIn === null || startsIn <= 5;
+  const startedEnough = startsIn !== null && startsIn <= -Number(LIVE_STARTED_MIN_MINUTES || 5);
+  const clock = minutes <= LIVE_WINDOW_MINUTES && minutes >= -LIVE_GRACE_MINUTES && started;
   const score = Boolean(feedLive) && minutes >= -LIVE_MAX_MINUTES_AFTER;
   return {
     live: clock || score,
     minutes: round(minutes, 1),
-    source: score ? "score" : clock ? "window" : null,
+    starts_in: startsIn === null ? null : round(startsIn, 1),
+    // A known start time that passed at least 5 min ago plus an active match
+    // market is the fallback live proof when no score feed is available.
+    source: score ? "score" : clock ? (startedEnough ? "started" : "window") : null,
   };
 }
 
@@ -79,6 +99,7 @@ export function compactLiveMatch(row) {
           sets: score.sets ?? null,
           games: score.games ?? null,
           points: score.points ?? null,
+          tiebreak: score.tiebreak ?? null,
           server: score.server ?? null,
         }
       : null,
@@ -87,6 +108,8 @@ export function compactLiveMatch(row) {
 }
 
 export async function fetchLiveMatches(apiKey) {
+  if (outboundLeft() < 1) throw new Error("Too many subrequests: live tennis skipped");
+  noteOutbound(1);
   const res = await fetch(`${LIVE_API_BASE}/matches?status=live&limit=200`, {
     headers: {
       Accept: "application/json",
@@ -120,6 +143,97 @@ export function indexLiveFeed(rows) {
   return map;
 }
 
+// Keep only the live match stats the board shows, so cached rows stay small.
+const LIVE_STAT_FIELDS = [
+  "aces",
+  "double_faults",
+  "first_serve_successful",
+  "first_serve_points_won",
+  "second_serve_successful",
+  "second_serve_points_won",
+  "service_points_won",
+  "service_points_lost",
+  "points_won",
+  "breakpoints_won",
+  "total_breakpoints",
+  "games_won",
+  "service_games_won",
+  "max_points_in_a_row",
+  "tiebreaks_won",
+];
+
+export function compactLiveStats(stats) {
+  if (!stats || typeof stats !== "object") return null;
+  const out = {};
+  let any = false;
+  for (const field of LIVE_STAT_FIELDS) {
+    const value = Number(stats[field]);
+    if (Number.isFinite(value)) {
+      out[field] = value;
+      any = true;
+    }
+  }
+  return any ? out : null;
+}
+
+// One Kalshi live_data entry -> the compact row shape used by the board.
+// Competitor IDs come from the market custom strike and the milestone.
+export function kalshiLiveRow(entry, namesById = new Map(), milestone = null) {
+  if (!entry) return null;
+  const details = entry.details || {};
+  const msDetails = (milestone && milestone.details) || {};
+  const c1 = details.competitor1_id || msDetails.first_competitor_id || null;
+  const c2 = details.competitor2_id || msDetails.second_competitor_id || null;
+  const parts = String((milestone && milestone.title) || "").split(" vs ");
+  const p1 = (c1 && namesById.get(c1)) || (parts[0] && parts[0].trim()) || null;
+  const p2 = (c2 && namesById.get(c2)) || (parts[1] && parts[1].trim()) || null;
+  if (!p1 || !p2) return null;
+  const rounds1 = Array.isArray(details.competitor1_round_scores) ? details.competitor1_round_scores : [];
+  const rounds2 = Array.isArray(details.competitor2_round_scores) ? details.competitor2_round_scores : [];
+  const games1 = rounds1.map((item) => Number(item.score ?? 0));
+  const games2 = rounds2.map((item) => Number(item.score ?? 0));
+  const last1 = rounds1[rounds1.length - 1] || {};
+  const last2 = rounds2[rounds2.length - 1] || {};
+  const hasTiebreak = last1.tiebreak_score !== undefined || last2.tiebreak_score !== undefined;
+  const tiebreak = hasTiebreak
+    ? [Number(last1.tiebreak_score ?? 0), Number(last2.tiebreak_score ?? 0)]
+    : null;
+  const server = details.server && details.server === c1 ? 1 : details.server && details.server === c2 ? 2 : null;
+  const advantage = details.advantage && details.advantage === c1 ? 1 : details.advantage && details.advantage === c2 ? 2 : null;
+  const setsRaw = [details.competitor1_overall_score, details.competitor2_overall_score];
+  const sets = setsRaw.every((value) => value !== undefined && value !== null && value !== "" && Number.isFinite(Number(value)))
+    ? setsRaw.map((value) => Number(value))
+    : null;
+  const pointsRaw = [details.competitor1_current_round_score, details.competitor2_current_round_score];
+  const pointsValid = pointsRaw.every((value) => value !== undefined && value !== null && value !== "" && Number.isFinite(Number(value)));
+  const points = pointsValid ? pointsRaw.map((value) => Number(value)) : null;
+  const showPoints = Boolean(points && (points[0] > 0 || points[1] > 0 || advantage));
+  const stats1 = compactLiveStats(details.competitor1_statistics);
+  const stats2 = compactLiveStats(details.competitor2_statistics);
+  const score = games1.length || games2.length || showPoints
+    ? {
+        sets,
+        games: games1.length || games2.length ? [games1, games2] : null,
+        points: showPoints ? points : null,
+        tiebreak,
+        server,
+      }
+    : null;
+  return {
+    id: entry.milestone_id || (milestone && milestone.id) || null,
+    status: details.status || details.widget_status || msDetails.status || null,
+    match_status: details.match_status || null,
+    p1,
+    p2,
+    score,
+    advantage,
+    stats: stats1 || stats2 ? { p1: stats1, p2: stats2 } : null,
+    round: msDetails.round || null,
+    tournament: msDetails.tournament_name || null,
+    best_of: msDetails.best_of ?? null,
+  };
+}
+
 function setLine(own, other) {
   if (!Array.isArray(own) || !Array.isArray(other)) return "";
   const length = Math.max(own.length, other.length);
@@ -147,6 +261,11 @@ export function liveScoreText(feed, player) {
     const other = p1IsMe ? score.sets[1] : score.sets[0];
     line = `sets ${own}-${other}`;
   }
+  if (Array.isArray(score.tiebreak) && score.tiebreak.length >= 2) {
+    const own = p1IsMe ? score.tiebreak[0] : score.tiebreak[1];
+    const other = p1IsMe ? score.tiebreak[1] : score.tiebreak[0];
+    line += ` (tb ${own}-${other})`;
+  }
   if (Array.isArray(score.points) && score.points.length >= 2) {
     const own = p1IsMe ? score.points[0] : score.points[1];
     const other = p1IsMe ? score.points[1] : score.points[0];
@@ -156,56 +275,150 @@ export function liveScoreText(feed, player) {
     const serving = p1IsMe ? score.server === 1 : score.server === 2;
     if (serving) line += " · serve";
   }
-  return line.trim().slice(0, 40);
+  if (feed.advantage === 1 || feed.advantage === 2) {
+    const hasAdvantage = p1IsMe ? feed.advantage === 1 : feed.advantage === 2;
+    if (hasAdvantage) line += " · adv";
+  }
+  return line.trim().slice(0, 48);
+}
+
+// The compact live stats for one player, from the Kalshi live data row.
+export function liveStatsFor(feed, player) {
+  if (!feed || !feed.stats) return null;
+  const p1IsMe = nameSig(feed.p1) === nameSig(player);
+  return p1IsMe ? feed.stats.p1 || null : feed.stats.p2 || null;
 }
 
 // Mark every match row live or not, and attach the score line when available.
-export function annotateLive(rows, feedRows, nowSeconds) {
+// Kalshi live data by event ticker is the primary source; the external score
+// feed and the clock window are the fallbacks.
+export function annotateLive(rows, feedRows, nowSeconds, kalshiByEvent = null) {
   const index = indexLiveFeed(feedRows || []);
   const byEvent = new Map();
   for (const row of rows || []) {
     row.live = false;
     row.live_source = null;
     row.live_score = null;
+    row.live_stats = null;
+    row.live_state = null;
+    row.match_status = null;
     const key = row.event_ticker || `${row.player}|${row.close_time}`;
     if (!byEvent.has(key)) byEvent.set(key, []);
     byEvent.get(key).push(row);
   }
   let liveEvents = 0;
   let scoreEvents = 0;
-  for (const [, group] of byEvent) {
+  let kalshiEvents = 0;
+  for (const [eventKey, group] of byEvent) {
     const names = [...new Set(group.map((row) => row.player).filter(Boolean))];
-    const feed = names.length >= 2 ? index.get(pairKey(names[0], names[1])) || null : null;
-    const feedLive = Boolean(feed && (!feed.status || feed.status === "live"));
-    if (feedLive) scoreEvents += 1;
+    const external = names.length >= 2 ? index.get(pairKey(names[0], names[1])) || null : null;
+    const kalshi = kalshiByEvent ? kalshiByEvent.get(eventKey) || null : null;
+    const externalStatus = String((external && external.status) || "").toLowerCase();
+    const externalLive = Boolean(external && (!external.status || LIVE_STATUSES.has(externalStatus)));
+    const milestoneStatus = String(
+      (group.find((row) => row.milestone_status) || {}).milestone_status || ""
+    ).toLowerCase();
+    const milestoneLive = LIVE_STATUSES.has(milestoneStatus);
+    const milestoneDone = DONE_STATUSES.has(milestoneStatus);
+    const kalshiStatus = String((kalshi && kalshi.status) || "").toLowerCase();
+    const kalshiLive = Boolean(kalshi && LIVE_STATUSES.has(kalshiStatus));
+    const kalshiDone = Boolean(kalshi && DONE_STATUSES.has(kalshiStatus));
+    const feedLive = kalshiLive || milestoneLive || externalLive;
+    // Kalshi live data also carries the score while the status is "started",
+    // so use it whenever it has started and is not finished, even if the match
+    // is only live through the milestone, the start time or the clock window.
+    // "not_started" rows carry empty 0-0 scores and zeroed stats, so skip them.
+    const kalshiNotStarted =
+      NOT_STARTED_STATUSES.has(kalshiStatus) || String((kalshi && kalshi.match_status) || "").toLowerCase() === "not_started";
+    const kalshiScoreRow = kalshi && !kalshiDone && !kalshiNotStarted ? kalshi : null;
+    const scoreRow = kalshiScoreRow || (externalLive ? external : null);
+    if (kalshiLive) kalshiEvents += 1;
+    let groupHasScore = false;
     let anyLive = false;
     for (const row of group) {
-      const state = liveWindow(row.close_time, nowSeconds, feedLive);
-      row.live = state.live;
-      row.live_source = state.live ? state.source : null;
-      row.live_score = state.live && state.source === "score" && feed ? liveScoreText(feed, row.player) || null : null;
-      row.minutes_to_end = state.minutes;
+      let live = false;
+      let source = null;
+      if (kalshiDone || (milestoneDone && !kalshiLive && !externalLive)) {
+        live = false;
+      } else if (kalshiLive || milestoneLive) {
+        live = true;
+        source = kalshiLive ? "kalshi" : "milestone";
+      } else {
+        const state = liveWindow(row.close_time, nowSeconds, feedLive, row.start_time || null);
+        live = state.live;
+        source = state.live ? (externalLive ? "score" : state.source) : null;
+        row.minutes_to_end = state.minutes;
+        row.starts_in = state.starts_in;
+      }
+      if (row.minutes_to_end === undefined) {
+        const end = Date.parse(row.close_time || "");
+        row.minutes_to_end = Number.isFinite(end) ? round((end - nowSeconds * 1000) / 60000, 1) : null;
+      }
+      row.live = live;
+      row.live_source = source;
+      row.live_score = live && scoreRow ? liveScoreText(scoreRow, row.player) || null : null;
+      row.live_stats = live && kalshiScoreRow ? liveStatsFor(kalshiScoreRow, row.player) : null;
+      row.match_status = live && kalshi ? kalshi.match_status || null : null;
+      // Full score and serve stats for the paper snapshot logger. The score
+      // orientation follows p1 and p2, so the logger can map both prices.
+      row.live_state =
+        live && scoreRow
+          ? {
+              p1: scoreRow.p1 || null,
+              p2: scoreRow.p2 || null,
+              score: scoreRow.score || null,
+              advantage: scoreRow.advantage ?? null,
+              stats: scoreRow.stats || null,
+              match_status: scoreRow.match_status || null,
+              best_of: scoreRow.best_of ?? null,
+            }
+          : null;
+      if (row.live_score || row.live_stats) groupHasScore = true;
       if (row.live) anyLive = true;
     }
     if (anyLive) liveEvents += 1;
+    if (groupHasScore) scoreEvents += 1;
   }
   const liveRows = (rows || []).filter((row) => row.live);
   return {
     live_markets: liveRows.length,
     live_events: liveEvents,
     score_events: scoreEvents,
+    kalshi_events: kalshiEvents,
     live_series: new Set(liveRows.map((row) => row.series).filter(Boolean)).size,
   };
+}
+
+// Confirmed live sources come from a real score, Kalshi match status, or a
+// start time that passed at least 5 minutes ago while the market is active.
+// The clock window alone (no start time) only means the match may be in play.
+const LIVE_CONFIRMED_SOURCES = new Set(["kalshi", "score", "milestone", "started"]);
+
+// A live bet needs two things: a confirmed live source (not the clock window)
+// and a series price that is fresh. A missing age is never treated as fresh.
+export function liveBetReady(row, maxAgeSeconds = LIVE_MAX_PRICE_AGE_SECONDS) {
+  if (!row || !row.live) return false;
+  const source = String(row.live_source || "").toLowerCase();
+  if (!LIVE_CONFIRMED_SOURCES.has(source)) return false;
+  const rawAge = row.series_age ?? row._age;
+  if (rawAge === null || rawAge === undefined || rawAge === "") return false;
+  const age = Number(rawAge);
+  if (!Number.isFinite(age) || age < 0) return false;
+  return age <= Number(maxAgeSeconds);
 }
 
 // True when a cached series has a match in the live window, so it should be
 // refreshed every minute instead of every three minutes.
 export function seriesHasLiveWindow(markets, nowSeconds) {
   for (const market of markets || []) {
+    const status = String(market._milestone_status || "").toLowerCase();
+    if (LIVE_STATUSES.has(status)) return true;
     const end = Date.parse(market.expected_expiration_time || market.close_time || "");
     if (!Number.isFinite(end)) continue;
     const minutes = (end - nowSeconds * 1000) / 60000;
-    if (minutes <= LIVE_WINDOW_MINUTES && minutes >= -LIVE_GRACE_MINUTES) return true;
+    const start = Date.parse(market._start_time || "");
+    const started = !Number.isFinite(start) || nowSeconds * 1000 >= start - 5 * 60000;
+    if (minutes <= LIVE_WINDOW_MINUTES && minutes >= -LIVE_GRACE_MINUTES && started) return true;
   }
   return false;
 }

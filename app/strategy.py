@@ -1,4 +1,4 @@
-"""Bet selection: model probability against the live Kalshi price, quarter Kelly sizing.
+"""Bet selection: model probability against the live Kalshi price, high-conviction half Kelly sizing.
 
 ``evaluate_market`` takes a priced row from ``app.pricing.event_rows`` so the
 engine and the dashboard always read the same bid, ask and mid.
@@ -42,11 +42,20 @@ def evaluate_market(row: dict, model_prob: float, equity: float) -> dict | None:
         price = ask / 100.0
         if not (config.MIN_PRICE <= price <= config.MAX_PRICE):
             continue
-        edge = prob - price
+        # Conviction filter: only the side the model gives 65% or more, and no
+        # coin-flip prices from 40c to 55c.
+        if prob < config.MIN_MODEL_PROB:
+            continue
+        if config.SKIP_PRICE_MIN <= price <= config.SKIP_PRICE_MAX:
+            continue
+        # Kalshi takes a fee on every fill (0.07 * p * (1 - p) per contract).
+        # Only the edge left after that fee counts.
+        fee_rate = config.FEE_RATE * price * (1.0 - price)
+        edge = prob - price - fee_rate
         if edge < config.MIN_EDGE:
             continue
         if best is None or edge > best["edge"]:
-            kelly = (prob - price) / (1.0 - price)
+            kelly = max(edge, 0.0) / (1.0 - price)
             stake = equity * min(max(kelly, 0.0) * config.KELLY_FRACTION, config.MAX_STAKE_FRACTION)
             stake = min(stake, equity)
             contracts = int(stake / price) if price > 0 else 1

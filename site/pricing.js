@@ -79,7 +79,18 @@ export function quote(market) {
     // end, so the live window and the settlement sweep see the real time.
     close_time: market.expected_expiration_time || market.close_time || null,
     // The tournament name sits in the rules text: it gives the court surface.
-    tournament: tournamentFromRules(market.rules_primary || market.rules || ""),
+    // Cached rows store the parsed name to keep the cache small.
+    tournament: market._tournament_name || tournamentFromRules(market.rules_primary || market.rules || ""),
+    // Kalshi event milestones and structured targets.
+    start_time: market._start_time || market.occurrence_datetime || null,
+    milestone_id: market._milestone_id || null,
+    milestone_status: market._milestone_status || null,
+    round: market._round || null,
+    competition: market._competition || null,
+    milestone_tournament: market._tournament || null,
+    competitor_id: market._competitor_id || (market.custom_strike && market.custom_strike.tennis_competitor) || null,
+    bid_size: Math.round(Number(market.yes_bid_size_fp) || 0),
+    ask_size: Math.round(Number(market.yes_ask_size_fp) || 0),
   };
 }
 

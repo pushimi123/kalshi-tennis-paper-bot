@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Tennis Paper Bot</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%23c9f45c'/%3E%3Cpath d='M4 10c7 4 8 14 4 22M28 10c-7 4-8 14-4 22' stroke='%230b0f0d' stroke-width='2' fill='none'/%3E%3C/svg%3E" />
-<link rel="stylesheet" href="/dash.css?v=5" />
+<link rel="stylesheet" href="/dash.css?v=7" />
 </head>
 <body>
 <header class="topbar">
@@ -45,6 +45,8 @@
       <div class="card-head"><h2>Learning</h2><span class="muted" id="brierText">—</span></div>
       <div id="calibration" class="calibration"></div>
       <div class="learning-foot" id="learningFoot">—</div>
+      <div id="analystLearning" class="analyst-learning"></div>
+      <div id="btcLearning" class="analyst-learning"></div>
     </article>
   </section>
 
@@ -68,6 +70,16 @@
     <div class="empty" id="matchEmpty" hidden></div>
   </section>
 
+  <section class="card" id="liveStatsCard">
+    <div class="card-head">
+      <h2>Live match stats</h2>
+      <span class="muted" id="liveStatsMeta">loading…</span>
+    </div>
+    <p class="fineprint">Live points inside the score pill, plus aces, double faults, first and second serve, service points won, break points and total points from Kalshi live data. Only in-play matches with live data show here.</p>
+    <div class="table-wrap scroll"><table id="liveStats"></table></div>
+    <div class="empty" id="liveStatsEmpty" hidden>No live match stats yet. Stats appear when Kalshi has live data for a match in play.</div>
+  </section>
+
   <section class="card">
     <div class="card-head">
       <h2>Model vs market</h2>
@@ -75,6 +87,29 @@
     </div>
     <div class="table-wrap"><table id="watchlist"></table></div>
     <div class="empty" id="watchEmpty" hidden></div>
+  </section>
+
+  <section class="card" id="matchupCard">
+    <div class="card-head">
+      <h2>Match data</h2>
+      <span class="muted" id="matchupMeta">loading…</span>
+    </div>
+    <p class="fineprint">Both players side by side: ranking, ranking points, age, height, hand, surface and career win-loss, last 10 results, rest days, matches in the last 14 days, serve points won, first serve in, break points saved, games per match, live score, head-to-head, model price and the signals that moved the model.</p>
+    <div class="table-wrap scroll"><table id="matchups"></table></div>
+    <div class="empty" id="matchupEmpty" hidden>
+      No match comparison yet. The bot builds it from the archive statistics, player profiles, news and live score.
+    </div>
+  </section>
+
+  <section class="card" id="newsCard">
+    <div class="card-head">
+      <h2>Player news</h2>
+      <span class="muted" id="newsMeta">loading…</span>
+    </div>
+    <ul class="log" id="newsList"></ul>
+    <div class="empty" id="newsEmpty" hidden>
+      No player headlines yet. The bot reads three free tennis news feeds every 30 minutes.
+    </div>
   </section>
 
   <section class="card" id="extraCard">
@@ -105,17 +140,23 @@
   <section class="card">
     <div class="card-head"><h2>How the bot decides</h2></div>
     <div class="rules">
-      <div><span class="rule-num">1</span><p>Player strength comes from Kalshi tournament-winner prices, then from an Elo rating built from every match that resolves. Court surface, recent form, fatigue, head-to-head and injury news adjust that strength by a small capped amount.</p></div>
-      <div><span class="rule-num">2</span><p>The model starts from the market price and adds a small, fitted skill tilt (at most 12c away from the market).</p></div>
-      <div><span class="rule-num">3</span><p>The bot buys YES or NO when the net edge after the Kalshi fee is at least 5c. Live bets need at least 6c of edge.</p></div>
-      <div><span class="rule-num">4</span><p>Stake is quarter Kelly, capped at 5% of equity for pre-match bets and 4% for live bets. It settles each bet from the Kalshi result and records everything.</p></div>
-      <div><span class="rule-num">5</span><p>Bets can open at any time before a match starts, and while it is live. Live betting opens 3.5h before the expected match end and closes 30 min after it. A live score feed marks in-play matches when its key is set.</p></div>
-      <div><span class="rule-num">6</span><p>It holds a bet while the model still sees value. It sells at +25% once that edge is gone (+15% for live bets), trails from +20% (+12% live), and stops a bet out at −60%. A live bet can open on a match that already has a position, to hedge or to trade a price swing.</p></div>
+      <div><span class="rule-num">1</span><p>Player strength comes from Kalshi tournament-winner prices, then from an Elo rating built from every match that resolves. Court surface, recent form, surface serve numbers, fatigue, head-to-head and injury news adjust that strength by a small capped amount. Each match also shows a full comparison of both players from the archive, news feeds and live score.</p></div>
+      <div><span class="rule-num">2</span><p>The model starts from the market price and adds a small, fitted skill tilt (at most 2c away from the market).</p></div>
+      <div><span class="rule-num">3</span><p>Pre-match, the bot buys YES or NO only on a favorite priced 70c to 90c, when the model gives that side at least 60% and the net edge after the Kalshi fee is at least -2c. It skips doubles and ITF singles that lack archive history for both players.</p></div>
+      <div><span class="rule-num">4</span><p>Stake is 1 contract per bet, or 2 contracts on the most confident bets: model probability 85%+ and edge after fee not negative. At most 100 bets are open at once (25 live), with one live bet per match. A live bet can open on a match that already has a pre-match bet. Pre-match bets leave $5 cash free for live bets. It settles each bet from the Kalshi result and records everything. Separate paper-only logs test extra rules without placing a bet or touching the ledger. New loggers track pre-match underdogs priced 20-45c with a strong surface or recent form, and a live score model that turns the score into a win chance and logs value when the edge after fee is at least 2c next to a Set 1 winner logger for ATP Challenger (spread 5c or less, 1 paper contract).</p></div>
+      <div><span class="rule-num">5</span><p>Pre-match bets open until the match starts. Live betting buys YES on a confirmed live single at 70c+ mid, ask at most 95c, spread at most 12c, a fresh price and an edge after fee of at least -3c, at 1 contract (2 contracts when the model gives 85%+ and the edge after fee is not negative). Live matches are checked first. A match can hold one pre-match bet and one live bet. Kalshi milestones and live data mark in-play matches and show the score, sets, current points, server, match stats and live player stats. The optional Live Tennis API key is only a fallback score source.</p></div>
+      <div><span class="rule-num">6</span><p>Every current bet holds to settlement: no stop loss, take profit, trailing stop or early sale. Old bets with no model version are the only ones the bot closes early, at the live bid (or voided with the stake returned). Early-exit policies (take profit, model drop, hold only when 80%+ sure) are tested offline on paper data before any rule change. It records closing line value for pre-match bets.</p></div>
+      <div><span class="rule-num">7</span><p>Per-match analyst (main ledger): every live singles match gets one in-play bet. Before entry the bot analyses the match with all data it has: live score and serve, form, win rate, surface, rank, head-to-head, fatigue, the frozen pre-match favourite and the live bid, ask and spread. When Kalshi has no live score yet (common in ITF and Challenger), it uses the two live mid prices as the market prior, tilted by the same match data. It builds a win chance for both players and picks the best strategy for that match: favourite_dip_swing, favourite_hold, leader_hold, comeback_value or best_price_fallback. No fixed entry bands. One live bet per match in whole contracts worth at least $1 cash, ask 5-95c, spread 10c or less.</p></div>
+      <div><span class="rule-num">8</span><p>AI analyst (optional; on when the site secret ANALYST_AI_KEY is set): the bot sends each live match and its statistics to a chat model and asks for the best player, strategy and exit. Invalid or failed answers fall back to the statistical analyst. The AI answer still follows the same safety limits: live quote fresh and confirmed, ask 5-95c, spread 10c or less, one bet per match, minimum $1 cash in whole contracts. Cash and a 100 open-bet cap limit how many matches can be bet at once.</p></div>
+      <div><span class="rule-num">9</span><p>Chat analyst: the owner's coding chat can post a pick for a live match into the chat_picks table. A fresh chat pick (15 minutes old or less) is used first. The bot then checks the same safety limits before it bets: live quote fresh and confirmed, ask 5-95c, spread 10c or less, one bet per match, minimum $1 cash in whole contracts. If no fresh chat pick exists, the bot uses the AI model when its key is set, else the statistical analyst.</p></div>
+      <div><span class="rule-num">10</span><p>BTC 15-minute paper analyst (KXBTC15M): each 15-minute window asks if the 60-second average BTC price before the close is at least the average before the open (the strike). The bot reads the open window and the Coinbase BTC-USD spot price, builds a fair chance from spot vs strike and the 1-minute realised volatility, and buys YES or NO only when the edge after the real fee is at least 3c. Price 5-95c, spread 4c or less, at least 2 minutes left, whole contracts worth at least $1, one bet per window, max 4 open. It records the model chance and the market de-vig chance, then settles from the Kalshi result.</p></div>
     </div>
     <p class="fineprint" id="paramsLine"></p>
     <div class="downloads">
       <a href="/api/export/bets.csv">bets.csv</a>
       <a href="/api/export/predictions.csv">predictions.csv</a>
+      <a href="/api/export/paper_addons.csv">paper_addons.csv</a>
+
       <a href="/api/live">live feed</a>
       <a href="/api/health">health</a>
       <a href="/board.html">live board</a>
@@ -126,6 +167,6 @@
 <footer>
   <span>Paper trading only. No guarantee of winning. Past results do not predict future results.</span>
 </footer>
-<script type="module" src="/dash.js?v=7"></script>
+<script type="module" src="/dash.js?v=18"></script>
 </body>
 </html>

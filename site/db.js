@@ -6,14 +6,32 @@
 // package is needed. Without the secret the code falls back to the D1 binding
 // (env.DB), which the local engine test uses as a node:sqlite stand-in.
 import { LOG_KEEP, STARTING_BANKROLL } from "./config.js";
+import { noteOutbound, outboundLeft } from "./kalshi.js";
 
 // One statement per entry: D1 runs these as a batch, and D1 exec() does not take
 // a schema that spans several lines.
 export const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
-  "CREATE TABLE IF NOT EXISTS ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, kind TEXT NOT NULL, amount REAL NOT NULL, balance REAL NOT NULL, note TEXT)",
-  "CREATE TABLE IF NOT EXISTS bets (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, event_ticker TEXT NOT NULL, market_ticker TEXT NOT NULL UNIQUE, tour TEXT, event_title TEXT, player TEXT, side TEXT NOT NULL, price REAL NOT NULL, contracts REAL NOT NULL, cost REAL NOT NULL, fee REAL NOT NULL DEFAULT 0, model_prob REAL, edge REAL, status TEXT NOT NULL DEFAULT 'open', payout REAL, pnl REAL, settled_at TEXT, last_cents REAL, peak_cents REAL, model_version TEXT, is_live INTEGER NOT NULL DEFAULT 0)",
-  "CREATE TABLE IF NOT EXISTS predictions (market_ticker TEXT PRIMARY KEY, event_ticker TEXT NOT NULL, tour TEXT, event_title TEXT, player TEXT, opponent TEXT, side_skill_diff REAL, model_prob REAL, market_price REAL, market_prob REAL, is_live INTEGER NOT NULL DEFAULT 0, close_time TEXT, updated_at TEXT, outcome INTEGER, resolved_at TEXT)",
+  "CREATE TABLE IF NOT EXISTS ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, kind TEXT NOT NULL, amount REAL NOT NULL, balance REAL NOT NULL, note TEXT, event_key TEXT)",
+  "CREATE TABLE IF NOT EXISTS bets (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, event_ticker TEXT NOT NULL, market_ticker TEXT NOT NULL, tour TEXT, event_title TEXT, player TEXT, side TEXT NOT NULL, price REAL NOT NULL, contracts REAL NOT NULL, cost REAL NOT NULL, fee REAL NOT NULL DEFAULT 0, model_prob REAL, edge REAL, status TEXT NOT NULL DEFAULT 'open', payout REAL, pnl REAL, settled_at TEXT, last_cents REAL, peak_cents REAL, model_version TEXT, is_live INTEGER NOT NULL DEFAULT 0, close_cents REAL, strategy TEXT, score_prob REAL, strength_tilt REAL)",
+  "CREATE UNIQUE INDEX IF NOT EXISTS idx_bets_market_live ON bets(market_ticker, is_live)",
+  "CREATE TABLE IF NOT EXISTS predictions (market_ticker TEXT PRIMARY KEY, event_ticker TEXT NOT NULL, tour TEXT, event_title TEXT, player TEXT, opponent TEXT, side_skill_diff REAL, model_prob REAL, market_price REAL, market_prob REAL, is_live INTEGER NOT NULL DEFAULT 0, close_time TEXT, updated_at TEXT, outcome REAL, resolved_at TEXT)",
+  // Paper-mode log. One row per rule and match; records the pre-match
+  // reference, the logged paper entry (trigger fields), the model probability
+  // when known, and the 1-contract paper result. It is separate from bets and
+  // the ledger. Rule live_addon_30m_70_79_d10 watches a 70-79c favorite and
+  // logs the first live drop; rule prematch_fav_ask_50_74 logs a pre-match
+  // favorite whose YES ask is 50-74c.
+  "CREATE TABLE IF NOT EXISTS paper_addons (id INTEGER PRIMARY KEY AUTOINCREMENT, rule TEXT NOT NULL, event_ticker TEXT NOT NULL, market_ticker TEXT NOT NULL, tour TEXT, event_title TEXT, player TEXT, side TEXT NOT NULL DEFAULT 'yes', pre_mid REAL NOT NULL, pre_ask REAL, start_time TEXT, recorded_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'watching', trigger_at TEXT, trigger_ts INTEGER, trigger_minute INTEGER, trigger_bid REAL, trigger_ask REAL, trigger_mid REAL, trigger_age INTEGER, fee REAL, outcome REAL, win REAL, pnl REAL, model_prob REAL, ev REAL, settled_at TEXT, UNIQUE(rule, event_ticker))",
+  "CREATE INDEX IF NOT EXISTS idx_paper_addons_status ON paper_addons(status)",
+  // Paper-only live score snapshots (ATP Challenger). One row per live match
+  // per cycle: score, serve stats and both live match prices. Separate from
+  // bets and the ledger.
+  "CREATE TABLE IF NOT EXISTS paper_live_snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, ts_unix INTEGER NOT NULL, event_ticker TEXT NOT NULL, tour TEXT, series TEXT, event_title TEXT, start_time TEXT, minute INTEGER, match_status TEXT, live_source TEXT, p1 TEXT, p2 TEXT, sets TEXT, games TEXT, points TEXT, tiebreak TEXT, server INTEGER, advantage INTEGER, stats_p1 TEXT, stats_p2 TEXT, p1_bid REAL, p1_ask REAL, p1_mid REAL, p1_last REAL, p2_bid REAL, p2_ask REAL, p2_mid REAL, p2_last REAL, price_age INTEGER, live_score TEXT, UNIQUE(event_ticker, ts_unix))",
+  "CREATE INDEX IF NOT EXISTS idx_paper_live_snapshots_ts ON paper_live_snapshots(ts_unix)",
+  // Per-match picks posted by the owner's coding chat. One row per match;
+  // the bot reads fresh rows and deletes a row after it opens the bet.
+  "CREATE TABLE IF NOT EXISTS chat_picks (event_ticker TEXT PRIMARY KEY, player TEXT NOT NULL, strategy TEXT, exit_policy TEXT, confidence REAL, reason TEXT, created_at TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS elo (player_key TEXT NOT NULL, player TEXT NOT NULL, tour TEXT NOT NULL, rating REAL NOT NULL, matches INTEGER NOT NULL DEFAULT 0, updated_at TEXT, PRIMARY KEY (player_key, tour))",
   "CREATE TABLE IF NOT EXISTS settled_events (event_ticker TEXT PRIMARY KEY, winner TEXT, loser TEXT, settled_at TEXT)",
   "CREATE TABLE IF NOT EXISTS seed_series (ticker TEXT PRIMARY KEY, ts INTEGER NOT NULL, since TEXT)",
@@ -29,6 +47,11 @@ export const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS player_recent (player_key TEXT NOT NULL, tour TEXT NOT NULL, day TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY (player_key, tour, day))",
   "CREATE TABLE IF NOT EXISTS h2h (a_key TEXT NOT NULL, b_key TEXT NOT NULL, tour TEXT NOT NULL, a_wins INTEGER NOT NULL DEFAULT 0, b_wins INTEGER NOT NULL DEFAULT 0, updated_at TEXT, PRIMARY KEY (a_key, b_key, tour))",
   "CREATE TABLE IF NOT EXISTS player_news (player_key TEXT NOT NULL, tour TEXT NOT NULL, kind TEXT NOT NULL, headline TEXT NOT NULL, link TEXT, ts TEXT NOT NULL, PRIMARY KEY (player_key, tour, headline))",
+  // Per-season, per-surface match statistics from the archive, and per-season
+  // head-to-head. The primary key includes the season (and surface), so a file
+  // can be read again without doubling the counts.
+  "CREATE TABLE IF NOT EXISTS player_stats (player_key TEXT NOT NULL, tour TEXT NOT NULL, season INTEGER NOT NULL, surface TEXT NOT NULL, matches INTEGER NOT NULL DEFAULT 0, wins INTEGER NOT NULL DEFAULT 0, aces INTEGER NOT NULL DEFAULT 0, df INTEGER NOT NULL DEFAULT 0, svpt INTEGER NOT NULL DEFAULT 0, first_in INTEGER NOT NULL DEFAULT 0, first_won INTEGER NOT NULL DEFAULT 0, second_won INTEGER NOT NULL DEFAULT 0, ret_won INTEGER NOT NULL DEFAULT 0, ret_pt INTEGER NOT NULL DEFAULT 0, sv_games INTEGER NOT NULL DEFAULT 0, bp_saved INTEGER NOT NULL DEFAULT 0, bp_faced INTEGER NOT NULL DEFAULT 0, minutes INTEGER NOT NULL DEFAULT 0, timed INTEGER NOT NULL DEFAULT 0, sets_played INTEGER NOT NULL DEFAULT 0, games INTEGER NOT NULL DEFAULT 0, straight INTEGER NOT NULL DEFAULT 0, deciders INTEGER NOT NULL DEFAULT 0, updated_at TEXT, PRIMARY KEY (player_key, tour, season, surface))",
+  "CREATE TABLE IF NOT EXISTS h2h_season (a_key TEXT NOT NULL, b_key TEXT NOT NULL, tour TEXT NOT NULL, season INTEGER NOT NULL, a_wins INTEGER NOT NULL DEFAULT 0, b_wins INTEGER NOT NULL DEFAULT 0, updated_at TEXT, PRIMARY KEY (a_key, b_key, tour, season))",
 ];
 
 export const round = (value, digits = 4) => Math.round(value * 10 ** digits) / 10 ** digits;
@@ -137,7 +160,9 @@ class PgDatabase {
   }
 
   async send(body) {
+    if (outboundLeft() < 1) throw new Error("Too many subrequests: database send skipped");
     pgSends += 1;
+    noteOutbound(1);
     const size = JSON.stringify(body).length;
     const label = body.queries
       ? `txn(${body.queries.length},${Math.round(size / 1024)}k) ${body.queries[0].query.slice(0, 26)}`
@@ -210,6 +235,29 @@ class PgDatabase {
   }
 }
 
+// Count the Postgres HTTP sends for one batch under the same split rules as
+// PgDatabase.batch. Callers use it to check the outbound budget before they
+// start a multi-batch write.
+export function postgresBatchSendCount(env, statements = []) {
+  if (!env || !env.DB || env.DB.kind !== "postgres") return 0;
+  let sends = 0;
+  let count = 0;
+  let bytes = 0;
+  for (const statement of statements) {
+    const entry = { query: toPostgres(statement.text), params: cleanParams(statement.args) };
+    const size = JSON.stringify(entry).length;
+    if (count && (count >= PG_BATCH_STATEMENTS || bytes + size > PG_BATCH_BYTES)) {
+      sends += 1;
+      count = 0;
+      bytes = 0;
+    }
+    count += 1;
+    bytes += size;
+  }
+  if (count) sends += 1;
+  return sends;
+}
+
 const pgInstances = new Map();
 
 export function pgDb(connectionString) {
@@ -272,7 +320,28 @@ export async function ensureSchema(env) {
     statements.push(env.DB.prepare("ALTER TABLE bets ADD COLUMN IF NOT EXISTS model_version TEXT"));
     statements.push(env.DB.prepare("ALTER TABLE predictions ADD COLUMN IF NOT EXISTS market_prob REAL"));
     statements.push(env.DB.prepare("ALTER TABLE bets ADD COLUMN IF NOT EXISTS is_live INTEGER NOT NULL DEFAULT 0"));
+    statements.push(env.DB.prepare("ALTER TABLE bets ADD COLUMN IF NOT EXISTS close_cents REAL"));
+    statements.push(env.DB.prepare("ALTER TABLE bets ADD COLUMN IF NOT EXISTS strategy TEXT"));
+    statements.push(env.DB.prepare("ALTER TABLE bets ADD COLUMN IF NOT EXISTS score_prob REAL"));
+    statements.push(env.DB.prepare("ALTER TABLE bets ADD COLUMN IF NOT EXISTS strength_tilt REAL"));
+    // A match can hold one pre-match bet and one live bet, so the market ticker
+    // is unique per live flag, not on its own.
+    statements.push(env.DB.prepare("ALTER TABLE bets DROP CONSTRAINT IF EXISTS bets_market_ticker_key"));
     statements.push(env.DB.prepare("ALTER TABLE predictions ADD COLUMN IF NOT EXISTS is_live INTEGER NOT NULL DEFAULT 0"));
+    // A partial (scalar) settlement gives a fractional outcome from 0 to 1, so
+    // the old integer column must become a decimal one.
+    statements.push(env.DB.prepare("ALTER TABLE predictions ALTER COLUMN outcome TYPE DOUBLE PRECISION"));
+    // One ledger row per event: bet placement and each closing credit have a
+    // stable key, so a retried or overlapping write cannot add a second row.
+    statements.push(env.DB.prepare("ALTER TABLE ledger ADD COLUMN IF NOT EXISTS event_key TEXT"));
+    statements.push(env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_event_key ON ledger(event_key)"));
+    statements.push(env.DB.prepare("ALTER TABLE player_meta ADD COLUMN IF NOT EXISTS country TEXT"));
+    statements.push(env.DB.prepare("ALTER TABLE player_meta ADD COLUMN IF NOT EXISTS rank_points INTEGER"));
+    statements.push(env.DB.prepare("ALTER TABLE player_news ADD COLUMN IF NOT EXISTS player TEXT"));
+    statements.push(env.DB.prepare("ALTER TABLE player_stats ADD COLUMN IF NOT EXISTS ret_won INTEGER NOT NULL DEFAULT 0"));
+    statements.push(env.DB.prepare("ALTER TABLE player_stats ADD COLUMN IF NOT EXISTS ret_pt INTEGER NOT NULL DEFAULT 0"));
+    statements.push(env.DB.prepare("ALTER TABLE paper_addons ADD COLUMN IF NOT EXISTS model_prob REAL"));
+    statements.push(env.DB.prepare("ALTER TABLE paper_addons ADD COLUMN IF NOT EXISTS ev REAL"));
   }
   await env.DB.batch(statements);
   if (!isPg) {
@@ -283,13 +352,32 @@ export async function ensureSchema(env) {
       "ALTER TABLE bets ADD COLUMN model_version TEXT",
       "ALTER TABLE predictions ADD COLUMN market_prob REAL",
       "ALTER TABLE bets ADD COLUMN is_live INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE bets ADD COLUMN close_cents REAL",
+      "ALTER TABLE bets ADD COLUMN strategy TEXT",
+      "ALTER TABLE bets ADD COLUMN score_prob REAL",
+      "ALTER TABLE bets ADD COLUMN strength_tilt REAL",
       "ALTER TABLE predictions ADD COLUMN is_live INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE ledger ADD COLUMN event_key TEXT",
+      "ALTER TABLE player_meta ADD COLUMN country TEXT",
+      "ALTER TABLE player_meta ADD COLUMN rank_points INTEGER",
+      "ALTER TABLE player_news ADD COLUMN player TEXT",
+      "ALTER TABLE player_stats ADD COLUMN ret_won INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE player_stats ADD COLUMN ret_pt INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE paper_addons ADD COLUMN model_prob REAL",
+      "ALTER TABLE paper_addons ADD COLUMN ev REAL",
     ]) {
       try {
         await env.DB.prepare(text).run();
       } catch {
         // The column is already there.
       }
+    }
+  }
+  if (!isPg) {
+    try {
+      await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_event_key ON ledger(event_key)").run();
+    } catch {
+      // The index is already there.
     }
   }
   schemaDb = env.DB;
@@ -346,6 +434,47 @@ export async function setSetting(env, key, value) {
   await settingStatement(env, key, value).run();
 }
 
+// --- atomic cycle lock ------------------------------------------------------
+// One settings row holds the lease end in Unix seconds. The UPDATE checks the
+// old value in the same statement; the INSERT handles the first run. Both are
+// atomic in SQLite and Postgres, so only one request can hold the cycle.
+export async function acquireCycleLock(env, nowSeconds, leaseSeconds) {
+  const now = Math.floor(Number(nowSeconds) || 0);
+  const until = String(now + Math.max(1, Math.floor(Number(leaseSeconds) || 0)));
+  const updated = await run(
+    env,
+    "UPDATE settings SET value = ? WHERE key = 'cycle_lock' AND CAST(value AS INTEGER) <= ?",
+    [until, now]
+  );
+  if (Number(updated.meta && updated.meta.changes) > 0) return until;
+  const inserted = await run(
+    env,
+    "INSERT OR IGNORE INTO settings(key, value) VALUES ('cycle_lock', ?)",
+    [until]
+  );
+  if (Number(inserted.meta && inserted.meta.changes) > 0) return until;
+  return null;
+}
+
+// Release only our own lease. A stale owner cannot clear a newer lock.
+export function releaseCycleLockStatement(env, token) {
+  return env.DB.prepare("UPDATE settings SET value = '0' WHERE key = 'cycle_lock' AND value = ?").bind(String(token));
+}
+
+export async function releaseCycleLock(env, token) {
+  if (token === null || token === undefined) return false;
+  const result = await releaseCycleLockStatement(env, token).run();
+  return Number(result.meta && result.meta.changes) > 0;
+}
+
+// One ledger insert with a stable event key. A duplicate key is ignored, so a
+// retried write cannot change the cash balance a second time.
+export function ledgerStatement(env, { ts, kind, amount, balance, note, eventKey }) {
+  return env.DB.prepare(
+    "INSERT OR IGNORE INTO ledger(ts, kind, amount, balance, note, event_key) VALUES (?, ?, ?, ?, ?, ?)"
+  ).bind(ts, kind, amount, balance, note, eventKey);
+}
+
 // A log line as a prepared statement. On Postgres the insert and the prune are
 // one statement, so it costs one round trip even when it joins a batch.
 export function logStatement(env, level, message, stamp) {
@@ -375,4 +504,135 @@ export async function cashBalance(env) {
 export async function realizedPnl(env) {
   const row = await one(env, "SELECT COALESCE(SUM(pnl), 0) AS s FROM bets WHERE status IN ('settled', 'sold')");
   return row ? Number(row.s) : 0;
+}
+
+// --- paper bankroll reconciliation -----------------------------------------
+// Rebuild the ledger from the bets table. Opening adjustment rows (for
+// example the cash carried over from D1) keep their amounts; every bet gets
+// one debit and every closed bet gets one credit. Duplicate rows disappear and
+// the cash balance matches the actual bets again.
+const CLOSED_STATUSES = new Set(["settled", "sold", "void"]);
+const BET_LEDGER_KINDS = new Set(["bet", "close", "sell", "settle"]);
+
+// Stable ledger key for a bet debit. A pre-match bet and a live bet can share
+// one market ticker, so live bets use a separate key.
+export function betEventKey(marketTicker, isLive) {
+  return Number(isLive || 0) === 1 ? `bet:${marketTicker}:live` : `bet:${marketTicker}`;
+}
+
+export function rebuildLedger({ ledgerRows = [], bets = [], startingBankroll = STARTING_BANKROLL } = {}) {
+  const openingRows = ledgerRows
+    .filter((row) => !BET_LEDGER_KINDS.has(String(row.kind || "")))
+    .slice()
+    .sort((a, b) => Number(a.id) - Number(b.id));
+  let balance = round(Number(startingBankroll) || 0, 4);
+  const rows = [];
+  const usedKeys = new Set();
+  for (const row of openingRows) {
+    const id = Number(row.id);
+    let key = row.event_key || `opening:${id}`;
+    while (usedKeys.has(key)) key = `${key}:${id}`;
+    const amount = round(Number(row.amount) || 0, 4);
+    balance = round(balance + amount, 4);
+    rows.push({
+      ts: row.ts || "",
+      kind: row.kind,
+      amount,
+      balance,
+      note: row.note || null,
+      event_key: key,
+    });
+    usedKeys.add(key);
+  }
+
+  const creditNote = new Map();
+  for (const row of ledgerRows) {
+    if (!BET_LEDGER_KINDS.has(String(row.kind || "")) || row.kind === "bet") continue;
+    const match = /#(\d+)/.exec(String(row.note || ""));
+    if (!match) continue;
+    const id = Number(match[1]);
+    if (!creditNote.has(id)) creditNote.set(id, row.note);
+  }
+
+  const events = [];
+  for (const bet of bets) {
+    const id = Number(bet.id);
+    const stake = round(Number(bet.cost || 0) + Number(bet.fee || 0), 4);
+    events.push({
+      ts: bet.created_at || "",
+      betId: id,
+      order: 0,
+      kind: "bet",
+      amount: round(-stake, 4),
+      note: `${String(bet.side || "").toUpperCase()} ${Number(bet.contracts)}x ${bet.player || ""} @ ${Number(bet.price || 0).toFixed(2)}`,
+      event_key: betEventKey(bet.market_ticker, bet.is_live),
+    });
+    if (!CLOSED_STATUSES.has(String(bet.status || ""))) continue;
+    const payout = round(Number(bet.payout || 0), 4);
+    const kind = bet.status === "settled" ? "settle" : bet.status === "sold" ? "sell" : "close";
+    let note = creditNote.get(id);
+    if (!note) {
+      if (bet.status === "sold") note = `Sold #${id} ${String(bet.side || "").toUpperCase()} ${bet.player || ""}`;
+      else if (bet.status === "void") note = `Voided legacy bet #${id}: stake returned`;
+      else note = `Bet #${id} settled ${String(bet.side || "").toUpperCase()} ${bet.player || ""} payout $${payout.toFixed(2)}`;
+    }
+    events.push({
+      ts: bet.settled_at || bet.created_at || "",
+      betId: id,
+      order: 1,
+      kind,
+      amount: payout,
+      note,
+      event_key: `close:${id}`,
+    });
+  }
+  events.sort((a, b) => String(a.ts).localeCompare(String(b.ts)) || a.betId - b.betId || a.order - b.order);
+  for (const event of events) {
+    if (usedKeys.has(event.event_key)) continue;
+    balance = round(balance + event.amount, 4);
+    rows.push({
+      ts: event.ts,
+      kind: event.kind,
+      amount: event.amount,
+      balance,
+      note: event.note,
+      event_key: event.event_key,
+    });
+    usedKeys.add(event.event_key);
+  }
+  const lastOld = ledgerRows.length ? Number(ledgerRows[ledgerRows.length - 1].balance) : null;
+  return {
+    rows,
+    finalCash: balance,
+    oldRows: ledgerRows.length,
+    newRows: rows.length,
+    oldBalance: Number.isFinite(lastOld) ? round(lastOld, 4) : null,
+  };
+}
+
+// Apply the rebuilt ledger and remove duplicate bankroll snapshots. Run it in
+// dry mode first: reconcileDatabase(env) returns the plan without writing.
+export async function reconcileDatabase(env, { apply = false, stamp = nowIso() } = {}) {
+  await ensureSchema(env);
+  const ledgerRows = await all(env, "SELECT id, ts, kind, amount, balance, note, event_key FROM ledger ORDER BY id");
+  const bets = await all(env, "SELECT * FROM bets ORDER BY id");
+  const plan = rebuildLedger({ ledgerRows, bets });
+  if (!apply) return plan;
+  const statements = [env.DB.prepare("DELETE FROM ledger")];
+  for (const row of plan.rows) {
+    statements.push(
+      env.DB.prepare(
+        "INSERT INTO ledger(ts, kind, amount, balance, note, event_key) VALUES (?, ?, ?, ?, ?, ?)"
+      ).bind(row.ts, row.kind, row.amount, row.balance, row.note, row.event_key)
+    );
+  }
+  statements.push(
+    env.DB.prepare("DELETE FROM snapshots WHERE id NOT IN (SELECT MIN(id) FROM snapshots GROUP BY ts)")
+  );
+  statements.push(settingStatement(env, "ledger_reconciled_at", stamp));
+  const chunk = env.DB.kind === "postgres" ? 800 : 100;
+  for (let start = 0; start < statements.length; start += chunk) {
+    await env.DB.batch(statements.slice(start, start + chunk));
+  }
+  return { ...plan, applied: true, reconciled_at: stamp };
 }
