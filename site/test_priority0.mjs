@@ -72,6 +72,7 @@ import { gulinTrigger, paperAddonResult, prematchFavorite } from "./paper_addons
 import { collectSwingEntries, swingCandidate, swingContracts, swingDiagnostics, swingPreMatchRef } from "./swing.js";
 import { gameRolloverPreMatchRef, gameRolloverTrigger } from "./game_rollover.js";
 import { analyzeLiveMatch, strengthTilt } from "./analyst.js";
+import { buildState } from "./state.js";
 import { aiAnalyzeLiveMatch, applyChatPick } from "./ai_analyst.js";
 import { exitDecision } from "./trading.js";
 import { blendedServePct, liveScorePaperEntry, liveWinProbability, parseLiveScore } from "./winprob.js";
@@ -1479,6 +1480,62 @@ const freshDb = (file) => {
     Boolean(aiFallback && aiFallback.bet) && aiFallback.bet.rule === ANALYST_RULE && aiFallback.bet.ticker === "EM-1" &&
       aiFallback.analysis.strategy === "leader_hold" && aiOff?.bet?.rule === ANALYST_RULE,
     JSON.stringify({ fallback: aiFallback, off: aiOff })
+  );
+}
+
+// ------------------------------------------------ analyst bet learning stats
+{
+  const env = freshDb("/tmp/site-priority0-analyst-learning.db");
+  await ensureSchema(env);
+  const insert = `INSERT INTO bets(created_at, event_ticker, market_ticker, tour, event_title, player, side, price, contracts, cost, fee, model_prob, edge, status, payout, pnl, settled_at, model_version, is_live, strategy, score_prob, strength_tilt)
+    VALUES (?, ?, ?, ?, ?, ?, 'yes', 0.6, 1, 0.6, 0.02, ?, 0.05, ?, ?, ?, ?, 'live_match_analyst_v1', 1, ?, ?, ?)`;
+  const row = (ticker, strategy, model, score, tilt, status, payout, pnl) => [
+    "2026-12-21T00:00:00Z",
+    `E-${ticker}`,
+    ticker,
+    "ATP",
+    "A vs B",
+    "A",
+    model,
+    status,
+    payout,
+    pnl,
+    "2026-12-21T01:00:00Z",
+    strategy,
+    score,
+    tilt,
+  ];
+  // leader_hold with positive tilt: one win, one loss; score-only said 50%, tilt moved it to 54%.
+  await run(env, insert, row("L1", "leader_hold", 0.54, 0.5, 0.04, "settled", 1, 0.38));
+  await run(env, insert, row("L2", "leader_hold", 0.54, 0.5, 0.04, "settled", 0, -0.62));
+  // best_price_fallback with zero tilt: one win.
+  await run(env, insert, row("F1", "best_price_fallback", 0.55, 0.55, 0, "settled", 1, 0.38));
+  // a sold dip swing counts for profit only, not for the win chance check.
+  await run(env, insert, row("D1", "favourite_dip_swing", 0.6, 0.52, 0.08, "sold", 0.95, 0.33));
+  const st = await buildState(env, { counts: {}, matches: [], news: [] });
+  const strat = Object.fromEntries((st.strategy_stats || []).map((item) => [item.strategy, item]));
+  const tilt = Object.fromEntries((st.tilt_buckets || []).map((item) => [item.label, item]));
+  const cal = (st.analyst_calibration || [])[0];
+  const hold = strat.leader_hold;
+  check(
+    "learning stats group analyst bets by strategy with win rate, profit and chance error",
+    Boolean(hold) && hold.n === 2 && hold.wins === 1 && hold.actual === 0.5 && hold.avg_model === 0.54 &&
+      hold.avg_score === 0.5 && hold.avg_tilt === 0.04 && hold.brier_model === 0.2516 && hold.brier_score === 0.25 &&
+      hold.pnl === -0.24 && hold.roi === -0.1935 &&
+      strat.best_price_fallback?.n === 1 && strat.best_price_fallback?.actual === 1 &&
+      strat.favourite_dip_swing?.n === 0 && strat.favourite_dip_swing?.closed === 1 && strat.favourite_dip_swing?.pnl === 0.33,
+    JSON.stringify(st.strategy_stats)
+  );
+  check(
+    "learning stats bucket analyst bets by strength tilt and compare score-only chance with the tilted chance",
+    Boolean(tilt["0 to +5c"]) && tilt["0 to +5c"].n === 2 && tilt["0 to +5c"].avg_tilt === 0.04 &&
+      tilt["0 to +5c"].avg_score === 0.5 && tilt["0 to +5c"].avg_model === 0.54 && tilt["0 to +5c"].actual === 0.5 &&
+      tilt["0"]?.n === 1 && tilt["0"]?.actual === 1 && tilt["+5c or more"]?.closed === 1 &&
+      Boolean(cal) && cal.label === "50-60%" && cal.n === 3 && cal.predicted === 0.5433 &&
+      cal.score_predicted === 0.5167 && cal.actual === 0.6667 &&
+      st.learning.analyst_samples === 3 && st.learning.analyst_brier === 0.2352 &&
+      st.learning.analyst_score_samples === 3 && st.learning.analyst_score_brier === 0.2342,
+    JSON.stringify({ tilt: st.tilt_buckets, cal: st.analyst_calibration, learning: st.learning })
   );
 }
 

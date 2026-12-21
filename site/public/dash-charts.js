@@ -66,3 +66,77 @@ export function renderCalibration(rows) {
     })
     .join("");
 }
+
+// Analyst bet learning: chance calibration, per-strategy results and tilt buckets.
+export function renderAnalystLearning(calibration, strategies, tilts) {
+  const box = $("analystLearning");
+  if (!box) return;
+  const cal = calibration || [];
+  const strat = strategies || [];
+  const tilt = tilts || [];
+  if (!cal.length && !strat.length && !tilt.length) {
+    box.innerHTML = `<div class="cal-empty">Analyst bet learning appears after new analyst bets settle. It shows each strategy and each tilt bucket: score-only chance, tilted model chance, real win rate and profit.</div>`;
+    return;
+  }
+  const pct = (value) => (value === null || value === undefined ? "n/a" : fmtPct(Number(value), 0));
+  const signedPct = (value) =>
+    value === null || value === undefined ? "n/a" : `${Number(value) >= 0 ? "+" : ""}${fmtPct(Number(value), 1)}`;
+  const bars = cal
+    .map((row) => {
+      const model = Math.max(0, Math.min(1, Number(row.predicted)));
+      const actual = Math.max(0, Math.min(1, Number(row.actual)));
+      const score =
+        row.score_predicted === null || row.score_predicted === undefined
+          ? null
+          : Math.max(0, Math.min(1, Number(row.score_predicted)));
+      return `<div class="cal-row">
+        <span class="num">${escapeHtml(row.label)}</span>
+        <div class="bar-track" title="model ${fmtPct(model)} · score only ${score === null ? "n/a" : fmtPct(score)} · actual ${fmtPct(actual)} · n=${row.n}">
+          <div class="bar-fill" style="width:${(model * 100).toFixed(1)}%"></div>
+          ${score === null ? "" : `<div class="bar-score" style="left:${(score * 100).toFixed(1)}%"></div>`}
+          <div class="bar-actual" style="left:${(actual * 100).toFixed(1)}%"></div>
+        </div>
+        <span class="num right">${fmtPct(actual)} · ${row.n}</span>
+      </div>`;
+    })
+    .join("");
+  const stratRows = strat
+    .map(
+      (row) => `<tr>
+        <td>${escapeHtml(row.strategy)}</td>
+        <td class="num">${row.n}</td>
+        <td class="num">${pct(row.avg_score)}</td>
+        <td class="num">${pct(row.avg_model)}</td>
+        <td class="num">${pct(row.actual)}</td>
+        <td class="num">${signedPct(row.roi)}</td>
+        <td class="num">${fmtMoney(Number(row.pnl) || 0)}</td>
+      </tr>`
+    )
+    .join("");
+  const tiltRows = tilt
+    .map(
+      (row) => `<tr>
+        <td>${escapeHtml(row.label)}</td>
+        <td class="num">${row.n}</td>
+        <td class="num">${pct(row.avg_score)}</td>
+        <td class="num">${pct(row.avg_model)}</td>
+        <td class="num">${pct(row.actual)}</td>
+        <td class="num">${fmtMoney(Number(row.pnl) || 0)}</td>
+      </tr>`
+    )
+    .join("");
+  box.innerHTML =
+    (bars
+      ? `<div class="learning-sub">Analyst bet calibration: bar = tilted model, thin line = score only, white line = real win rate.</div><div class="calibration">${bars}</div>`
+      : "") +
+    (stratRows
+      ? `<div class="learning-sub">Strategy results (settled bets)</div><div class="table-wrap"><table>
+          <thead><tr><th>Strategy</th><th class="num">n</th><th class="num">Score</th><th class="num">Model</th><th class="num">Won</th><th class="num">ROI</th><th class="num">P&amp;L</th></tr></thead>
+          <tbody>${stratRows}</tbody></table></div>`
+      : "") +
+    (tiltRows
+      ? `<div class="learning-sub">Tilt results (settled bets)</div><div class="table-wrap"><table>
+          <thead><tr><th>Tilt</th><th class="num">n</th><th class="num">Score</th><th class="num">Model</th><th class="num">Won</th><th class="num">P&amp;L</th></tr></thead>
+          <tbody>${tiltRows}</tbody></table></div>`
+      : "");
+}

@@ -284,6 +284,159 @@ export async function buildState(env, data) {
       actual: round(acc.actual / acc.n, 4),
     }));
 
+  // Analyst bet learning: which strategy and which strength tilt work best.
+  // Only analyst bets carry strategy, score_prob and strength_tilt. Only
+  // settled bets count for the win rate and chance checks; sold bets (early
+  // take-profit exits) count only for profit, not for the win chance check.
+  const analystBets = bets.filter((bet) => bet.strategy);
+  const hasNumber = (value) => value !== null && value !== undefined && Number.isFinite(Number(value));
+  const settledOutcome = (bet) => {
+    if (bet.status !== "settled") return null;
+    const contracts = Number(bet.contracts);
+    const payout = Number(bet.payout);
+    if (!(contracts > 0) || !Number.isFinite(payout)) return null;
+    return Math.min(1, Math.max(0, payout / contracts));
+  };
+  const summarizeBets = (rows) => {
+    let n = 0;
+    let wins = 0;
+    let closed = 0;
+    let staked = 0;
+    let pnl = 0;
+    let actualSum = 0;
+    let modelSum = 0;
+    let modelN = 0;
+    let scoreSum = 0;
+    let scoreN = 0;
+    let tiltSum = 0;
+    let tiltN = 0;
+    let edgeSum = 0;
+    let edgeN = 0;
+    let brierModelSum = 0;
+    let brierScoreSum = 0;
+    for (const bet of rows) {
+      if (closedStatus(bet.status)) {
+        closed += 1;
+        staked += Number(bet.cost) + Number(bet.fee);
+        pnl += Number(bet.pnl) || 0;
+        if (Number(bet.payout) > Number(bet.cost) + Number(bet.fee)) wins += 1;
+      }
+      const outcome = settledOutcome(bet);
+      if (outcome === null) continue;
+      n += 1;
+      actualSum += outcome;
+      if (hasNumber(bet.model_prob)) {
+        const model = Number(bet.model_prob);
+        modelSum += model;
+        modelN += 1;
+        brierModelSum += (model - outcome) * (model - outcome);
+      }
+      if (hasNumber(bet.score_prob)) {
+        const score = Number(bet.score_prob);
+        scoreSum += score;
+        scoreN += 1;
+        brierScoreSum += (score - outcome) * (score - outcome);
+      }
+      if (hasNumber(bet.strength_tilt)) {
+        tiltSum += Number(bet.strength_tilt);
+        tiltN += 1;
+      }
+      if (hasNumber(bet.edge)) {
+        edgeSum += Number(bet.edge);
+        edgeN += 1;
+      }
+    }
+    return {
+      n,
+      closed,
+      wins,
+      win_rate: n ? round(actualSum / n, 4) : null,
+      pnl: round(pnl, 4),
+      staked: round(staked, 4),
+      roi: staked ? round(pnl / staked, 4) : null,
+      actual: n ? round(actualSum / n, 4) : null,
+      avg_model: modelN ? round(modelSum / modelN, 4) : null,
+      avg_score: scoreN ? round(scoreSum / scoreN, 4) : null,
+      avg_tilt: tiltN ? round(tiltSum / tiltN, 4) : null,
+      avg_edge: edgeN ? round(edgeSum / edgeN, 4) : null,
+      brier_model: modelN ? round(brierModelSum / modelN, 4) : null,
+      brier_score: scoreN ? round(brierScoreSum / scoreN, 4) : null,
+    };
+  };
+  const strategyMap = new Map();
+  for (const bet of analystBets) {
+    if (!strategyMap.has(bet.strategy)) strategyMap.set(bet.strategy, []);
+    strategyMap.get(bet.strategy).push(bet);
+  }
+  const strategyStats = [...strategyMap.entries()]
+    .map(([strategy, rows]) => ({ strategy, ...summarizeBets(rows) }))
+    .sort((a, b) => b.n - a.n || b.closed - a.closed || a.strategy.localeCompare(b.strategy));
+
+  // Tilt buckets compare the tilted model chance with the score-only chance:
+  // when the tilt works, the real win rate moves toward the model chance.
+  const tiltLabels = ["≤ -5c", "-5c to 0", "0", "0 to +5c", "+5c or more"];
+  const tiltPick = (tilt) => {
+    if (tilt <= -0.05) return 0;
+    if (tilt < 0) return 1;
+    if (tilt === 0) return 2;
+    if (tilt < 0.05) return 3;
+    return 4;
+  };
+  const tiltRows = [[], [], [], [], []];
+  for (const bet of analystBets) {
+    if (!hasNumber(bet.strength_tilt)) continue;
+    tiltRows[tiltPick(Number(bet.strength_tilt))].push(bet);
+  }
+  const tiltBuckets = tiltRows
+    .map((rows, index) => ({ label: tiltLabels[index], ...summarizeBets(rows) }))
+    .filter((row) => row.closed > 0 || row.n > 0);
+
+  // Analyst bet calibration: tilted model chance, score-only chance and the
+  // real win rate in each model chance bucket.
+  const analystBuckets = new Map();
+  for (const bet of analystBets) {
+    const outcome = settledOutcome(bet);
+    if (outcome === null || !hasNumber(bet.model_prob)) continue;
+    const model = Number(bet.model_prob);
+    const bucket = Math.min(9, Math.max(0, Math.floor(model * 10)));
+    if (!analystBuckets.has(bucket)) analystBuckets.set(bucket, { n: 0, predicted: 0, score: 0, scoreN: 0, actual: 0 });
+    const acc = analystBuckets.get(bucket);
+    acc.n += 1;
+    acc.predicted += model;
+    acc.actual += outcome;
+    if (hasNumber(bet.score_prob)) {
+      acc.score += Number(bet.score_prob);
+      acc.scoreN += 1;
+    }
+  }
+  const analystCalibration = [...analystBuckets.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([bucket, acc]) => ({
+      label: `${bucket * 10}-${bucket * 10 + 10}%`,
+      n: acc.n,
+      predicted: round(acc.predicted / acc.n, 4),
+      score_predicted: acc.scoreN ? round(acc.score / acc.scoreN, 4) : null,
+      actual: round(acc.actual / acc.n, 4),
+    }));
+  let analystModelErr = 0;
+  let analystModelN = 0;
+  let analystScoreErr = 0;
+  let analystScoreN = 0;
+  for (const bet of analystBets) {
+    const outcome = settledOutcome(bet);
+    if (outcome === null) continue;
+    if (hasNumber(bet.model_prob)) {
+      const diff = Number(bet.model_prob) - outcome;
+      analystModelErr += diff * diff;
+      analystModelN += 1;
+    }
+    if (hasNumber(bet.score_prob)) {
+      const diff = Number(bet.score_prob) - outcome;
+      analystScoreErr += diff * diff;
+      analystScoreN += 1;
+    }
+  }
+
   const brierRow = brierRows.length ? brierRows[0] : null;
   const liveBrierRow = liveBrierRows.length ? liveBrierRows[0] : null;
 
@@ -444,6 +597,9 @@ export async function buildState(env, data) {
     })),
     watchlist,
     calibration,
+    analyst_calibration: analystCalibration,
+    strategy_stats: strategyStats,
+    tilt_buckets: tiltBuckets,
     learning: {
       brier: brierRow && brierRow.brier !== null && brierRow.brier !== undefined ? round(Number(brierRow.brier), 4) : null,
       market_brier:
@@ -471,6 +627,10 @@ export async function buildState(env, data) {
       clv_cents: clvCents,
       clv_samples: clvSamples,
       clv_beat: clvBeat,
+      analyst_samples: analystModelN,
+      analyst_brier: analystModelN ? round(analystModelErr / analystModelN, 4) : null,
+      analyst_score_samples: analystScoreN,
+      analyst_score_brier: analystScoreN ? round(analystScoreErr / analystScoreN, 4) : null,
     },
     equity_curve: curve.length
       ? curve.map((row) => ({ ts: row.ts, equity: Number(row.equity) }))

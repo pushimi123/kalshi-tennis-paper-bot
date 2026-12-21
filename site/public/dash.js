@@ -1,6 +1,6 @@
 // Dashboard entry: read /api/state, paint every card, keep it fresh.
 import { $, fmtEdge, fmtMoney, fmtPct, fmtSigned, trendClass } from "./dash-format.js?v=2";
-import { renderCalibration, renderChart } from "./dash-charts.js?v=2";
+import { renderAnalystLearning, renderCalibration, renderChart } from "./dash-charts.js?v=3";
 import { renderContext, renderHistory, renderLog, renderMatchups, renderNews, renderOpenBets, renderWatchlist } from "./dash-tables.js?v=3";
 import { refreshLive, renderStatus } from "./dash-live.js?v=5";
 
@@ -42,6 +42,7 @@ function render(state) {
   renderStatus(state);
   renderChart(state.equity_curve, bank.starting);
   renderCalibration(state.calibration);
+  renderAnalystLearning(state.analyst_calibration, state.strategy_stats, state.tilt_buckets);
   const brier = state.learning.brier;
   const mktBrier = state.learning.market_brier;
   $("brierText").textContent =
@@ -59,10 +60,17 @@ function render(state) {
     ? ` · closing line value ${Number(state.learning.clv_cents) >= 0 ? "+" : ""}${Number(state.learning.clv_cents).toFixed(1)}c ` +
       `over ${state.learning.clv_samples} bets (beat close ${fmtPct(state.learning.clv_beat, 0)})`
     : " · no closing line yet";
+  const analystCalls = state.learning.analyst_samples
+    ? ` · analyst bets: model error ${Number(state.learning.analyst_brier).toFixed(3)} vs score-only ${
+        state.learning.analyst_score_brier === null || state.learning.analyst_score_brier === undefined
+          ? "n/a"
+          : Number(state.learning.analyst_score_brier).toFixed(3)
+      } over ${state.learning.analyst_samples} settled`
+    : " · no settled analyst bets with fields yet";
   $("learningFoot").textContent =
     `Skill weight ${Number(state.learning.skill_weight || 0).toFixed(2)} ` +
     `(raw ${Number(state.learning.skill_raw || 0).toFixed(2)}, t ${Number(state.learning.skill_t || 0).toFixed(2)}, n=${state.learning.fit_n || 0}) · ` +
-    `${state.learning.samples} resolved predictions${liveCalls}${clv} · ${state.learning.rated_players} rated players. ` +
+    `${state.learning.samples} resolved predictions${liveCalls}${clv}${analystCalls} · ${state.learning.rated_players} rated players. ` +
     `White line = observed win rate, bar = model, and the market price is in the tooltip.`;
 
   renderOpenBets(state.open_bets);

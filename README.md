@@ -444,6 +444,14 @@ the live price board is `site/public/board.html`.
 - Calibration bars (model probability vs observed rate, with the market price in the
   tooltip), model Brier score, market Brier score and the fitted skill weight (raw,
   t-stat and sample size).
+- Analyst bet learning: calibration of settled analyst bets (tilted model chance vs
+  score-only chance vs real win rate), strategy results (settled count, average score
+  chance, average model chance, real win rate, profit and ROI) and tilt buckets
+  (≤ -5c, -5c to 0, 0, 0 to +5c, +5c or more), so the bot shows which strategy and
+  which strength tilt work best. Sold bets (early take-profit exits) count for profit
+  only, not for the win chance check. `/api/state` returns `analyst_calibration`,
+  `strategy_stats`, `tilt_buckets` and `learning.analyst_samples`,
+  `learning.analyst_brier`, `learning.analyst_score_brier`.
 - Pause / resume, activity log, CSV export of bets and predictions.
 - **Live Kalshi data** card: current bid, ask, mid, last price, volume, open interest and
   model probability for every active tennis match market, plus the tournament markets.
