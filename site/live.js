@@ -5,7 +5,7 @@
 // needs in one Neon batch, stays inside a small Kalshi budget, and sends every
 // write of the step as one transaction.
 import {
-  EVERY_MATCH_RULE,
+  ANALYST_RULE,
   CONTEXT_HISTORY_DAYS,
   CYCLE_LOCK_SECONDS,
   CYCLE_SECONDS,
@@ -81,7 +81,7 @@ import {
 } from "./db.js";
 import { surfaceFor, tournamentFromRules } from "./context.js";
 import { groupEvents } from "./feed.js";
-import { everyMatchCandidate } from "./every_match.js";
+import { analyzeLiveMatch } from "./analyst.js";
 import { gameRolloverTrigger } from "./game_rollover.js";
 import { budgetLeft, getJson, MAX_CALLS, resetCalls, setOutboundReserve } from "./kalshi.js";
 import { annotateLive, fetchLiveMatches, isLiveStatus, kalshiLiveRow, liveBetReady, seriesHasLiveWindow } from "./livefeed.js";
@@ -2213,7 +2213,8 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     if (watcher.rule !== PAPER_SWING_RULE || watcher.status !== "watching") continue;
     swingRefs.set(watcher.market_ticker, watcher);
   }
-  if (swingCapacity > 0) {
+  if (false) {
+    // Fixed dip-swing gates are replaced by the per-match analyst below.
     const candidates = collectSwingEntries(data.matches || [], swingRefs, {
       limit: Infinity,
     });
@@ -2325,18 +2326,6 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     }
   }
 
-  // One compact diagnostic line per cycle: live market count, eligible-series
-  // markets, frozen pre-match references, and each failed filter (first wins).
-  {
-    const diag = swingDiagnostics(data.matches || [], swingRefs);
-    addLog(
-      "info",
-      `SWING DIAG live ${diag.live} | eligible series ${diag.eligible} | other series ${diag.other_series} | ` +
-        `refs ${swingRefs.size} | fail: not_live ${diag.not_live}, no_ref ${diag.no_ref}, spread ${diag.spread}, ` +
-        `mid ${diag.mid}, drop ${diag.drop}, price ${diag.price} | pass ${diag.pass} | opened ${swingOpened}`
-    );
-  }
-
   // Live favourite-serve moneyline (scenario from a FanDuel post by
   // DigNew6526). The scenario only decides when to buy. The bet is a real
   // main-ledger YES buy on the favourite to win the match at the live ask.
@@ -2345,7 +2334,8 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   const rolloverWatchers = [...paperAddonByEvent.values()].filter(
     (watcher) => watcher.rule === ROLLOVER_RULE && watcher.status === "watching"
   );
-  if (rolloverWatchers.length) {
+  if (false) {
+    // Fixed rollover gates are replaced by the per-match analyst below.
     const openNowCount = betRows.filter((bet) => bet.status === "open").length;
     const rolloverCapacity = Math.max(0, MAX_OPEN_BETS - openNowCount);
     for (const watcher of rolloverWatchers) {
@@ -2458,31 +2448,43 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     addLog("info", `ROLLOVER DIAG watchers ${rolloverWatchers.length} | opened ${rolloverOpened}`);
   }
 
-  // In-play every-match rule: the fallback after the two setups above, so
-  // every live singles match gets one bet from the live score and serve model.
-  // One live bet per match; hold to settlement.
-  let everyOpened = 0;
-  let everyLive = 0;
-  let everyNoCash = 0;
+  // Per-match analyst: analyse every live singles match with all data and pick
+  // the best strategy for that match (see analyst.js).
+  let analystOpened = 0;
+  let analystLive = 0;
+  let analystNoCash = 0;
   {
     const openNowCount = betRows.filter((bet) => bet.status === "open").length;
-    const everyCapacity = Math.max(0, MAX_OPEN_BETS - openNowCount);
+    const analystCapacity = Math.max(0, MAX_OPEN_BETS - openNowCount);
+    const notes = [];
     for (const [eventTicker, rows] of paperGroups) {
-      if (everyOpened >= everyCapacity) break;
       if (!rows.some((row) => row.live)) continue;
       const series = String(rows[0].series || "").toUpperCase();
       if (!PAPER_SWING_SERIES.includes(series)) continue;
-      everyLive += 1;
+      analystLive += 1;
       if (usedEvents.has(eventTicker)) continue;
-      const cand = everyMatchCandidate(rows, { liveBetReady, nowMs: now * 1000 });
+      const swingWatcher = paperAddonByEvent.get(`${PAPER_SWING_RULE}|${eventTicker}`);
+      const rollWatcher = paperAddonByEvent.get(`${ROLLOVER_RULE}|${eventTicker}`);
+      const favRef =
+        (swingWatcher && swingWatcher.status === "watching" ? swingWatcher : null) ||
+        (rollWatcher && rollWatcher.status === "watching" ? rollWatcher : null);
+      const result = analyzeLiveMatch(rows, { liveBetReady, nowMs: now * 1000, favRef });
+      if (!result) continue;
+      const { bet: cand, analysis } = result;
+      notes.push(
+        `${analysis.player || analysis.event_title}: ${analysis.strategy} @ ${analysis.ask_cents}c, ` +
+          `model ${(analysis.model_prob * 100).toFixed(1)}%, edge ${analysis.edge >= 0 ? "+" : ""}${(analysis.edge * 100).toFixed(1)}c`
+      );
       if (!cand) continue;
+      if (analystOpened >= analystCapacity) continue;
       if (betMarkets.has(cand.ticker) || betMarketLive.has(`${cand.ticker}|1`)) continue;
       const debit = round(cand.cost + cand.fee, 4);
       if (debit > balance) {
-        everyNoCash += 1;
+        analystNoCash += 1;
         continue;
       }
       const title = cand.event_title || `${cand.player} match`;
+      const version = cand.exit_policy === "take_profit_40c" ? PAPER_SWING_RULE : ANALYST_RULE;
       writes.push(
         env.DB.prepare(
           `INSERT OR IGNORE INTO bets(created_at, event_ticker, market_ticker, tour, event_title, player,
@@ -2504,7 +2506,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
           cand.edge,
           cand.price_cents,
           cand.price_cents,
-          EVERY_MATCH_RULE
+          version
         )
       );
       balance = round(balance - debit, 4);
@@ -2520,10 +2522,10 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
       );
       addLog(
         "bet",
-        `EVERY BET ${title}: ${cand.side.toUpperCase()} ${cand.contracts}x ${cand.player} @ ${cand.price_cents}c | ` +
-          `${cand.strategy} (${cand.reason}) edge ${cand.edge >= 0 ? "+" : ""}${(cand.edge * 100).toFixed(1)}c, ` +
+        `ANALYST BET ${title}: ${cand.side.toUpperCase()} ${cand.contracts}x ${cand.player} @ ${cand.price_cents}c | ` +
+          `${cand.strategy} edge ${cand.edge >= 0 ? "+" : ""}${(cand.edge * 100).toFixed(1)}c, ` +
           `model ${(cand.model_prob * 100).toFixed(1)}% (score ${(cand.score_prob * 100).toFixed(1)}%, tilt ${cand.strength_tilt >= 0 ? "+" : ""}${(cand.strength_tilt * 100).toFixed(1)}%), spread ${cand.spread}c | ` +
-          `hold to settlement | balance $${balance.toFixed(2)}`
+          `${cand.exit_policy === "take_profit_40c" ? `take profit +${PAPER_SWING_TAKE_PROFIT_CENTS}c else settle` : "hold to settlement"} | balance $${balance.toFixed(2)}`
       );
       betRows.push({
         created_at: stamp,
@@ -2542,18 +2544,18 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
         status: "open",
         last_cents: cand.price_cents,
         peak_cents: cand.price_cents,
-        model_version: EVERY_MATCH_RULE,
+        model_version: version,
         is_live: 1,
       });
       usedEvents.add(cand.event_ticker);
       betMarkets.add(cand.ticker);
       betMarketLive.add(`${cand.ticker}|1`);
       liveEvents.add(cand.event_ticker);
-      everyOpened += 1;
+      analystOpened += 1;
     }
     addLog(
       "info",
-      `EVERY DIAG live ${everyLive} | opened ${everyOpened} | no cash ${everyNoCash}`
+      `ANALYST live ${analystLive} | opened ${analystOpened} | no cash ${analystNoCash} | ${notes.slice(0, 4).join(" ; ")}`
     );
   }
 
@@ -2760,7 +2762,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
 
   return {
     bot: next,
-    summary: { placed, live_placed: livePlaced, settled, sold, legacy_closed: legacyClosed, swing_opened: swingOpened, swing_cancelled: swingCancelled, swing_closed: swingClosed, paper_triggered: paperTriggered, paper_entries: paperEntries, paper_underdog_entries: paperUnderdogEntries, paper_live_high_fav_entries: paperLiveHighFavEntries, paper_live_score_entries: paperLiveScoreEntries, paper_set1_entries: set1Entries, paper_gulin_entries: paperGulinEntries, paper_live_snapshots: liveSnapshots, rollover_opened: rolloverOpened, enrich: null },
+    summary: { placed, live_placed: livePlaced, settled, sold, legacy_closed: legacyClosed, swing_opened: swingOpened, swing_cancelled: swingCancelled, swing_closed: swingClosed, paper_triggered: paperTriggered, paper_entries: paperEntries, paper_underdog_entries: paperUnderdogEntries, paper_live_high_fav_entries: paperLiveHighFavEntries, paper_live_score_entries: paperLiveScoreEntries, paper_set1_entries: set1Entries, paper_gulin_entries: paperGulinEntries, paper_live_snapshots: liveSnapshots, rollover_opened: rolloverOpened, analyst_opened: analystOpened, enrich: null },
   };
   } finally {
     if (!lockReleased) {

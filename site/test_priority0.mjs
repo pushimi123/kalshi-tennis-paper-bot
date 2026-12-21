@@ -39,7 +39,7 @@ import { advanceSettlementCursor, planSeriesRefresh, planSettlementSeries } from
 import { annotateLive, liveBetReady } from "./livefeed.js";
 import {
   EVERY_MATCH_FALLBACK_MINUTES,
-  EVERY_MATCH_RULE,
+  ANALYST_RULE,
   LIVE_HIGH_FAV_BETS_ENABLED,
   ROLLOVER_HEAVY_PRE_MID,
   ROLLOVER_MAX_ENTRY_CENTS,
@@ -69,7 +69,7 @@ import {
 import { gulinTrigger, paperAddonResult, prematchFavorite } from "./paper_addons.js";
 import { collectSwingEntries, swingCandidate, swingContracts, swingDiagnostics, swingPreMatchRef } from "./swing.js";
 import { gameRolloverPreMatchRef, gameRolloverTrigger } from "./game_rollover.js";
-import { everyMatchCandidate, strengthTilt } from "./every_match.js";
+import { analyzeLiveMatch, strengthTilt } from "./analyst.js";
 import { exitDecision } from "./trading.js";
 import { blendedServePct, liveScorePaperEntry, liveWinProbability, parseLiveScore } from "./winprob.js";
 import { compareExitPolicies, summarizeExitPolicies } from "./exits.js";
@@ -1279,7 +1279,7 @@ const freshDb = (file) => {
   );
 }
 
-// ------------------------------------------------ every-match in-play bet
+// ------------------------------------------------ per-match analyst
 {
   const state = {
     p1: "Alpha One",
@@ -1308,13 +1308,30 @@ const freshDb = (file) => {
       matchup: serveMatchup("Beta Two", "Alpha One", opts.serve ?? 62), live_score: "0-0",
     },
   ];
-  const valuePick = everyMatchCandidate(makeRows(), { liveBetReady, nowMs: Date.now() });
+  const valuePick = analyzeLiveMatch(makeRows(), { liveBetReady, nowMs: Date.now() }).bet;
   check(
-    "every-match bets the side with the best model edge after fee",
-    Boolean(valuePick) && valuePick.rule === EVERY_MATCH_RULE && valuePick.side === "yes" &&
-      valuePick.ticker === "EM-1" && valuePick.reason === "value" && valuePick.strategy === "leader_value" &&
+    "analyst bets the side with the best edge after fee",
+    Boolean(valuePick) && valuePick.rule === ANALYST_RULE && valuePick.side === "yes" &&
+      valuePick.ticker === "EM-1" && valuePick.reason === "value" && valuePick.strategy === "leader_hold" &&
       valuePick.edge >= 0 && valuePick.price_cents === 44 && valuePick.contracts === swingContracts(44, 100),
     JSON.stringify(valuePick)
+  );
+  const favRef = { market_ticker: "EM-1", player: "Alpha One", pre_mid: 55 };
+  const dipPick = analyzeLiveMatch(makeRows(), { liveBetReady, nowMs: Date.now(), favRef }).bet;
+  check(
+    "analyst picks the dip swing exit for a dipped pre-match favourite with positive edge",
+    Boolean(dipPick) && dipPick.strategy === "favourite_dip_swing" && dipPick.exit_policy === "take_profit_40c",
+    JSON.stringify(dipPick)
+  );
+  const favHoldPick = analyzeLiveMatch(makeRows(), {
+    liveBetReady,
+    nowMs: Date.now(),
+    favRef: { ...favRef, pre_mid: 40 },
+  }).bet;
+  check(
+    "analyst holds a pre-match favourite with positive edge when there is no dip",
+    Boolean(favHoldPick) && favHoldPick.strategy === "favourite_hold" && favHoldPick.exit_policy === "hold",
+    JSON.stringify(favHoldPick)
   );
   // All-data per-match strategy: strong pre-match data tilts the live win chance.
   const richMatchup = (strong, weak) => ({
@@ -1342,22 +1359,22 @@ const freshDb = (file) => {
     ...row,
     matchup: richMatchup(index === 0, index === 1),
   }));
-  const tiltedPick = everyMatchCandidate(tiltedRows, { liveBetReady, nowMs: Date.now() });
+  const tiltedPick = analyzeLiveMatch(tiltedRows, { liveBetReady, nowMs: Date.now() }).bet;
   check(
-    "every-match uses all match data: form, rank, surface, head-to-head and fatigue tilt the win chance",
+    "analyst uses all match data: form, rank, surface, head-to-head and fatigue tilt the win chance",
     strengthTilt(tiltedRows[0], tiltedRows[1]) > 0.1 &&
       Boolean(tiltedPick) && tiltedPick.ticker === "EM-1" &&
       tiltedPick.strength_tilt > 0.1 && tiltedPick.model_prob > tiltedPick.score_prob &&
-      tiltedPick.strategy === "leader_value",
+      tiltedPick.strategy === "leader_hold",
     JSON.stringify({ tilt: strengthTilt(tiltedRows[0], tiltedRows[1]), pick: tiltedPick })
   );
   const comebackRows = makeRows({ aBid: 18, aAsk: 20, aMid: 19, bBid: 78, bAsk: 80, bMid: 79 }).map((row, index) => ({
     ...row,
     matchup: richMatchup(index === 1, index === 0),
   }));
-  const comebackPick = everyMatchCandidate(comebackRows, { liveBetReady, nowMs: Date.now() });
+  const comebackPick = analyzeLiveMatch(comebackRows, { liveBetReady, nowMs: Date.now() }).bet;
   check(
-    "every-match backs the weaker side when its comeback chance is underpriced",
+    "analyst backs the weaker side when its comeback chance is underpriced",
     Boolean(comebackPick) && comebackPick.ticker === "EM-1" &&
       comebackPick.strategy === "comeback_value" && comebackPick.model_prob < 0.5 &&
       comebackPick.edge >= 0,
@@ -1366,19 +1383,21 @@ const freshDb = (file) => {
   const minusFive = new Date(Date.now() - 5 * 60000).toISOString();
   const minusTwentyFive = new Date(Date.now() - 25 * 60000).toISOString();
   const fairRows = (start) => makeRows({ aBid: 49, aAsk: 51, aMid: 50, bBid: 49, bAsk: 51, bMid: 50, serve: 50, start });
+  const waitRes = analyzeLiveMatch(fairRows(minusFive), { liveBetReady, nowMs: Date.now() });
+  const fallbackRes = analyzeLiveMatch(fairRows(minusTwentyFive), { liveBetReady, nowMs: Date.now() });
   check(
-    "every-match waits for value early and takes the best side after 20 minutes in play",
+    "analyst waits for value early and takes the best side after 20 minutes in play",
     EVERY_MATCH_FALLBACK_MINUTES === 20 &&
-      everyMatchCandidate(fairRows(minusFive), { liveBetReady, nowMs: Date.now() }) === null &&
-      everyMatchCandidate(fairRows(minusTwentyFive), { liveBetReady, nowMs: Date.now() })?.reason === "fallback" &&
-      everyMatchCandidate(fairRows(minusTwentyFive), { liveBetReady, nowMs: Date.now() })?.strategy === "best_price_fallback",
-    JSON.stringify(everyMatchCandidate(fairRows(minusTwentyFive), { liveBetReady, nowMs: Date.now() }))
+      Boolean(waitRes) && waitRes.bet === null && waitRes.analysis.strategy === "wait" &&
+      Boolean(fallbackRes) && fallbackRes.bet?.reason === "fallback" &&
+      fallbackRes.bet?.strategy === "best_price_fallback",
+    JSON.stringify({ wait: waitRes, fallback: fallbackRes })
   );
   check(
-    "every-match skips a wide spread, doubles and a stale quote",
-    everyMatchCandidate(makeRows({ aBid: 30, aAsk: 45 }), { liveBetReady, nowMs: Date.now() }) === null &&
-      everyMatchCandidate(makeRows().map((row) => ({ ...row, series: "KXATPCHALLENGERDOUBLES" })), { liveBetReady, nowMs: Date.now() }) === null &&
-      everyMatchCandidate(makeRows().map((row) => ({ ...row, series_age: 300 })), { liveBetReady, nowMs: Date.now() }) === null,
+    "analyst skips a wide spread, doubles and a stale quote",
+    analyzeLiveMatch(makeRows({ aBid: 30, aAsk: 45 }), { liveBetReady, nowMs: Date.now() })?.bet === null &&
+      analyzeLiveMatch(makeRows().map((row) => ({ ...row, series: "KXATPCHALLENGERDOUBLES" })), { liveBetReady, nowMs: Date.now() }) === null &&
+      analyzeLiveMatch(makeRows().map((row) => ({ ...row, series_age: 300 })), { liveBetReady, nowMs: Date.now() }) === null,
     ""
   );
 }

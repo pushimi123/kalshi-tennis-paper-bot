@@ -1,28 +1,40 @@
-// In-play every-match rule (main paper bets book and ledger).
+// Per-match in-play analyst (main paper bets book and ledger).
 //
-// Every live singles match gets one in-play bet. This rule is the fallback
-// after the two stronger setups (strong-favourite dip and live favourite-serve
-// moneyline). For each match it reads all available data and chooses a
-// strategy for that match:
-//   - live win chance: live score + serve model, tilted by pre-match form,
-//     overall and surface win rate, rank, head-to-head and fatigue;
-//   - side: the side with the best edge after the real fee;
-//   - strategy: back the stronger side when it is still priced below its
-//     chance (leader_value), back the trailing side when its comeback chance
-//     is underpriced (comeback_value), or, if neither side shows value, wait
-//     and after EVERY_MATCH_FALLBACK_MINUTES take the best priced side anyway
-//     (best_price_fallback), so no match is left without a bet.
-// The live ask must be 5-95c, the spread 10c or less, and the quote fresh and
-// confirmed live. The smallest whole contract count whose price plus fee
-// reaches $1 is bought. One live bet per match; hold to settlement.
+// Before any entry the bot analyses every live singles match with all the data
+// it has, then picks the best strategy for that match. No fixed entry bands:
+// the analyst compares the actions on the expected edge after the real fee and
+// takes the best one.
+//
+// Data used per match:
+//   - live score, points, games, sets, server and live serve stats
+//   - pre-match serve rate, win rate, surface record, last-10 form, rank,
+//     head-to-head and fatigue (matches in 14 days)
+//   - frozen pre-match favourite (pre-mid) for the match
+//   - live bid, ask, mid and spread
+//
+// Win chance: live score + serve model, tilted by the pre-match data (capped).
+// Action for each side: buy YES at the live ask. Expected edge per contract
+// after fee = model chance - ask - fee/contract.
+//
+// Strategy chosen for the match:
+//   - favourite_dip_swing: the pre-match favourite dipped below its pre-match
+//     price and still shows positive edge -> buy it; take profit at entry+40c,
+//     else settle.
+//   - favourite_hold: pre-match favourite with positive edge, no dip -> hold.
+//   - leader_hold: side the model says is ahead, positive edge -> hold.
+//   - comeback_value: trailing side whose comeback chance is underpriced -> hold.
+//   - best_price_fallback: no side shows positive edge; once the match is
+//     ANALYST_FALLBACK_MINUTES in play, take the side with the best edge anyway.
+// One live bet per match; price 5-95c, spread 10c or less, fresh confirmed
+// live quote, smallest whole contract count whose price plus fee reaches $1.
 import {
+  ANALYST_RULE,
   EVERY_MATCH_FALLBACK_MINUTES,
   EVERY_MATCH_MAX_PRICE,
   EVERY_MATCH_MAX_SPREAD,
   EVERY_MATCH_MIN_COST_CENTS,
   EVERY_MATCH_MIN_EDGE,
   EVERY_MATCH_MIN_PRICE,
-  EVERY_MATCH_RULE,
   LIVE_SERVE_PRIOR_POINTS,
   PAPER_SWING_SERIES,
 } from "./config.js";
@@ -108,8 +120,9 @@ export function strengthTilt(r1, r2) {
   return round(clamp(tilt, -0.15, 0.15), 6);
 }
 
-// One live match group -> one every-match candidate, or null.
-export function everyMatchCandidate(rows, options = {}) {
+// Analyse one live match group. Returns null when the group cannot be
+// analysed, or { bet, analysis }. bet is null while the analyst waits.
+export function analyzeLiveMatch(rows, options = {}) {
   if (!Array.isArray(rows) || rows.length !== 2) return null;
   if (isDoublesRows(rows)) return null;
   const series = String(rows[0].series || "").toUpperCase();
@@ -134,6 +147,10 @@ export function everyMatchCandidate(rows, options = {}) {
     [r1.ticker, p1],
     [r2.ticker, round(1 - p1, 6)],
   ]);
+  const favRef = options.favRef || null;
+  const favTicker = favRef && favRef.market_ticker ? String(favRef.market_ticker) : null;
+  const favPlayer = favRef && favRef.player ? playerKey(favRef.player) : null;
+  const preMid = favRef ? num(favRef.pre_mid) : null;
   const nowMs = options.nowMs ?? Date.now();
   const startRaw = rows.map((row) => row.start_time).find(Boolean) || null;
   const startMs = Date.parse(String(startRaw || ""));
@@ -153,49 +170,78 @@ export function everyMatchCandidate(rows, options = {}) {
     const qty = swingContracts(ask, EVERY_MATCH_MIN_COST_CENTS);
     const fee = round(feeCents(ask, qty) / 100, 4);
     const edge = round(prob - ask / 100 - fee / qty, 6);
+    const rawMid = Number(row.mid);
+    const mid = Number.isFinite(rawMid) && rawMid > 0 ? rawMid : round((bid + ask) / 2, 2);
+    const isFav = Boolean(favRef) && ((favTicker && String(row.ticker) === favTicker) || (favPlayer && playerKey(row.player) === favPlayer));
+    const dipped = Boolean(isFav && preMid !== null && mid < preMid - 0.5);
     if (!best || edge > best.edge || (edge === best.edge && ask < best.ask)) {
-      best = { row, prob, bid, ask, spread, qty, fee, edge };
+      best = { row, prob, bid, ask, spread, qty, fee, edge, mid, isFav, dipped };
     }
   }
   if (!best) return null;
   const value = best.edge >= EVERY_MATCH_MIN_EDGE;
-  if (!value && !fallback) return null;
-  const { row, prob, bid, ask, spread, qty, fee, edge } = best;
   const strategy = value
-    ? prob >= 0.5
-      ? "leader_value"
-      : "comeback_value"
-    : "best_price_fallback";
+    ? best.isFav && best.dipped
+      ? "favourite_dip_swing"
+      : best.isFav
+        ? "favourite_hold"
+        : best.prob >= 0.5
+          ? "leader_hold"
+          : "comeback_value"
+    : fallback
+      ? "best_price_fallback"
+      : "wait";
+  const { row, prob, bid, ask, spread, qty, fee, edge } = best;
+  const analysis = {
+    event_title: row.event_title || rows[0].event_title || null,
+    ticker: row.ticker,
+    player: row.player,
+    ask_cents: round(ask, 2),
+    model_prob: round(prob, 6),
+    edge,
+    strategy,
+    value,
+    fallback,
+    pre_mid: preMid === null ? null : round(preMid, 2),
+    elapsed_min: Number.isFinite(elapsedMin) ? Math.round(elapsedMin) : null,
+  };
+  if (!value && !fallback) return { bet: null, analysis };
+  const exitPolicy = strategy === "favourite_dip_swing" ? "take_profit_40c" : "hold";
   const age = Number(row.series_age);
   const price = round(ask / 100, 4);
   const cost = round(qty * price, 4);
   return {
-    rule: EVERY_MATCH_RULE,
-    ticker: row.ticker,
-    market_ticker: row.ticker,
-    event_ticker: row.event_ticker,
-    tour: row.tour || null,
-    series,
-    event_title: row.event_title || null,
-    player: row.player,
-    side: "yes",
-    price,
-    price_cents: round(ask, 2),
-    contracts: qty,
-    cost,
-    fee,
-    bid: round(bid, 2),
-    live_mid: round(Number(row.mid) > 0 ? Number(row.mid) : (bid + ask) / 2, 2),
-    spread,
-    edge,
-    strategy,
-    reason: value ? "value" : "fallback",
-    model_prob: round(prob, 6),
-    score_prob: round(scoreProb, 6),
-    strength_tilt: tilt,
-    series_age: Number.isFinite(age) && age >= 0 ? Math.round(age) : null,
-    start_time: startRaw,
-    elapsed_min: Number.isFinite(elapsedMin) ? Math.round(elapsedMin) : null,
-    score_line: row.live_score || null,
+    bet: {
+      rule: ANALYST_RULE,
+      ticker: row.ticker,
+      market_ticker: row.ticker,
+      event_ticker: row.event_ticker,
+      tour: row.tour || null,
+      series,
+      event_title: row.event_title || null,
+      player: row.player,
+      side: "yes",
+      price,
+      price_cents: round(ask, 2),
+      contracts: qty,
+      cost,
+      fee,
+      bid: round(bid, 2),
+      live_mid: round(best.mid, 2),
+      spread,
+      edge,
+      strategy,
+      exit_policy: exitPolicy,
+      reason: value ? "value" : "fallback",
+      model_prob: round(prob, 6),
+      score_prob: round(scoreProb, 6),
+      strength_tilt: tilt,
+      pre_mid: preMid === null ? null : round(preMid, 2),
+      series_age: Number.isFinite(age) && age >= 0 ? Math.round(age) : null,
+      start_time: startRaw,
+      elapsed_min: Number.isFinite(elapsedMin) ? Math.round(elapsedMin) : null,
+      score_line: row.live_score || null,
+    },
+    analysis,
   };
 }
