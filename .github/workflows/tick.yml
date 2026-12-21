@@ -1,15 +1,19 @@
 name: bot tick
 
 # The site has no cron of its own. GitHub's 5-minute schedule is often delayed
-# by hours, so each trigger keeps two short loops alive for about 5 hours:
+# by hours, so each trigger keeps two loops alive for about 5 h 50 min (limit
+# is 6 h), which is longer than the gap between two scheduled runs:
 #   - tick:   one engine step every minute, started just after :05 so the
 #             fresh 1-minute candle is ready. About 60 s between cycles.
 #   - enrich: one extra-data step every 5 minutes, in its own job so an archive
 #             read or write never delays a trading cycle.
 # Short per-request timeouts stop one slow call from blocking a loop.
+# Two schedules run as backup for each other: the 5-minute one is the main
+# trigger, and the hourly :37 one starts a run if the 5-minute one stalls.
 on:
   schedule:
     - cron: "*/5 * * * *"
+    - cron: "37 * * * *"
   workflow_dispatch:
 
 jobs:
@@ -22,7 +26,7 @@ jobs:
     steps:
       - name: Keep the published engine ticking every minute
         run: |
-          end=$((SECONDS + 5 * 3600))
+          end=$((SECONDS + 350 * 60))
           while [ $SECONDS -lt $end ]; do
             # Start at :05 just after the minute rollover. The previous
             # 1-minute Kalshi candle is closed, and the gap between cycle
@@ -45,7 +49,7 @@ jobs:
     steps:
       - name: Refresh extra data every 5 minutes
         run: |
-          end=$((SECONDS + 5 * 3600))
+          end=$((SECONDS + 350 * 60))
           while [ $SECONDS -lt $end ]; do
             stamp=$(date -u +%H:%M:%S)
             enrich_code=$(curl -sS --connect-timeout 10 --max-time 60 -o /dev/null -w "%{http_code}" "https://kalshi-tennis-board-zyqsta.freebuff.site/api/enrich" || echo "ERR")
