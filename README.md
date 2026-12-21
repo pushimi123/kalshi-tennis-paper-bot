@@ -165,6 +165,11 @@ moves with the score. The bot is now in-play only.
   `LIVETENNIS_API_KEY` secret (Live Tennis API, free plan: 100 calls a day) stays
   as a fallback score source; the Worker reads it once every `LIVE_FEED_TTL`
   (900 s) seconds only when it is set.
+- **New live markets.** The per-match analyst starts on every live singles market
+  as soon as a confirmed live source and a fresh price exist (5 minutes after the
+  start time for the start-time source). If Kalshi has no live score yet (common in
+  ITF and Challenger), it uses the two live mid prices as the market prior, tilted
+  by the same match data (form, rank, surface, head-to-head, fatigue).
 - **Live predictions.** The prediction table has an `is_live` flag and refreshes live
   match rows every 5 minutes (`LIVE_PREDICT_SECONDS`). The dashboard reports the live
   Brier score and the live sample count. Each live bet has `is_live = 1` and shows a

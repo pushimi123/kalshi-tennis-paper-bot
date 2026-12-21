@@ -1404,6 +1404,28 @@ const freshDb = (file) => {
     ""
   );
 
+  // A new live market without a live score is still analysed from its live
+  // price and match data, once a confirmed live source and fresh price exist.
+  const noScoreRows = makeRows().map((row, index) => ({
+    ...row,
+    live_state: null,
+    live_score: null,
+    live_source: "started",
+    matchup: richMatchup(index === 0, index === 1),
+  }));
+  const noScoreRes = analyzeLiveMatch(noScoreRows, { liveBetReady, nowMs: Date.now() });
+  check(
+    "analyst analyses a new live market without a live score from the live price and match data",
+    Boolean(noScoreRes && noScoreRes.bet) && noScoreRes.bet.rule === ANALYST_RULE &&
+      noScoreRes.bet.ticker === "EM-1" && noScoreRes.analysis.strategy === "leader_hold" &&
+      noScoreRes.bet.model_prob > noScoreRes.bet.score_prob && noScoreRes.bet.edge >= 0 &&
+      analyzeLiveMatch(
+        noScoreRows.map((row) => ({ ...row, live_source: "window" })),
+        { liveBetReady, nowMs: Date.now() }
+      ) === null,
+    JSON.stringify(noScoreRes)
+  );
+
   // Optional AI analyst: uses the model pick when configured, falls back otherwise.
   const aiEnv = {
     ANALYST_AI_KEY: "test-key",

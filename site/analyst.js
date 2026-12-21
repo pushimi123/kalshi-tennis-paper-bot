@@ -127,22 +127,46 @@ export function analyzeLiveMatch(rows, options = {}) {
   if (isDoublesRows(rows)) return null;
   const series = String(rows[0].series || "").toUpperCase();
   if (!PAPER_SWING_SERIES.includes(series)) return null;
-  const state = rows.map((row) => row.live_state).find((item) => item && item.score);
-  if (!state || !state.score) return null;
-  const r1 = rows.find((row) => playerKey(row.player) === playerKey(state.p1)) || null;
-  const r2 = rows.find((row) => playerKey(row.player) === playerKey(state.p2)) || null;
-  if (!r1 || !r2) return null;
   const live = options.liveBetReady || liveBetReady;
-  const [serve1, serve2] = liveServeRates(
-    servePctOf(r1),
-    servePctOf(r2),
-    state.stats,
-    LIVE_SERVE_PRIOR_POINTS
-  );
-  const bestOf = Number(state.best_of || r1._best_of || r1.matchup_best_of || 3) === 5 ? 5 : 3;
-  const scoreProb = liveWinProbability(state.score, { serveA: serve1, serveB: serve2, bestOf });
+  const state = rows.map((row) => row.live_state).find((item) => item && item.score) || null;
+  const r1 = state
+    ? rows.find((row) => playerKey(row.player) === playerKey(state.p1)) || null
+    : rows[0];
+  const r2 = state
+    ? rows.find((row) => playerKey(row.player) === playerKey(state.p2)) || null
+    : rows[1];
+  if (!r1 || !r2) return null;
   const tilt = strengthTilt(r1, r2);
-  const p1 = round(clamp(scoreProb + tilt, 0.03, 0.97), 6);
+  let scoreProb;
+  let p1;
+  if (state) {
+    const [serve1, serve2] = liveServeRates(
+      servePctOf(r1),
+      servePctOf(r2),
+      state.stats,
+      LIVE_SERVE_PRIOR_POINTS
+    );
+    const bestOf = Number(state.best_of || r1._best_of || r1.matchup_best_of || 3) === 5 ? 5 : 3;
+    scoreProb = liveWinProbability(state.score, { serveA: serve1, serveB: serve2, bestOf });
+    p1 = round(clamp(scoreProb + tilt, 0.03, 0.97), 6);
+  } else {
+    // New live market with no live score yet (common in ITF and Challenger).
+    // Use the two live mid prices as the market prior, then tilt it by the
+    // same match data. The confirmed live source and fresh price checks in
+    // the loop below still apply.
+    const midOf = (row) => {
+      const mid = num(row.mid);
+      if (mid !== null && mid > 0) return mid;
+      const bid = num(row.bid);
+      const ask = num(row.ask);
+      return bid !== null && ask !== null && ask > bid ? (bid + ask) / 2 : null;
+    };
+    const m1 = midOf(r1);
+    const m2 = midOf(r2);
+    if (m1 === null || m2 === null) return null;
+    scoreProb = round(clamp(m1 / (m1 + m2), 0.02, 0.98), 6);
+    p1 = round(clamp(scoreProb + tilt, 0.03, 0.97), 6);
+  }
   const props = new Map([
     [r1.ticker, p1],
     [r2.ticker, round(1 - p1, 6)],

@@ -78,6 +78,7 @@ function render(state) {
     `Rules: in-play only. Pre-match bets are off. Every singles match gets a pre-match watcher with its favourite. ` +
     `Main strategy: the bot analyses every live singles match before entry and picks the best strategy for that match from all match data ` +
     `(live score, serve, form, win rate, surface, rank, head-to-head, fatigue, pre-match favourite, live bid/ask/spread). ` +
+    `When Kalshi has no live score yet, it uses the two live mid prices as the prior, tilted by the same match data. ` +
     `Strategies: favourite_dip_swing (pre-match favourite dipped below its pre-match price and still has positive edge; ` +
     `take profit +${p.paper_swing_take_profit_cents ?? 40}c else settle), favourite_hold (favourite with positive edge), ` +
     `leader_hold (model leader with positive edge), comeback_value (trailing side with underpriced comeback chance), ` +
