@@ -121,6 +121,7 @@ export function btcQuoteFromMarket(market, nowMs = Date.now()) {
     open_time: market.open_time ? String(market.open_time) : null,
     close_time: String(market.close_time),
     close_ms: closeMs,
+    quote_ms: nowMs,
     minutes_left: round((closeMs - nowMs) / 60000, 3),
     title: market.title || "BTC 15min",
     label: `${label} UTC`,
@@ -166,10 +167,13 @@ export function btc15mEntry({ market, spot, sigma1m, nowMs = Date.now(), quoteAg
       : btcQuoteFromMarket(market, nowMs);
   if (!quote) return null;
   if (!(Number(quoteAgeSeconds) <= BTC15M_MAX_AGE_SECONDS)) return null;
-  if (quote.minutes_left < BTC15M_MIN_MINUTES_LEFT || quote.minutes_left > BTC15M_MAX_MINUTES_LEFT) return null;
+  // Recompute the time left when the quote carries its close time, so a quote
+  // read a few seconds earlier in the same step is not used stale.
+  const minutesLeft = Number.isFinite(quote.close_ms) ? (quote.close_ms - nowMs) / 60000 : quote.minutes_left;
+  if (minutesLeft < BTC15M_MIN_MINUTES_LEFT || minutesLeft > BTC15M_MAX_MINUTES_LEFT) return null;
   if (!(quote.spread <= BTC15M_MAX_SPREAD)) return null;
   if (!(quote.strike > 0)) return null;
-  const fairYes = btcFairProb({ spot, strike: quote.strike, sigma1m, minutesLeft: quote.minutes_left });
+  const fairYes = btcFairProb({ spot, strike: quote.strike, sigma1m, minutesLeft });
   if (fairYes === null) return null;
   const marketYes = round(quote.mid / 100, 6);
   const options = [];
@@ -203,7 +207,7 @@ export function btc15mEntry({ market, spot, sigma1m, nowMs = Date.now(), quoteAg
     strike: quote.strike,
     spot: round(Number(spot), 2),
     sigma1m: Number(sigma1m),
-    minutes_left: quote.minutes_left,
+    minutes_left: round(minutesLeft, 3),
   };
   if (!value) return { bet: null, analysis };
   const cost = round((best.qty * best.price) / 100, 4);
@@ -239,7 +243,7 @@ export function btc15mEntry({ market, spot, sigma1m, nowMs = Date.now(), quoteAg
       sigma1m: Number(sigma1m),
       start_time: quote.open_time,
       close_time: quote.close_time,
-      minutes_left: quote.minutes_left,
+      minutes_left: round(minutesLeft, 3),
       score_line: `spot ${round(Number(spot), 2)} vs strike ${quote.strike}`,
     },
     analysis,
