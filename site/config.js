@@ -355,6 +355,33 @@ export const KALSHI_CANDLE_TTL = 45; // seconds between candlestick reads; fresh
 export const KALSHI_TRADES_TTL = 60; // seconds between trade tape reads
 export const KALSHI_TARGETS_TTL = 6 * 3600; // seconds between player identity reads
 
+// BTC 15-minute paper analyst (KXBTC15M, main paper bets book). One market per
+// 15-minute window: YES when the 60-second average of CF Benchmarks BRTI
+// before the close is at least the 60-second average before the open (the
+// strike). Fair chance comes from the BTC spot price against the strike and
+// the 1-minute realised volatility, with the closing 60-second average
+// treated as the price 30 seconds before the close. Buy the side with the
+// best edge after the real fee, only when that edge is at least
+// BTC15M_MIN_EDGE. Price 5-95c, spread 4c or less, at least 2 minutes left,
+// whole contracts worth at least $1. One bet per window, max 4 open. The 7-day
+// research sample showed no proven edge (market Brier 0.190 vs model 0.196),
+// so this is a forward paper test.
+export const BTC15M_SERIES = "KXBTC15M";
+export const BTC15M_RULE = "btc15m_spot_edge_v1";
+export const BTC15M_MIN_PRICE = 5;
+export const BTC15M_MAX_PRICE = 95;
+export const BTC15M_MAX_SPREAD = 4;
+export const BTC15M_MIN_EDGE = 0.03;
+export const BTC15M_MIN_MINUTES_LEFT = 2;
+export const BTC15M_MAX_MINUTES_LEFT = 14.5;
+export const BTC15M_MIN_COST_CENTS = 100;
+export const BTC15M_MAX_OPEN = 4;
+export const BTC15M_MAX_AGE_SECONDS = 120;
+export const BTC15M_SIGMA_TTL = 900;
+export const BTC15M_SIGMA_DEFAULT = 0.0008;
+export const BTC15M_SPOT_URL = "https://api.exchange.coinbase.com/products/BTC-USD/ticker";
+export const BTC15M_CANDLES_URL = "https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=60";
+
 export const BOT_POLL_SECONDS = 60;
 export const CYCLE_SECONDS = 50; // one trading step per minute; allows a few seconds of pinger jitter
 export const CYCLE_LOCK_SECONDS = 180; // lease for the atomic cycle lock (released at step end)

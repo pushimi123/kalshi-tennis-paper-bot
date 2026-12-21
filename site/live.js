@@ -7,6 +7,13 @@
 import {
   ANALYST_RULE,
   ANALYST_AI_MAX_CALLS,
+  BTC15M_CANDLES_URL,
+  BTC15M_MAX_OPEN,
+  BTC15M_RULE,
+  BTC15M_SERIES,
+  BTC15M_SIGMA_DEFAULT,
+  BTC15M_SIGMA_TTL,
+  BTC15M_SPOT_URL,
   CHAT_PICK_TTL_MIN,
   CONTEXT_HISTORY_DAYS,
   CYCLE_LOCK_SECONDS,
@@ -84,6 +91,7 @@ import {
 import { surfaceFor, tournamentFromRules } from "./context.js";
 import { groupEvents } from "./feed.js";
 import { analyzeLiveMatch } from "./analyst.js";
+import { btc15mEntry, fetchPublicJson, parseBtcSpot, pickBtcWindow, sigma1mFromCandles } from "./btc15m.js";
 import { aiAnalyzeLiveMatch, aiAnalystConfig, applyChatPick } from "./ai_analyst.js";
 import { gameRolloverTrigger } from "./game_rollover.js";
 import { budgetLeft, getJson, MAX_CALLS, resetCalls, setOutboundReserve } from "./kalshi.js";
@@ -882,8 +890,9 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
       if (!byEvent.has(eventTicker)) byEvent.set(eventTicker, []);
       byEvent.get(eventTicker).push(market);
     }
-    // Set-winner series settle sets, not matches. Never feed them into match Elo.
-    if (/SETWINNER/i.test(seriesTicker)) continue;
+    // Only tennis match series feed match Elo. Set-winner markets and other
+    // series (for example the BTC 15-minute windows) are never players.
+    if (!/MATCH/i.test(seriesTicker)) continue;
     // Learn one result per finished event (singles only: doubles pairs are not players).
     for (const [eventTicker, eventMarkets] of byEvent) {
       if (settledSet.has(eventTicker)) continue;
@@ -2601,6 +2610,151 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     );
   }
 
+  // --- BTC 15-minute paper analyst (KXBTC15M) ---
+  // One KXBTC15M market per 15-minute window. Read the open window and the
+  // BTC spot price, compute a fair chance from spot vs strike and realised
+  // volatility, and buy the side with the best edge after fee (btc15m.js).
+  let btcOpened = 0;
+  {
+    const openBtc = betRows.filter(
+      (bet) => bet.status === "open" && String(bet.tour || "").toUpperCase() === "BTC"
+    ).length;
+    let note = "skip";
+    if (openBtc >= BTC15M_MAX_OPEN) {
+      note = `max open ${openBtc}`;
+    } else if (budgetLeft() < 2) {
+      note = `no budget ${budgetLeft()}`;
+    } else {
+      try {
+        const page = await getJson("/markets", { series_ticker: BTC15M_SERIES, status: "open", limit: 5 });
+        const window = pickBtcWindow(page.markets || [], now * 1000);
+        if (!window) {
+          note = "no open window";
+        } else if (betMarkets.has(window.ticker) || betMarketLive.has(`${window.ticker}|1`)) {
+          note = "already bet this window";
+        } else {
+          // Realised 1-minute volatility for the fair chance. Refresh every 15
+          // minutes and keep the last value in the bot state.
+          let sigma = Number(next.btc_sigma ?? bot.btc_sigma);
+          const sigmaTs = Number(next.btc_sigma_ts ?? bot.btc_sigma_ts ?? 0) || 0;
+          if ((!Number.isFinite(sigma) || sigma <= 0 || now - sigmaTs >= BTC15M_SIGMA_TTL) && budgetLeft() >= 2) {
+            try {
+              const fresh = sigma1mFromCandles(await fetchPublicJson(BTC15M_CANDLES_URL));
+              if (fresh !== null) {
+                sigma = fresh;
+                next.btc_sigma = fresh;
+                next.btc_sigma_ts = now;
+              }
+            } catch (err) {
+              errors.push(`btc candles: ${err.message}`);
+            }
+          }
+          if (!Number.isFinite(sigma) || sigma <= 0) sigma = BTC15M_SIGMA_DEFAULT;
+          if (budgetLeft() < 1) {
+            note = "no budget for spot";
+          } else {
+            let spot = null;
+            try {
+              spot = parseBtcSpot(await fetchPublicJson(BTC15M_SPOT_URL));
+            } catch (err) {
+              errors.push(`btc spot: ${err.message}`);
+            }
+            const result = spot ? btc15mEntry({ market: window, spot, sigma1m: sigma, nowMs: now * 1000 }) : null;
+            if (!result) {
+              note = spot ? "no quote" : "no spot";
+            } else {
+              const { bet: cand, analysis } = result;
+              note =
+                `${analysis.strategy} @ ${analysis.ask_cents}c, model ${(analysis.model_prob * 100).toFixed(1)}% ` +
+                `vs market ${(analysis.market_prob * 100).toFixed(1)}%, edge ${analysis.edge >= 0 ? "+" : ""}${(analysis.edge * 100).toFixed(1)}c`;
+              if (cand) {
+                const debit = round(cand.cost + cand.fee, 4);
+                if (debit > balance) {
+                  note += ` | no cash ($${balance.toFixed(2)})`;
+                } else {
+                  writes.push(
+                    env.DB.prepare(
+                      `INSERT OR IGNORE INTO bets(created_at, event_ticker, market_ticker, tour, event_title, player,
+                          side, price, contracts, cost, fee, model_prob, edge, status, last_cents, peak_cents, model_version, is_live,
+                          strategy, score_prob, strength_tilt)
+                       VALUES (?, ?, ?, 'BTC', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, 1, ?, ?, NULL)`
+                    ).bind(
+                      stamp,
+                      cand.event_ticker,
+                      cand.ticker,
+                      cand.event_title,
+                      cand.player,
+                      cand.side,
+                      cand.price,
+                      cand.contracts,
+                      cand.cost,
+                      cand.fee,
+                      cand.model_prob,
+                      cand.edge,
+                      cand.price_cents,
+                      cand.price_cents,
+                      BTC15M_RULE,
+                      cand.strategy,
+                      cand.score_prob
+                    )
+                  );
+                  balance = round(balance - debit, 4);
+                  writes.push(
+                    ledgerStatement(env, {
+                      ts: stamp,
+                      kind: "bet",
+                      amount: -debit,
+                      balance,
+                      note: `${cand.side.toUpperCase()} ${cand.contracts}x ${cand.player} @ ${cand.price.toFixed(2)}`,
+                      eventKey: betEventKey(cand.ticker, 1),
+                    })
+                  );
+                  addLog(
+                    "bet",
+                    `BTC15M BET ${cand.event_title}: ${cand.side.toUpperCase()} ${cand.contracts}x ${cand.player} @ ` +
+                      `${cand.price_cents}c | ${cand.strategy} edge +${(cand.edge * 100).toFixed(1)}c, model ` +
+                      `${(cand.model_prob * 100).toFixed(1)}% vs market ${(cand.score_prob * 100).toFixed(1)}% | spot $${cand.spot} ` +
+                      `vs strike $${cand.strike}, ${cand.minutes_left.toFixed(1)} min left, sigma ${(cand.sigma1m * 100).toFixed(2)}%/min | balance $${balance.toFixed(2)}`
+                  );
+                  betRows.push({
+                    created_at: stamp,
+                    event_ticker: cand.event_ticker,
+                    market_ticker: cand.ticker,
+                    tour: "BTC",
+                    event_title: cand.event_title,
+                    player: cand.player,
+                    side: cand.side,
+                    price: cand.price,
+                    contracts: cand.contracts,
+                    cost: cand.cost,
+                    fee: cand.fee,
+                    model_prob: cand.model_prob,
+                    edge: cand.edge,
+                    status: "open",
+                    last_cents: cand.price_cents,
+                    peak_cents: cand.price_cents,
+                    model_version: BTC15M_RULE,
+                    is_live: 1,
+                    strategy: cand.strategy,
+                    score_prob: cand.score_prob,
+                    strength_tilt: null,
+                  });
+                  betMarkets.add(cand.ticker);
+                  betMarketLive.add(`${cand.ticker}|1`);
+                  btcOpened += 1;
+                }
+              }
+            }
+          }
+        }
+      } catch (err) {
+        errors.push(`btc market: ${err.message}`);
+        note = `error ${err.message}`.slice(0, 80);
+      }
+    }
+    addLog("info", `BTC15M ${note}${btcOpened ? ` | opened ${btcOpened}` : ""}`);
+  }
+
   // --- place paper bets ---
   let placed = 0;
   let livePlaced = 0;
@@ -2804,7 +2958,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
 
   return {
     bot: next,
-    summary: { placed, live_placed: livePlaced, settled, sold, legacy_closed: legacyClosed, swing_opened: swingOpened, swing_cancelled: swingCancelled, swing_closed: swingClosed, paper_triggered: paperTriggered, paper_entries: paperEntries, paper_underdog_entries: paperUnderdogEntries, paper_live_high_fav_entries: paperLiveHighFavEntries, paper_live_score_entries: paperLiveScoreEntries, paper_set1_entries: set1Entries, paper_gulin_entries: paperGulinEntries, paper_live_snapshots: liveSnapshots, rollover_opened: rolloverOpened, analyst_opened: analystOpened, enrich: null },
+    summary: { placed, live_placed: livePlaced, settled, sold, legacy_closed: legacyClosed, swing_opened: swingOpened, swing_cancelled: swingCancelled, swing_closed: swingClosed, paper_triggered: paperTriggered, paper_entries: paperEntries, paper_underdog_entries: paperUnderdogEntries, paper_live_high_fav_entries: paperLiveHighFavEntries, paper_live_score_entries: paperLiveScoreEntries, paper_set1_entries: set1Entries, paper_gulin_entries: paperGulinEntries, paper_live_snapshots: liveSnapshots, rollover_opened: rolloverOpened, analyst_opened: analystOpened, btc_opened: btcOpened, enrich: null },
   };
   } finally {
     if (!lockReleased) {

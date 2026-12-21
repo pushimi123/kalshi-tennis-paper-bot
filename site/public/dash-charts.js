@@ -140,3 +140,59 @@ export function renderAnalystLearning(calibration, strategies, tilts) {
           <tbody>${tiltRows}</tbody></table></div>`
       : "");
 }
+
+// BTC 15-minute learning: model chance (spot vs strike) against the market
+// de-vig chance, plus results per side.
+export function renderBtcLearning(strategies, calibration) {
+  const box = $("btcLearning");
+  if (!box) return;
+  const strat = strategies || [];
+  const cal = calibration || [];
+  if (!strat.length && !cal.length) {
+    box.innerHTML = `<div class="cal-empty">BTC 15-minute learning appears after BTC paper bets settle. It shows the model chance (BTC spot vs strike) and the market chance, plus results per side.</div>`;
+    return;
+  }
+  const pct = (value) => (value === null || value === undefined ? "n/a" : fmtPct(Number(value), 0));
+  const signedPct = (value) =>
+    value === null || value === undefined ? "n/a" : `${Number(value) >= 0 ? "+" : ""}${fmtPct(Number(value), 1)}`;
+  const bars = cal
+    .map((row) => {
+      const model = Math.max(0, Math.min(1, Number(row.predicted)));
+      const actual = Math.max(0, Math.min(1, Number(row.actual)));
+      const market =
+        row.market_predicted === null || row.market_predicted === undefined
+          ? null
+          : Math.max(0, Math.min(1, Number(row.market_predicted)));
+      return `<div class="cal-row">
+        <span class="num">${escapeHtml(row.label)}</span>
+        <div class="bar-track" title="model ${fmtPct(model)} · market ${market === null ? "n/a" : fmtPct(market)} · actual ${fmtPct(actual)} · n=${row.n}">
+          <div class="bar-fill" style="width:${(model * 100).toFixed(1)}%"></div>
+          ${market === null ? "" : `<div class="bar-score" style="left:${(market * 100).toFixed(1)}%"></div>`}
+          <div class="bar-actual" style="left:${(actual * 100).toFixed(1)}%"></div>
+        </div>
+        <span class="num right">${fmtPct(actual)} · ${row.n}</span>
+      </div>`;
+    })
+    .join("");
+  const stratRows = strat
+    .map(
+      (row) => `<tr>
+        <td>${escapeHtml(row.strategy)}</td>
+        <td class="num">${row.n}</td>
+        <td class="num">${pct(row.avg_score)}</td>
+        <td class="num">${pct(row.avg_model)}</td>
+        <td class="num">${pct(row.actual)}</td>
+        <td class="num">${signedPct(row.roi)}</td>
+        <td class="num">${fmtMoney(Number(row.pnl) || 0)}</td>
+      </tr>`
+    )
+    .join("");
+  box.innerHTML =
+    `<div class="learning-sub">BTC 15-minute bets: bar = model (BTC spot vs strike), thin line = market de-vig, white line = real win rate.</div>` +
+    (bars ? `<div class="calibration">${bars}</div>` : "") +
+    (stratRows
+      ? `<div class="learning-sub">BTC 15-minute results (settled bets)</div><div class="table-wrap"><table>
+          <thead><tr><th>Strategy</th><th class="num">n</th><th class="num">Market</th><th class="num">Model</th><th class="num">Won</th><th class="num">ROI</th><th class="num">P&amp;L</th></tr></thead>
+          <tbody>${stratRows}</tbody></table></div>`
+      : "");
+}

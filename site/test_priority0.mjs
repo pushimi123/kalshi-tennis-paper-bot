@@ -41,6 +41,7 @@ import {
   EVERY_MATCH_FALLBACK_MINUTES,
   ANALYST_RULE,
   ANALYST_AI_RULE,
+  BTC15M_RULE,
   CHAT_ANALYST_RULE,
   LIVE_HIGH_FAV_BETS_ENABLED,
   ROLLOVER_HEAVY_PRE_MID,
@@ -72,6 +73,7 @@ import { gulinTrigger, paperAddonResult, prematchFavorite } from "./paper_addons
 import { collectSwingEntries, swingCandidate, swingContracts, swingDiagnostics, swingPreMatchRef } from "./swing.js";
 import { gameRolloverPreMatchRef, gameRolloverTrigger } from "./game_rollover.js";
 import { analyzeLiveMatch, strengthTilt } from "./analyst.js";
+import { btc15mEntry, btcFairProb, btcQuoteFromMarket, normCdf, parseBtcSpot, pickBtcWindow, sigma1mFromCandles } from "./btc15m.js";
 import { buildState } from "./state.js";
 import { aiAnalyzeLiveMatch, applyChatPick } from "./ai_analyst.js";
 import { exitDecision } from "./trading.js";
@@ -1536,6 +1538,117 @@ const freshDb = (file) => {
       st.learning.analyst_samples === 3 && st.learning.analyst_brier === 0.2352 &&
       st.learning.analyst_score_samples === 3 && st.learning.analyst_score_brier === 0.2342,
     JSON.stringify({ tilt: st.tilt_buckets, cal: st.analyst_calibration, learning: st.learning })
+  );
+}
+
+// ------------------------------------------------ BTC 15-minute analyst
+{
+  check(
+    "normal CDF matches known values",
+    Math.abs(normCdf(0) - 0.5) < 1e-6 && Math.abs(normCdf(1.96) - 0.975) < 0.001,
+    String(normCdf(1.96))
+  );
+  const flat = Array.from({ length: 130 }, (_, i) => [1_700_000_000 + i * 60, 0, 0, 100, 100, 0]);
+  // Alternating +0.1% / -0.1% closes give a 1-minute log-return stdev of 0.001.
+  const ramp = Array.from({ length: 61 }, (_, i) => [1_700_000_000 + i * 60, 0, 0, 0, 100 * Math.exp(0.001 * (i % 2)), 0]);
+  const sigma = sigma1mFromCandles(ramp);
+  check(
+    "sigma1mFromCandles measures 1-minute log-return volatility",
+    sigma1mFromCandles([]) === null && sigma1mFromCandles(flat) === 0.0001 && Math.abs(sigma - 0.001) < 0.0002,
+    String(sigma)
+  );
+  check(
+    "parseBtcSpot reads the Coinbase ticker price",
+    parseBtcSpot({ price: "45123.45" }) === 45123.45 && parseBtcSpot({}) === null
+  );
+  const market = {
+    ticker: "KXBTC15M-26DEC210530-30",
+    event_ticker: "KXBTC15M-26DEC210530",
+    status: "active",
+    title: "BTC price up in next 15 mins?",
+    yes_bid_dollars: "0.60",
+    yes_ask_dollars: "0.62",
+    floor_strike: 45140.17,
+    open_time: "2026-12-21T10:15:00Z",
+    close_time: "2026-12-21T10:30:00Z",
+  };
+  const nowMs = Date.parse("2026-12-21T10:20:00Z");
+  const quote = btcQuoteFromMarket(market, nowMs);
+  const win = pickBtcWindow(
+    [
+      { ...market, ticker: "NEXT", open_time: "2026-12-21T10:30:00Z", close_time: "2026-12-21T10:45:00Z" },
+      market,
+    ],
+    nowMs
+  );
+  check(
+    "btcQuoteFromMarket and pickBtcWindow read the current 15-minute window",
+    Boolean(quote) && quote.ask === 62 && quote.bid === 60 && quote.minutes_left === 10 && quote.spread === 2 &&
+      Boolean(win) && win.ticker === market.ticker,
+    JSON.stringify({ quote, win })
+  );
+  // Spot well above strike: the fair YES chance clamps at 98%, so YES at 62c has a big edge.
+  const p = btcFairProb({ spot: 45600, strike: 45140.17, sigma1m: 0.001, minutesLeft: 10 });
+  const res = btc15mEntry({ market, spot: 45600, sigma1m: 0.001, nowMs });
+  const bet = res && res.bet;
+  check(
+    "BTC entry buys the side with the best edge after fee and records model vs market chance",
+    p === 0.98 && Boolean(res) && Boolean(bet) && bet.rule === BTC15M_RULE && bet.tour === "BTC" && bet.side === "yes" &&
+      bet.contracts === 2 && bet.price_cents === 62 && bet.cost === 1.24 && bet.fee === 0.04 &&
+      bet.strategy === "btc_spot_edge_yes" && bet.model_prob === p && bet.score_prob === 0.61 && bet.strength_tilt === null &&
+      bet.event_ticker === "KXBTC15M-26DEC210530",
+    JSON.stringify({ p, res })
+  );
+  const fairMarket = { ...market, yes_bid_dollars: "0.49", yes_ask_dollars: "0.51" };
+  const wait = btc15mEntry({ market: fairMarket, spot: 45140.17, sigma1m: 0.001, nowMs });
+  const late = btc15mEntry({ market, spot: 45600, sigma1m: 0.001, nowMs: Date.parse("2026-12-21T10:29:00Z") });
+  const wide = btc15mEntry({
+    market: { ...market, yes_bid_dollars: "0.50", yes_ask_dollars: "0.57" },
+    spot: 45600,
+    sigma1m: 0.001,
+    nowMs,
+  });
+  const noStrike = btc15mEntry({ market: { ...market, floor_strike: null }, spot: 45600, sigma1m: 0.001, nowMs });
+  check(
+    "BTC entry waits without an edge and rejects late, wide or strike-less windows",
+    Boolean(wait) && wait.bet === null && wait.analysis.strategy === "wait" && late === null && wide === null && noStrike === null,
+    JSON.stringify({ wait, late, wide, noStrike })
+  );
+}
+
+// ------------------------------------------------ BTC 15-minute learning stats
+{
+  const env = freshDb("/tmp/site-priority0-btc-learning.db");
+  await ensureSchema(env);
+  const insertBtc = `INSERT INTO bets(created_at, event_ticker, market_ticker, tour, event_title, player, side, price, contracts, cost, fee, model_prob, edge, status, payout, pnl, settled_at, model_version, is_live, strategy, score_prob, strength_tilt)
+    VALUES (?, ?, ?, 'BTC', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'btc15m_spot_edge_v1', 1, ?, ?, NULL)`;
+  // YES win: model 80% vs market 61%, 2 contracts, +$0.72.
+  await run(env, insertBtc, [
+    "2026-12-21T10:20:00Z", "KXBTC15M-26DEC210530", "KXBTC15M-26DEC210530-30", "BTC 15m Up/Down closes 10:30 UTC",
+    "BTC Up", "yes", 0.62, 2, 1.24, 0.04, 0.8, 0.16, "settled", 2, 0.72, "2026-12-21T10:31:00Z", "btc_spot_edge_yes", 0.61,
+  ]);
+  // NO loss: model 55% vs market 60%, 3 contracts, -$1.34.
+  await run(env, insertBtc, [
+    "2026-12-21T10:20:00Z", "KXBTC15M-26DEC210545", "KXBTC15M-26DEC210545-45", "BTC 15m Up/Down closes 10:45 UTC",
+    "BTC Down", "no", 0.43, 3, 1.29, 0.05, 0.55, 0.1, "settled", 0, -1.34, "2026-12-21T10:46:00Z", "btc_spot_edge_no", 0.6,
+  ]);
+  const st = await buildState(env, { counts: {}, matches: [], news: [] });
+  const btc = Object.fromEntries((st.btc_stats || []).map((item) => [item.strategy, item]));
+  const up = btc.btc_spot_edge_yes;
+  const down = btc.btc_spot_edge_no;
+  const cal = st.btc_calibration || [];
+  check(
+    "BTC learning stats are kept apart from the tennis analyst and compare model with market chance",
+    Boolean(up) && up.n === 1 && up.actual === 1 && up.avg_model === 0.8 && up.avg_score === 0.61 &&
+      up.brier_model === 0.04 && up.brier_score === 0.1521 && up.pnl === 0.72 && up.closed === 1 &&
+      Boolean(down) && down.n === 1 && down.actual === 0 && down.avg_model === 0.55 && down.avg_score === 0.6 &&
+      down.brier_model === 0.3025 && down.brier_score === 0.36 && down.pnl === -1.34 &&
+      (st.strategy_stats || []).length === 0 && (st.analyst_calibration || []).length === 0 &&
+      cal.length === 2 && cal[0].label === "50-60%" && cal[0].n === 1 && cal[0].predicted === 0.55 &&
+      cal[0].market_predicted === 0.6 && cal[0].actual === 0 &&
+      cal[1].label === "80-90%" && cal[1].predicted === 0.8 && cal[1].market_predicted === 0.61 && cal[1].actual === 1 &&
+      st.learning.btc_samples === 2 && st.learning.btc_brier === 0.1713 && st.learning.btc_market_brier === 0.2561,
+    JSON.stringify({ btc: st.btc_stats, cal, learning: st.learning, strat: st.strategy_stats })
   );
 }
 

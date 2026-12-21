@@ -419,6 +419,37 @@ cap.
 - Paper fills use the live ask price plus the Kalshi fee formula (7% × p × (1−p), rounded
   up to a cent). Real fills can be worse.
 
+## BTC 15-minute paper bets (KXBTC15M)
+
+Kalshi lists one Bitcoin up/down market every 15 minutes in the `KXBTC15M`
+series. The strike is the 60-second average of the CF Benchmarks BRTI before
+the window opens; the market pays YES when the same 60-second average before
+the close is at least the strike (a tie counts as YES). Trading runs around the
+clock. The taker fee is the same quadratic formula (7% × p × (1−p) per
+contract, rounded up to a cent), about 2c at 50c and 1c at 90c.
+
+Research (Dec 14-21 2026, 602 settled markets with 1-minute candles):
+
+- The market is liquid and close to fair. Buying YES at the ask at a random
+  minute and holding to settlement lost about 3-4c per contract after the
+  spread and fee (for example, 51c average ask, 48.6% win rate).
+- A simple BTC spot vs strike model with 1-minute realised volatility was
+  slightly worse than the market price (Brier 0.196 vs 0.190 with 10 minutes
+  left), so the market already reflects spot and order flow.
+- Buying the side the spot model calls cheap only when the edge after fee is
+  at least 3c gave about 55-62 paper trades a day in the sample, with results
+  that moved a lot by day (about +$14 over the 7 days). That is noise, not a
+  proven edge.
+
+The bot runs this as a forward paper test (`btc15m_spot_edge_v1`): one bet per
+window, max 4 open; asks 5-95c, spread 4c or less, at least 2 minutes left;
+whole contracts worth at least $1; entry only when the spot model edge after
+the real fee is at least 3c. `model_prob` is the model chance of the chosen
+side and `score_prob` is the market de-vig chance of that side. Settlement uses
+the normal open-bet sweep, and the result feeds the BTC learning stats. The
+sources are the Kalshi open market, the Coinbase BTC-USD ticker and 1-minute
+candles (cached 15 minutes).
+
 ## Dashboard
 
 The dashboard is `web/index.html` locally and `site/public/index.html` on the site;
@@ -452,6 +483,12 @@ the live price board is `site/public/board.html`.
   only, not for the win chance check. `/api/state` returns `analyst_calibration`,
   `strategy_stats`, `tilt_buckets` and `learning.analyst_samples`,
   `learning.analyst_brier`, `learning.analyst_score_brier`.
+- BTC 15-minute learning: calibration of settled KXBTC15M bets (model chance from
+  BTC spot vs strike against the market de-vig chance and the real win rate),
+  results per side (`btc_spot_edge_yes`, `btc_spot_edge_no`) with profit and ROI.
+  BTC bets are kept apart from the tennis analyst stats. `/api/state` returns
+  `btc_stats`, `btc_calibration` and `learning.btc_samples`, `learning.btc_brier`,
+  `learning.btc_market_brier`.
 - Pause / resume, activity log, CSV export of bets and predictions.
 - **Live Kalshi data** card: current bid, ask, mid, last price, volume, open interest and
   model probability for every active tennis match market, plus the tournament markets.

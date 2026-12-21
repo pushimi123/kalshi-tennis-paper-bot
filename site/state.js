@@ -288,7 +288,10 @@ export async function buildState(env, data) {
   // Only analyst bets carry strategy, score_prob and strength_tilt. Only
   // settled bets count for the win rate and chance checks; sold bets (early
   // take-profit exits) count only for profit, not for the win chance check.
-  const analystBets = bets.filter((bet) => bet.strategy);
+  // BTC 15-minute bets carry a btc_ strategy and tour BTC; they are counted
+  // in their own block below, not in the tennis analyst stats.
+  const isBtcBet = (bet) => String(bet.tour || "").toUpperCase() === "BTC" || /^btc_/.test(String(bet.strategy || ""));
+  const analystBets = bets.filter((bet) => bet.strategy && !isBtcBet(bet));
   const hasNumber = (value) => value !== null && value !== undefined && Number.isFinite(Number(value));
   const settledOutcome = (bet) => {
     if (bet.status !== "settled") return null;
@@ -436,6 +439,57 @@ export async function buildState(env, data) {
       analystScoreN += 1;
     }
   }
+
+  // BTC 15-minute bets: model chance (spot vs strike) against the market
+  // de-vig chance saved as score_prob. Kept apart from the tennis analyst.
+  const btcBets = bets.filter((bet) => isBtcBet(bet));
+  const btcStrategyMap = new Map();
+  for (const bet of btcBets) {
+    const name = bet.strategy || "btc";
+    if (!btcStrategyMap.has(name)) btcStrategyMap.set(name, []);
+    btcStrategyMap.get(name).push(bet);
+  }
+  const btcStrategyStats = [...btcStrategyMap.entries()]
+    .map(([strategy, rows]) => ({ strategy, ...summarizeBets(rows) }))
+    .sort((a, b) => b.n - a.n || b.closed - a.closed || a.strategy.localeCompare(b.strategy));
+  const btcBuckets = new Map();
+  let btcModelErr = 0;
+  let btcModelN = 0;
+  let btcMarketErr = 0;
+  let btcMarketN = 0;
+  for (const bet of btcBets) {
+    const outcome = settledOutcome(bet);
+    if (outcome === null) continue;
+    if (hasNumber(bet.model_prob)) {
+      const model = Number(bet.model_prob);
+      btcModelErr += (model - outcome) * (model - outcome);
+      btcModelN += 1;
+      const bucket = Math.min(9, Math.max(0, Math.floor(model * 10)));
+      if (!btcBuckets.has(bucket)) btcBuckets.set(bucket, { n: 0, predicted: 0, market: 0, marketN: 0, actual: 0 });
+      const acc = btcBuckets.get(bucket);
+      acc.n += 1;
+      acc.predicted += model;
+      acc.actual += outcome;
+      if (hasNumber(bet.score_prob)) {
+        acc.market += Number(bet.score_prob);
+        acc.marketN += 1;
+      }
+    }
+    if (hasNumber(bet.score_prob)) {
+      const market = Number(bet.score_prob);
+      btcMarketErr += (market - outcome) * (market - outcome);
+      btcMarketN += 1;
+    }
+  }
+  const btcCalibration = [...btcBuckets.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([bucket, acc]) => ({
+      label: `${bucket * 10}-${bucket * 10 + 10}%`,
+      n: acc.n,
+      predicted: round(acc.predicted / acc.n, 4),
+      market_predicted: acc.marketN ? round(acc.market / acc.marketN, 4) : null,
+      actual: round(acc.actual / acc.n, 4),
+    }));
 
   const brierRow = brierRows.length ? brierRows[0] : null;
   const liveBrierRow = liveBrierRows.length ? liveBrierRows[0] : null;
@@ -600,6 +654,8 @@ export async function buildState(env, data) {
     analyst_calibration: analystCalibration,
     strategy_stats: strategyStats,
     tilt_buckets: tiltBuckets,
+    btc_stats: btcStrategyStats,
+    btc_calibration: btcCalibration,
     learning: {
       brier: brierRow && brierRow.brier !== null && brierRow.brier !== undefined ? round(Number(brierRow.brier), 4) : null,
       market_brier:
@@ -631,6 +687,10 @@ export async function buildState(env, data) {
       analyst_brier: analystModelN ? round(analystModelErr / analystModelN, 4) : null,
       analyst_score_samples: analystScoreN,
       analyst_score_brier: analystScoreN ? round(analystScoreErr / analystScoreN, 4) : null,
+      btc_samples: btcModelN,
+      btc_brier: btcModelN ? round(btcModelErr / btcModelN, 4) : null,
+      btc_market_samples: btcMarketN,
+      btc_market_brier: btcMarketN ? round(btcMarketErr / btcMarketN, 4) : null,
     },
     equity_curve: curve.length
       ? curve.map((row) => ({ ts: row.ts, equity: Number(row.equity) }))
