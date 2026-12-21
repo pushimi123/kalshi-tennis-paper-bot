@@ -7,13 +7,9 @@
 import {
   ANALYST_RULE,
   ANALYST_AI_MAX_CALLS,
-  BTC15M_CANDLES_URL,
   BTC15M_MAX_OPEN,
   BTC15M_RULE,
   BTC15M_SERIES,
-  BTC15M_SIGMA_DEFAULT,
-  BTC15M_SIGMA_TTL,
-  BTC15M_SPOT_URL,
   CHAT_PICK_TTL_MIN,
   CONTEXT_HISTORY_DAYS,
   CYCLE_LOCK_SECONDS,
@@ -91,7 +87,7 @@ import {
 import { surfaceFor, tournamentFromRules } from "./context.js";
 import { groupEvents } from "./feed.js";
 import { analyzeLiveMatch } from "./analyst.js";
-import { btc15mEntry, fetchPublicJson, parseBtcSpot, pickBtcWindow, sigma1mFromCandles } from "./btc15m.js";
+import { btc15mEntry, pickBtcWindow } from "./btc15m.js";
 import { aiAnalyzeLiveMatch, aiAnalystConfig, applyChatPick } from "./ai_analyst.js";
 import { gameRolloverTrigger } from "./game_rollover.js";
 import { budgetLeft, getJson, MAX_CALLS, resetCalls, setOutboundReserve } from "./kalshi.js";
@@ -2611,9 +2607,9 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   }
 
   // --- BTC 15-minute paper analyst (KXBTC15M) ---
-  // One KXBTC15M market per 15-minute window. Read the open window and the
-  // BTC spot price, compute a fair chance from spot vs strike and realised
-  // volatility, and buy the side with the best edge after fee (btc15m.js).
+  // One KXBTC15M market per 15-minute window. Wait for the last 2-3 minutes,
+  // then buy YES when the market mid is at least 92c and the ask is at most
+  // 95c (btc15m.js). The rule holds to settlement.
   let btcOpened = 0;
   {
     let note = btcFeed ? "no open window" : "no feed";
@@ -2630,18 +2626,18 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
         const quoteAge = Math.max(0, (now * 1000 - (window.quote_ms || now * 1000)) / 1000);
         const result = btc15mEntry({
           market: window,
-          spot: btcFeed.spot,
-          sigma1m: btcFeed.sigma1m,
           nowMs: now * 1000,
           quoteAgeSeconds: quoteAge,
+          bankroll: balance,
         });
         if (!result) {
           note = "no quote";
         } else {
           const { bet: cand, analysis } = result;
           note =
-            `${analysis.strategy} @ ${analysis.ask_cents}c, model ${(analysis.model_prob * 100).toFixed(1)}% ` +
-            `vs market ${(analysis.market_prob * 100).toFixed(1)}%, edge ${analysis.edge >= 0 ? "+" : ""}${(analysis.edge * 100).toFixed(1)}c`;
+            `${analysis.strategy} @ ${analysis.ask_cents}c, mid ${(analysis.market_prob * 100).toFixed(1)}%, ` +
+            `edge after fee ${analysis.edge >= 0 ? "+" : ""}${(analysis.edge * 100).toFixed(1)}c, ` +
+            `${analysis.minutes_left.toFixed(1)} min left`;
           if (cand) {
             const debit = round(cand.cost + cand.fee, 4);
             if (debit > balance) {
@@ -2687,9 +2683,9 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
               addLog(
                 "bet",
                 `BTC15M BET ${cand.event_title}: ${cand.side.toUpperCase()} ${cand.contracts}x ${cand.player} @ ` +
-                  `${cand.price_cents}c | ${cand.strategy} edge +${(cand.edge * 100).toFixed(1)}c, model ` +
-                  `${(cand.model_prob * 100).toFixed(1)}% vs market ${(cand.score_prob * 100).toFixed(1)}% | spot $${cand.spot} ` +
-                  `vs strike $${cand.strike}, ${cand.minutes_left.toFixed(1)} min left, sigma ${(cand.sigma1m * 100).toFixed(2)}%/min | balance $${balance.toFixed(2)}`
+                  `${cand.price_cents}c | ${cand.strategy} mid ${(cand.model_prob * 100).toFixed(1)}% ` +
+                  `vs ask ${cand.price_cents}c, spread ${cand.spread}c | strike $${cand.strike}, ` +
+                  `${cand.minutes_left.toFixed(1)} min left | balance $${balance.toFixed(2)}`
               );
               betRows.push({
                 created_at: stamp,
@@ -3024,38 +3020,14 @@ export async function buildLive(env, options = {}) {
   };
 
   // BTC 15-minute window data for this cycle. Read it before the tennis
-  // refresh so the two calls are always inside the budget. The spot price and
-  // the 1-minute volatility (cached 15 minutes) are handed to runCycleStep.
+  // refresh so the call is always inside the budget. The rule needs only the
+  // Kalshi quote (mid, ask, spread and time left), not the spot price.
   let btcFeed = null;
-  if (cycleDue && budgetLeft() >= 2) {
+  if (cycleDue && budgetLeft() >= 1) {
     try {
       const page = await getJson("/markets", { series_ticker: BTC15M_SERIES, status: "open", limit: 5 });
       const window = pickBtcWindow(page.markets || [], now * 1000);
-      if (window) {
-        let sigma = null;
-        const sigmaHit = snapshots.get("btc-sigma");
-        if (sigmaHit && now - sigmaHit.ts < BTC15M_SIGMA_TTL && typeof sigmaHit.value === "number") {
-          sigma = sigmaHit.value;
-        } else if (budgetLeft() >= 1) {
-          try {
-            const fresh = sigma1mFromCandles(await fetchPublicJson(BTC15M_CANDLES_URL));
-            if (fresh !== null) {
-              sigma = fresh;
-              saveCache("btc-sigma", fresh);
-            }
-          } catch (err) {
-            errors.push(`btc candles: ${err.message}`);
-          }
-        }
-        if (budgetLeft() >= 1) {
-          try {
-            const spot = parseBtcSpot(await fetchPublicJson(BTC15M_SPOT_URL));
-            if (spot) btcFeed = { window, spot, sigma1m: sigma === null ? BTC15M_SIGMA_DEFAULT : sigma };
-          } catch (err) {
-            errors.push(`btc spot: ${err.message}`);
-          }
-        }
-      }
+      if (window) btcFeed = { window };
     } catch (err) {
       errors.push(`btc market: ${err.message}`);
     }

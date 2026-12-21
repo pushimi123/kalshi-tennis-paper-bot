@@ -358,29 +358,32 @@ export const KALSHI_TARGETS_TTL = 6 * 3600; // seconds between player identity r
 // BTC 15-minute paper analyst (KXBTC15M, main paper bets book). One market per
 // 15-minute window: YES when the 60-second average of CF Benchmarks BRTI
 // before the close is at least the 60-second average before the open (the
-// strike). Fair chance comes from the BTC spot price against the strike and
-// the 1-minute realised volatility, with the closing 60-second average
-// treated as the price 30 seconds before the close. Buy the side with the
-// best edge after the real fee, only when that edge is at least
-// BTC15M_MIN_EDGE. Price 5-95c, spread 4c or less, at least 2 minutes left,
-// whole contracts worth at least $1. One bet per window, max 4 open. The 7-day
-// research sample showed no proven edge (market Brier 0.190 vs model 0.196),
-// so this is a forward paper test.
+// strike). Full backtest: 6,017 settled windows from 19 Oct to 21 Dec 2026
+// with 1-minute Kalshi quotes and Coinbase candles. The spot vs strike model
+// did not beat the market mid (Brier 0.1660 vs 0.1634; the old 3c rule lost
+// 1.79% after fees). A late high-probability favourite rule did beat the fee:
+// in the last 2-3 minutes buy YES when the market mid is at least 92c and the
+// ask is at most 95c. 352 trades, 96.6% wins, +2.57% ROI after fees (t=2.52);
+// all three date thirds positive and +1.51% with a 1c worse fill. Price 5-95c,
+// spread 4c or less, 2-3 minutes left, whole contracts worth at least $1, one
+// bet per window, max 4 open. The live tick runs near :05 each minute, so the
+// 1.5-3.1 minute window catches the 3-minute and 2-minute checks with a small
+// timing margin. Stake target is 10% of available cash, at least the $1 minimum
+// in whole contracts, so bet size grows with the bankroll. This is still a
+// forward paper test.
 export const BTC15M_SERIES = "KXBTC15M";
-export const BTC15M_RULE = "btc15m_spot_edge_v1";
+export const BTC15M_RULE = "btc15m_late_favorite_v2";
+export const BTC15M_STRATEGY = "btc_late_fav_yes";
 export const BTC15M_MIN_PRICE = 5;
 export const BTC15M_MAX_PRICE = 95;
 export const BTC15M_MAX_SPREAD = 4;
-export const BTC15M_MIN_EDGE = 0.03;
-export const BTC15M_MIN_MINUTES_LEFT = 2;
-export const BTC15M_MAX_MINUTES_LEFT = 14.5;
+export const BTC15M_MIN_MID = 92;
+export const BTC15M_MIN_MINUTES_LEFT = 1.5;
+export const BTC15M_MAX_MINUTES_LEFT = 3.1;
 export const BTC15M_MIN_COST_CENTS = 100;
+export const BTC15M_STAKE_FRACTION = 0.1;
 export const BTC15M_MAX_OPEN = 4;
 export const BTC15M_MAX_AGE_SECONDS = 120;
-export const BTC15M_SIGMA_TTL = 900;
-export const BTC15M_SIGMA_DEFAULT = 0.0008;
-export const BTC15M_SPOT_URL = "https://api.exchange.coinbase.com/products/BTC-USD/ticker";
-export const BTC15M_CANDLES_URL = "https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=60";
 
 export const BOT_POLL_SECONDS = 60;
 export const CYCLE_SECONDS = 50; // one trading step per minute; allows a few seconds of pinger jitter
