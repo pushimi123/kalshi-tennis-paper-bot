@@ -6,6 +6,7 @@
 // write of the step as one transaction.
 import {
   ANALYST_RULE,
+  ANALYST_AI_MAX_CALLS,
   CONTEXT_HISTORY_DAYS,
   CYCLE_LOCK_SECONDS,
   CYCLE_SECONDS,
@@ -82,6 +83,7 @@ import {
 import { surfaceFor, tournamentFromRules } from "./context.js";
 import { groupEvents } from "./feed.js";
 import { analyzeLiveMatch } from "./analyst.js";
+import { aiAnalyzeLiveMatch, aiAnalystConfig } from "./ai_analyst.js";
 import { gameRolloverTrigger } from "./game_rollover.js";
 import { budgetLeft, getJson, MAX_CALLS, resetCalls, setOutboundReserve } from "./kalshi.js";
 import { annotateLive, fetchLiveMatches, isLiveStatus, kalshiLiveRow, liveBetReady, seriesHasLiveWindow } from "./livefeed.js";
@@ -2453,6 +2455,8 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   let analystOpened = 0;
   let analystLive = 0;
   let analystNoCash = 0;
+  const analystAiOn = Boolean(aiAnalystConfig(env));
+  let analystAiCalls = 0;
   {
     const openNowCount = betRows.filter((bet) => bet.status === "open").length;
     const analystCapacity = Math.max(0, MAX_OPEN_BETS - openNowCount);
@@ -2468,7 +2472,13 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
       const favRef =
         (swingWatcher && swingWatcher.status === "watching" ? swingWatcher : null) ||
         (rollWatcher && rollWatcher.status === "watching" ? rollWatcher : null);
-      const result = analyzeLiveMatch(rows, { liveBetReady, nowMs: now * 1000, favRef });
+      let result = null;
+      if (analystAiOn && analystAiCalls < ANALYST_AI_MAX_CALLS) {
+        analystAiCalls += 1;
+        result = await aiAnalyzeLiveMatch(rows, { liveBetReady, nowMs: now * 1000, favRef, env });
+      } else {
+        result = analyzeLiveMatch(rows, { liveBetReady, nowMs: now * 1000, favRef });
+      }
       if (!result) continue;
       const { bet: cand, analysis } = result;
       notes.push(
@@ -2484,7 +2494,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
         continue;
       }
       const title = cand.event_title || `${cand.player} match`;
-      const version = cand.exit_policy === "take_profit_40c" ? PAPER_SWING_RULE : ANALYST_RULE;
+      const version = cand.exit_policy === "take_profit_40c" ? PAPER_SWING_RULE : cand.rule || ANALYST_RULE;
       writes.push(
         env.DB.prepare(
           `INSERT OR IGNORE INTO bets(created_at, event_ticker, market_ticker, tour, event_title, player,
@@ -2555,7 +2565,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     }
     addLog(
       "info",
-      `ANALYST live ${analystLive} | opened ${analystOpened} | no cash ${analystNoCash} | ${notes.slice(0, 4).join(" ; ")}`
+      `ANALYST live ${analystLive} | opened ${analystOpened} | no cash ${analystNoCash} | AI ${analystAiOn ? `on (${analystAiCalls})` : "off"} | ${notes.slice(0, 4).join(" ; ")}`
     );
   }
 

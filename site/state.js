@@ -526,6 +526,7 @@ export async function buildState(env, data) {
       rollover_max_entry_cents: ROLLOVER_MAX_ENTRY_CENTS,
       rollover_max_spread: ROLLOVER_MAX_SPREAD,
       analyst_rule: ANALYST_RULE,
+      analyst_ai: env && env.ANALYST_AI_KEY ? "on" : "off",
       every_match_min_price: EVERY_MATCH_MIN_PRICE,
       every_match_max_price: EVERY_MATCH_MAX_PRICE,
       every_match_max_spread: EVERY_MATCH_MAX_SPREAD,

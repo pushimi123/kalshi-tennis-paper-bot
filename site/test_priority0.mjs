@@ -40,6 +40,7 @@ import { annotateLive, liveBetReady } from "./livefeed.js";
 import {
   EVERY_MATCH_FALLBACK_MINUTES,
   ANALYST_RULE,
+  ANALYST_AI_RULE,
   LIVE_HIGH_FAV_BETS_ENABLED,
   ROLLOVER_HEAVY_PRE_MID,
   ROLLOVER_MAX_ENTRY_CENTS,
@@ -70,6 +71,7 @@ import { gulinTrigger, paperAddonResult, prematchFavorite } from "./paper_addons
 import { collectSwingEntries, swingCandidate, swingContracts, swingDiagnostics, swingPreMatchRef } from "./swing.js";
 import { gameRolloverPreMatchRef, gameRolloverTrigger } from "./game_rollover.js";
 import { analyzeLiveMatch, strengthTilt } from "./analyst.js";
+import { aiAnalyzeLiveMatch } from "./ai_analyst.js";
 import { exitDecision } from "./trading.js";
 import { blendedServePct, liveScorePaperEntry, liveWinProbability, parseLiveScore } from "./winprob.js";
 import { compareExitPolicies, summarizeExitPolicies } from "./exits.js";
@@ -1399,6 +1401,47 @@ const freshDb = (file) => {
       analyzeLiveMatch(makeRows().map((row) => ({ ...row, series: "KXATPCHALLENGERDOUBLES" })), { liveBetReady, nowMs: Date.now() }) === null &&
       analyzeLiveMatch(makeRows().map((row) => ({ ...row, series_age: 300 })), { liveBetReady, nowMs: Date.now() }) === null,
     ""
+  );
+
+  // Optional AI analyst: uses the model pick when configured, falls back otherwise.
+  const aiEnv = {
+    ANALYST_AI_KEY: "test-key",
+    ANALYST_AI_URL: "https://example.test/v1/chat/completions",
+    ANALYST_AI_MODEL: "test-model",
+  };
+  const aiReply = (content) => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ choices: [{ message: { content: JSON.stringify(content) } }] }),
+  });
+  const aiPick = await aiAnalyzeLiveMatch(makeRows(), {
+    liveBetReady,
+    nowMs: Date.now(),
+    env: aiEnv,
+    fetchFn: async () =>
+      aiReply({ player: "Beta Two", strategy: "leader_hold", exit: "hold", confidence: 0.7, reason: "test pick" }),
+  });
+  check(
+    "AI analyst bets the player and strategy the model chooses",
+    Boolean(aiPick && aiPick.bet) && aiPick.bet.rule === ANALYST_AI_RULE && aiPick.bet.ticker === "EM-2" &&
+      aiPick.bet.player === "Beta Two" && aiPick.bet.strategy === "leader_hold" && aiPick.bet.exit_policy === "hold" &&
+      aiPick.analysis.source === "ai" && aiPick.analysis.ai_reason === "test pick",
+    JSON.stringify(aiPick)
+  );
+  const aiFallback = await aiAnalyzeLiveMatch(makeRows(), {
+    liveBetReady,
+    nowMs: Date.now(),
+    env: aiEnv,
+    fetchFn: async () => {
+      throw new Error("network down");
+    },
+  });
+  const aiOff = await aiAnalyzeLiveMatch(makeRows(), { liveBetReady, nowMs: Date.now(), env: {} });
+  check(
+    "AI analyst falls back to the statistical analyst when the model call fails or no key is set",
+    Boolean(aiFallback && aiFallback.bet) && aiFallback.bet.rule === ANALYST_RULE && aiFallback.bet.ticker === "EM-1" &&
+      aiFallback.analysis.strategy === "leader_hold" && aiOff?.bet?.rule === ANALYST_RULE,
+    JSON.stringify({ fallback: aiFallback, off: aiOff })
   );
 }
 
