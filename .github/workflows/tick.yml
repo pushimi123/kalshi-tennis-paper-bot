@@ -8,13 +8,18 @@ name: bot tick
 #   - enrich: one extra-data step every 5 minutes, in its own job so an archive
 #             read or write never delays a trading cycle.
 # Short per-request timeouts stop one slow call from blocking a loop.
-# Two schedules run as backup for each other: the 5-minute one is the main
-# trigger, and the hourly :37 one starts a run if the 5-minute one stalls.
+# When the tick loop ends, the tick job starts a new workflow run itself. That
+# run waits only for this job to finish and does not depend on the next
+# scheduled event. The schedules below remain as a backup.
 on:
   schedule:
     - cron: "*/5 * * * *"
     - cron: "37 * * * *"
   workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
 
 jobs:
   tick:
@@ -39,6 +44,19 @@ jobs:
             tick_code=$(curl -sS --connect-timeout 10 --max-time 55 -o /dev/null -w "%{http_code}" "https://kalshi-tennis-board-zyqsta.freebuff.site/api/tick" || echo "ERR")
             echo "$stamp tick $tick_code"
           done
+
+      - name: Start the next tick run when this loop ends
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          curl -sS -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/tick.yml/dispatches" \
+            -d '{"ref":"main"}'
+          echo "next tick run requested"
 
   enrich:
     runs-on: ubuntu-latest
