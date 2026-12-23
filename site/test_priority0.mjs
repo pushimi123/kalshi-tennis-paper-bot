@@ -39,8 +39,43 @@ import { advanceSettlementCursor, planSeriesRefresh, planSettlementSeries } from
 import { annotateLive, liveBetReady } from "./livefeed.js";
 import {
   EVERY_MATCH_FALLBACK_MINUTES,
+  ANALYST_BETS_ENABLED,
   ANALYST_RULE,
   ANALYST_AI_RULE,
+  BETS_ENABLED,
+  BTC15M_BETS_ENABLED,
+  HEAVY_DIP_ENABLED,
+  HEAVY_DIP_LEGACY_RULES,
+  HEAVY_DIP_MAX_AFTER_MINUTES,
+  HEAVY_DIP_MAX_ASK,
+  HEAVY_DIP_MAX_ENTRIES,
+  HEAVY_DIP_MAX_OPEN,
+  HEAVY_DIP_MAX_SPREAD,
+  HEAVY_DIP_MIN_AFTER_MINUTES,
+  HEAVY_DIP_MIN_ASK,
+  HEAVY_DIP_MIN_COST_CENTS,
+  HEAVY_DIP_MIN_DROP_CENTS,
+  HEAVY_DIP_MIN_LIVE_MID,
+  HEAVY_DIP_MIN_PRE_MID,
+  HEAVY_DIP_REENTRY_DROP_CENTS,
+  HEAVY_DIP_RULE,
+  MODERATE_DIP_ENABLED,
+  MODERATE_DIP_LEGACY_RULES,
+  MODERATE_DIP_MAX_AFTER_MINUTES,
+  MODERATE_DIP_MAX_ASK,
+  MODERATE_DIP_MAX_ENTRIES,
+  MODERATE_DIP_MAX_PRE_MID,
+  MODERATE_DIP_MAX_SPREAD,
+  MODERATE_DIP_MIN_AFTER_MINUTES,
+  MODERATE_DIP_MIN_ASK,
+  MODERATE_DIP_MIN_COST_CENTS,
+  MODERATE_DIP_MIN_DROP_CENTS,
+  MODERATE_DIP_MIN_LIVE_MID,
+  MODERATE_DIP_MIN_PRE_MID,
+  MODERATE_DIP_REENTRY_DROP_CENTS,
+  MODERATE_DIP_RULE,
+  PAPER_WATCHERS_ENABLED,
+  BTC15M_MIN_COST_CENTS,
   BTC15M_RULE,
   CHAT_ANALYST_RULE,
   LIVE_HIGH_FAV_BETS_ENABLED,
@@ -52,6 +87,8 @@ import {
   ROLLOVER_MIN_GAME_DIFF,
   ROLLOVER_MIN_PRE_MID,
   ROLLOVER_RULE,
+  PAPER_ADDON_PAUSED_RULES,
+  PAPER_ADDON_RULE,
   PAPER_GULIN_DOUBLES_RULE,
   PAPER_GULIN_RULE,
   PAPER_LIVE_HIGH_FAV_RULE,
@@ -70,6 +107,7 @@ import {
   isLegacySwingRule,
 } from "./config.js";
 import { gulinTrigger, paperAddonResult, prematchFavorite } from "./paper_addons.js";
+import { heavyDipPreMatchRef, heavyDipTrigger, moderateDipPreMatchRef, moderateDipTrigger } from "./heavy_dip.js";
 import { collectSwingEntries, swingCandidate, swingContracts, swingDiagnostics, swingPreMatchRef } from "./swing.js";
 import { gameRolloverPreMatchRef, gameRolloverTrigger } from "./game_rollover.js";
 import { analyzeLiveMatch, strengthTilt } from "./analyst.js";
@@ -328,23 +366,31 @@ const freshDb = (file) => {
   const pre = await run(env, insert, [...betArgs, 0]);
   const live = await run(env, insert, ["2026-12-16T01:00:00Z", ...betArgs.slice(1, 7), 0.85, 2, 1.7, 0.02, 0.9, 0.05, "calibrated-market-skill", 1]);
   const dup = await run(env, insert, ["2026-12-16T02:00:00Z", ...betArgs.slice(1, 7), 0.85, 2, 1.7, 0.02, 0.9, 0.05, "calibrated-market-skill", 1]);
+  const insertEntry =
+    `INSERT OR IGNORE INTO bets(created_at, event_ticker, market_ticker, tour, event_title, player,
+      side, price, contracts, cost, fee, model_prob, edge, status, model_version, is_live, entry_no)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)`;
+  const secondLive = await run(env, insertEntry, ["2026-12-16T02:05:00Z", "KXTEST-2", "KXTEST-2-A", "ATP", "A vs B", "A", "yes", 0.8, 2, 1.6, 0.02, 0.9, 0.05, "calibrated-market-skill", 1, 2]);
+  const dupSecond = await run(env, insertEntry, ["2026-12-16T02:06:00Z", "KXTEST-2", "KXTEST-2-A", "ATP", "A vs B", "A", "yes", 0.8, 2, 1.6, 0.02, 0.9, 0.05, "calibrated-market-skill", 1, 2]);
   check(
-    "bets allow a pre-match bet and a live bet on the same market",
-    Number(pre.meta.changes) === 1 && Number(live.meta.changes) === 1 && Number(dup.meta.changes) === 0,
-    JSON.stringify({ pre: pre.meta.changes, live: live.meta.changes, dup: dup.meta.changes })
+    "bets allow a pre-match bet and two live entries on the same market",
+    Number(pre.meta.changes) === 1 && Number(live.meta.changes) === 1 && Number(dup.meta.changes) === 0 &&
+      Number(secondLive.meta.changes) === 1 && Number(dupSecond.meta.changes) === 0,
+    JSON.stringify({ pre: pre.meta.changes, live: live.meta.changes, dup: dup.meta.changes, second: secondLive.meta.changes, dupSecond: dupSecond.meta.changes })
   );
   const rows = await all(env, "SELECT * FROM bets ORDER BY id");
-  const keys = rows.map((row) => betEventKey(row.market_ticker, row.is_live));
+  const keys = rows.map((row) => betEventKey(row.market_ticker, row.is_live, row.entry_no));
   const plan = rebuildLedger({ bets: rows });
   check(
-    "pre-match and live bets on one market keep separate ledger keys and balanced cash",
-    keys.length === 2 &&
+    "pre-match and both live entries keep separate ledger keys and balanced cash",
+    keys.length === 3 &&
       keys[0] === "bet:KXTEST-2-A" &&
       keys[1] === "bet:KXTEST-2-A:live" &&
-      new Set(keys).size === 2 &&
-      plan.rows.length === 2 &&
+      keys[2] === "bet:KXTEST-2-A:live:2" &&
+      new Set(keys).size === 3 &&
+      plan.rows.length === 3 &&
       plan.rows.every((row) => row.kind === "bet") &&
-      plan.finalCash === 16.76,
+      plan.finalCash === 15.14,
     JSON.stringify({ keys, rows: plan.rows.length, cash: plan.finalCash })
   );
 }
@@ -370,6 +416,48 @@ const freshDb = (file) => {
     "the optional cursor never pushes an open-bet series out",
     JSON.stringify(planA.openPicks) === JSON.stringify(planB.openPicks),
     JSON.stringify({ a: planA.openPicks, b: planB.openPicks })
+  );
+  const triggeredPaper = new Set(["KXWTAMATCH"]);
+  const paperPlan = planSettlementSeries({
+    series,
+    openBetSeries,
+    triggeredPaperSeries: triggeredPaper,
+    stats,
+    openCursor: 0,
+    cursor: 4,
+    limit: 3,
+  });
+  check(
+    "triggered paper add-on series go first in the settlement sweep",
+    paperPlan.openPicks.length === 3 &&
+      paperPlan.openPicks.includes("KXWTAMATCH") &&
+      paperPlan.picks.slice(0, 3).every((ticker) => openBetSeries.has(ticker) || triggeredPaper.has(ticker)),
+    JSON.stringify({ openPicks: paperPlan.openPicks, picks: paperPlan.picks })
+  );
+  check(
+    "open-bet series stay ahead of a triggered paper series in the first group",
+    paperPlan.openPicks.slice(0, 2).every((ticker) => openBetSeries.has(ticker)) &&
+      paperPlan.openPicks[2] === "KXWTAMATCH",
+    JSON.stringify({ openPicks: paperPlan.openPicks })
+  );
+  check(
+    "a triggered paper series is not repeated in the optional rotation",
+    paperPlan.restPicks.every((ticker) => !triggeredPaper.has(ticker) && !openBetSeries.has(ticker)) &&
+      paperPlan.picks.length === new Set(paperPlan.picks).size,
+    JSON.stringify({ picks: paperPlan.picks })
+  );
+  const paperOnly = planSettlementSeries({
+    series,
+    triggeredPaperSeries: new Set(["KXITFMATCH"]),
+    stats,
+    openCursor: 0,
+    cursor: 0,
+    limit: 1,
+  });
+  check(
+    "a triggered paper series is picked even when it ranks last in the optional list",
+    paperOnly.openPicks[0] === "KXITFMATCH" && paperOnly.picks[0] === "KXITFMATCH",
+    JSON.stringify({ picks: paperOnly.picks })
   );
   const moreOpen = new Set(["O4", "O1", "O2", "O3"]);
   const rotationA = planSettlementSeries({ series: [], openBetSeries: moreOpen, openCursor: 0, limit: 2 });
@@ -670,6 +758,36 @@ const freshDb = (file) => {
   );
   const missing = exitDecision(swingBet, null, null, nowSeconds);
   check("a favourite-dip trade waits when the quote is missing", missing.sell === false && missing.cents === null, JSON.stringify(missing));
+  const comebackBet = {
+    side: "yes",
+    price: 0.09,
+    contracts: 11,
+    cost: 0.99,
+    fee: 0.07,
+    last_cents: 9,
+    peak_cents: 9,
+    model_version: ANALYST_RULE,
+    strategy: "comeback_value",
+    is_live: 1,
+  };
+  const comeback = exitDecision(comebackBet, { bid: 49, ask: 50 }, 0.4, nowSeconds);
+  check(
+    "a comeback_value analyst bet holds and reports its mark and peak",
+    comeback.sell === false && comeback.reason === "holding to settlement" &&
+      comeback.cents === 49 && comeback.lastCents === 49 && comeback.peakCents === 49,
+    JSON.stringify(comeback)
+  );
+}
+
+// ------------------------------------------------------ paper add-on config
+{
+  check(
+    "paper add-on watches 90c+ favorites and the 70-79c add-on is paused",
+    PAPER_ADDON_RULE === "live_addon_30m_pre90_d5_hold_v1" &&
+      PAPER_ADDON_PAUSED_RULES.includes("live_addon_30m_70_79_d10") &&
+      !PAPER_ADDON_PAUSED_RULES.includes(PAPER_ADDON_RULE),
+    JSON.stringify({ rule: PAPER_ADDON_RULE, paused: PAPER_ADDON_PAUSED_RULES })
+  );
 }
 
 // ------------------------------------------------------ paper Gulin logger
@@ -1069,6 +1187,13 @@ const freshDb = (file) => {
     PREMATCH_BETS_ENABLED === false && LIVE_HIGH_FAV_BETS_ENABLED === false,
     JSON.stringify({ PREMATCH_BETS_ENABLED, LIVE_HIGH_FAV_BETS_ENABLED })
   );
+  check(
+    "only the two live dip rules are on; old tennis and BTC rules and paper watchers are off",
+    BETS_ENABLED === true && PAPER_WATCHERS_ENABLED === false &&
+      ANALYST_BETS_ENABLED === false && BTC15M_BETS_ENABLED === false &&
+      HEAVY_DIP_ENABLED === true && MODERATE_DIP_ENABLED === true,
+    JSON.stringify({ BETS_ENABLED, PAPER_WATCHERS_ENABLED, ANALYST_BETS_ENABLED, BTC15M_BETS_ENABLED, HEAVY_DIP_ENABLED, MODERATE_DIP_ENABLED })
+  );
   const nowMs = Date.now();
   const favRow = {
     ticker: "HF-1",
@@ -1101,6 +1226,165 @@ const freshDb = (file) => {
       liveHighFavPaperEntry([{ ...favRow, live: false }], nowMs, { liveBetReady }) === null &&
       liveHighFavPaperEntry([{ ...favRow, model_prob: 0.8 }], nowMs, { liveBetReady }) === null,
     JSON.stringify({ stale: liveHighFavPaperEntry([{ ...favRow, series_age: 300 }], nowMs, { liveBetReady }), pre: liveHighFavPaperEntry([{ ...favRow, live: false }], nowMs, { liveBetReady }) })
+  );
+}
+
+// ------------------------------------------ heavy-favourite live dip rule
+{
+  const nowMs = Date.now();
+  const startMs = nowMs - 20 * 60000;
+  const startIso = new Date(startMs).toISOString();
+  const preRows = [
+    { ticker: "HD-A", event_ticker: "HD-E", player: "Heavy Fav", event_title: "Heavy Fav vs Dog Two", tour: "ATP", series: "KXITFMATCH", mid: 97, bid: 96, ask: 98, start_time: startIso, live: false },
+    { ticker: "HD-B", event_ticker: "HD-E", player: "Dog Two", event_title: "Heavy Fav vs Dog Two", tour: "ATP", series: "KXITFMATCH", mid: 3, bid: 2, ask: 4, start_time: startIso, live: false },
+  ];
+  const ref = heavyDipPreMatchRef(preRows);
+  check(
+    "heavy dip freezes a 96c+ pre-match favourite (singles only)",
+    HEAVY_DIP_MIN_PRE_MID === 96 && HEAVY_DIP_MIN_DROP_CENTS === 6 &&
+      HEAVY_DIP_MIN_AFTER_MINUTES === 10 && HEAVY_DIP_MAX_AFTER_MINUTES === 75 &&
+      HEAVY_DIP_MIN_LIVE_MID === 50 && HEAVY_DIP_MAX_SPREAD === 5 &&
+      HEAVY_DIP_MIN_ASK === 5 && HEAVY_DIP_MAX_ASK === 95 &&
+      HEAVY_DIP_MIN_COST_CENTS === 100 && HEAVY_DIP_MAX_OPEN === 25 &&
+      HEAVY_DIP_MAX_ENTRIES === 2 && HEAVY_DIP_REENTRY_DROP_CENTS === 5 &&
+      HEAVY_DIP_RULE.includes("_pre96_") && HEAVY_DIP_RULE.includes("_d6_") &&
+      HEAVY_DIP_RULE.includes("_75m_") && HEAVY_DIP_RULE.includes("_2e5c_") &&
+      HEAVY_DIP_LEGACY_RULES.includes("live_heavy_fav_dip_pre96_d6_10_75m_hold_v2") &&
+      Boolean(ref) && ref.market_ticker === "HD-A" && ref.pre_mid === 97 &&
+      heavyDipPreMatchRef([
+        { ...preRows[0], mid: 95, bid: 94, ask: 96 },
+        { ...preRows[1], mid: 5, bid: 4, ask: 6 },
+      ]) === null &&
+      heavyDipPreMatchRef(preRows.map((row) => ({ ...row, series: "KXITFDOUBLES" }))) === null &&
+      Boolean(heavyDipPreMatchRef(preRows.map((row) => ({ ...row, series: "KXATPCHALLENGERMATCH" })))),
+    JSON.stringify({ ref, rule: HEAVY_DIP_RULE })
+  );
+  const liveRow = {
+    ...preRows[0],
+    live: true,
+    live_source: "kalshi",
+    series_age: 15,
+    bid: 88,
+    ask: 89,
+    mid: 88.5,
+    no_ask: 12,
+    model_prob: 0.97,
+  };
+  const watcher = { ...ref, status: "watching", start_time: startIso };
+  const cand = heavyDipTrigger(liveRow, watcher, nowMs);
+  check(
+    "heavy dip buys YES at the live ask when a 96c+ favourite drops 6c+",
+    Boolean(cand) && cand.side === "yes" && cand.price_cents === 89 && cand.price === 0.89 &&
+      cand.contracts === 2 && cand.cost === 1.78 && cand.drop_cents === 8.5 &&
+      cand.elapsed_min === 20 && cand.trigger_ask === 89 && cand.trigger_minute === 20 &&
+      cand.pre_mid === 97 && cand.live_mid === 88.5 && cand.spread === 1 &&
+      cand.strategy === "heavy_fav_dip",
+    JSON.stringify(cand)
+  );
+  check(
+    "heavy dip rejects early, late, wrong side, weak drop, wide spread and stale quotes",
+    heavyDipTrigger(liveRow, watcher, startMs + 9 * 60000) === null &&
+      heavyDipTrigger(liveRow, watcher, startMs + 76 * 60000) === null &&
+      heavyDipTrigger(liveRow, { ...watcher, market_ticker: "HD-B" }, nowMs) === null &&
+      heavyDipTrigger(liveRow, { ...watcher, pre_mid: 95 }, nowMs) === null &&
+      heavyDipTrigger({ ...liveRow, bid: 91, ask: 92, mid: 91.5 }, watcher, nowMs) === null &&
+      heavyDipTrigger({ ...liveRow, bid: 84, ask: 90 }, watcher, nowMs) === null &&
+      heavyDipTrigger({ ...liveRow, live_source: "window" }, watcher, nowMs) === null &&
+      heavyDipTrigger({ ...liveRow, series_age: 121 }, watcher, nowMs) === null &&
+      heavyDipTrigger({ ...liveRow, series: "KXITFDOUBLES" }, watcher, nowMs) === null &&
+      Boolean(heavyDipTrigger({ ...liveRow, bid: 90, ask: 92, mid: 91 }, watcher, nowMs)),
+    ""
+  );
+  const triggerWatcher = { ...watcher, status: "triggered", trigger_mid: 88.5 };
+  const reentryRow = { ...liveRow, bid: 81.5, ask: 82.5, mid: 82, no_ask: 18 };
+  const reentryCand = heavyDipTrigger(reentryRow, triggerWatcher, nowMs, { reentry: true, lastMid: 88.5, entryNo: 2 });
+  check(
+    "heavy dip allows a second entry only when the live mid falls 5c more",
+    Boolean(reentryCand) && reentryCand.entry_no === 2 && reentryCand.price_cents === 82.5 &&
+      heavyDipTrigger(reentryRow, watcher, nowMs, { reentry: true, lastMid: 88.5, entryNo: 2 }) === null &&
+      heavyDipTrigger({ ...liveRow, bid: 85, ask: 86, mid: 85.5 }, triggerWatcher, nowMs, { reentry: true, lastMid: 88.5, entryNo: 2 }) === null &&
+      heavyDipTrigger(reentryRow, triggerWatcher, nowMs) === null &&
+      cand.entry_no === 1 &&
+    JSON.stringify({ reentryCand, blockedReentry: heavyDipTrigger({ ...liveRow, bid: 85, ask: 86, mid: 85.5 }, triggerWatcher, nowMs, { reentry: true, lastMid: 88.5, entryNo: 2 }) })
+  );
+
+  // Moderate band: 90c up to (not including) 92c pre-match, live drop 8c+.
+  const modPreRows = [
+    { ticker: "MD-A", event_ticker: "MD-E", player: "Moderate Fav", event_title: "Moderate Fav vs Dog Two", tour: "ATP", series: "KXITFMATCH", mid: 91, bid: 90, ask: 92, start_time: startIso, live: false },
+    { ticker: "MD-B", event_ticker: "MD-E", player: "Dog Two", event_title: "Moderate Fav vs Dog Two", tour: "ATP", series: "KXITFMATCH", mid: 9, bid: 8, ask: 10, start_time: startIso, live: false },
+  ];
+  const modRef = moderateDipPreMatchRef(modPreRows);
+  check(
+    "moderate dip freezes a 90-92c pre-match favourite (singles only)",
+    MODERATE_DIP_MIN_PRE_MID === 90 && MODERATE_DIP_MAX_PRE_MID === 92 &&
+      MODERATE_DIP_MIN_DROP_CENTS === 8 &&
+      MODERATE_DIP_MIN_AFTER_MINUTES === 10 && MODERATE_DIP_MAX_AFTER_MINUTES === 75 &&
+      MODERATE_DIP_MIN_LIVE_MID === 50 && MODERATE_DIP_MAX_SPREAD === 5 &&
+      MODERATE_DIP_MIN_ASK === 5 && MODERATE_DIP_MAX_ASK === 95 &&
+      MODERATE_DIP_MIN_COST_CENTS === 100 &&
+      MODERATE_DIP_RULE.includes("_pre90_92_") && MODERATE_DIP_RULE.includes("_d8_") &&
+      MODERATE_DIP_RULE.includes("_75m_") &&
+      MODERATE_DIP_MAX_ENTRIES === 2 && MODERATE_DIP_REENTRY_DROP_CENTS === 5 &&
+      MODERATE_DIP_RULE.includes("_2e5c_") &&
+      MODERATE_DIP_LEGACY_RULES.includes("live_moderate_fav_dip_pre90_92_d8_10_75m_hold_v1") &&
+      Boolean(modRef) && modRef.market_ticker === "MD-A" && modRef.pre_mid === 91 &&
+      moderateDipPreMatchRef([
+        { ...modPreRows[0], mid: 89.5, bid: 89, ask: 90 },
+        { ...modPreRows[1], mid: 10.5, bid: 10, ask: 11 },
+      ]) === null &&
+      moderateDipPreMatchRef([
+        { ...modPreRows[0], mid: 92.5, bid: 92, ask: 93 },
+        { ...modPreRows[1], mid: 7.5, bid: 7, ask: 8 },
+      ]) === null &&
+      moderateDipPreMatchRef([
+        { ...modPreRows[0], mid: 97, bid: 96, ask: 98 },
+        { ...modPreRows[1], mid: 3, bid: 2, ask: 4 },
+      ]) === null &&
+      moderateDipPreMatchRef(modPreRows.map((row) => ({ ...row, series: "KXITFDOUBLES" }))) === null,
+    JSON.stringify({ ref: modRef, rule: MODERATE_DIP_RULE })
+  );
+  const modLive = {
+    ...modPreRows[0],
+    live: true,
+    live_source: "kalshi",
+    series_age: 15,
+    bid: 82,
+    ask: 83,
+    mid: 82.5,
+    no_ask: 18,
+    model_prob: 0.91,
+  };
+  const modWatcher = { ...modRef, status: "watching", start_time: startIso };
+  const modCand = moderateDipTrigger(modLive, modWatcher, nowMs);
+  check(
+    "moderate dip buys YES at the live ask when a 90-92c favourite drops 8c+",
+    Boolean(modCand) && modCand.side === "yes" && modCand.price_cents === 83 &&
+      modCand.price === 0.83 && modCand.contracts === 2 && modCand.drop_cents === 8.5 &&
+      modCand.elapsed_min === 20 && modCand.pre_mid === 91 && modCand.live_mid === 82.5 &&
+      modCand.spread === 1 && modCand.strategy === "moderate_fav_dip",
+    JSON.stringify(modCand)
+  );
+  check(
+    "moderate dip rejects early, late, wrong side, weak drop, wide spread and stale quotes",
+    moderateDipTrigger(modLive, modWatcher, startMs + 9 * 60000) === null &&
+      moderateDipTrigger(modLive, modWatcher, startMs + 76 * 60000) === null &&
+      moderateDipTrigger(modLive, { ...modWatcher, market_ticker: "MD-B" }, nowMs) === null &&
+      moderateDipTrigger(modLive, { ...modWatcher, pre_mid: 96 }, nowMs) === null &&
+      moderateDipTrigger({ ...modLive, bid: 83, ask: 85, mid: 84 }, modWatcher, nowMs) === null &&
+      moderateDipTrigger({ ...modLive, bid: 76, ask: 83 }, modWatcher, nowMs) === null &&
+      moderateDipTrigger({ ...modLive, live_source: "window" }, modWatcher, nowMs) === null &&
+      moderateDipTrigger({ ...modLive, series_age: 121 }, modWatcher, nowMs) === null &&
+      moderateDipTrigger({ ...modLive, series: "KXITFDOUBLES" }, modWatcher, nowMs) === null,
+    ""
+  );
+  const modTriggerWatcher = { ...modWatcher, status: "triggered", trigger_mid: 82.5 };
+  const modReentryRow = { ...modLive, bid: 76.5, ask: 77.5, mid: 77 };
+  check(
+    "moderate dip allows a second entry only when the live mid falls 5c more",
+    Boolean(moderateDipTrigger(modReentryRow, modTriggerWatcher, nowMs, { reentry: true, lastMid: 82.5, entryNo: 2 })) &&
+      moderateDipTrigger({ ...modLive, bid: 78, ask: 79, mid: 78.5 }, modTriggerWatcher, nowMs, { reentry: true, lastMid: 82.5, entryNo: 2 }) === null &&
+      moderateDipTrigger(modReentryRow, modTriggerWatcher, nowMs) === null,
+    JSON.stringify({ modReentry: moderateDipTrigger(modReentryRow, modTriggerWatcher, nowMs, { reentry: true, lastMid: 82.5, entryNo: 2 }) })
   );
 }
 
@@ -1314,31 +1598,6 @@ const freshDb = (file) => {
       matchup: serveMatchup("Beta Two", "Alpha One", opts.serve ?? 62), live_score: "0-0",
     },
   ];
-  const valuePick = analyzeLiveMatch(makeRows(), { liveBetReady, nowMs: Date.now() }).bet;
-  check(
-    "analyst bets the side with the best edge after fee",
-    Boolean(valuePick) && valuePick.rule === ANALYST_RULE && valuePick.side === "yes" &&
-      valuePick.ticker === "EM-1" && valuePick.reason === "value" && valuePick.strategy === "leader_hold" &&
-      valuePick.edge >= 0 && valuePick.price_cents === 44 && valuePick.contracts === swingContracts(44, 100),
-    JSON.stringify(valuePick)
-  );
-  const favRef = { market_ticker: "EM-1", player: "Alpha One", pre_mid: 55 };
-  const dipPick = analyzeLiveMatch(makeRows(), { liveBetReady, nowMs: Date.now(), favRef }).bet;
-  check(
-    "analyst picks the dip swing exit for a dipped pre-match favourite with positive edge",
-    Boolean(dipPick) && dipPick.strategy === "favourite_dip_swing" && dipPick.exit_policy === "take_profit_40c",
-    JSON.stringify(dipPick)
-  );
-  const favHoldPick = analyzeLiveMatch(makeRows(), {
-    liveBetReady,
-    nowMs: Date.now(),
-    favRef: { ...favRef, pre_mid: 40 },
-  }).bet;
-  check(
-    "analyst holds a pre-match favourite with positive edge when there is no dip",
-    Boolean(favHoldPick) && favHoldPick.strategy === "favourite_hold" && favHoldPick.exit_policy === "hold",
-    JSON.stringify(favHoldPick)
-  );
   // All-data per-match strategy: strong pre-match data tilts the live win chance.
   const richMatchup = (strong, weak) => ({
     me: {
@@ -1361,26 +1620,63 @@ const freshDb = (file) => {
     },
     h2h: strong ? { me: 3, opp: 1, total: 4 } : { me: 1, opp: 3, total: 4 },
   });
+  const strongRows = (opts = {}) =>
+    makeRows({ aBid: 56, aAsk: 57, aMid: 56.5, bBid: 43, bAsk: 44, bMid: 43.5, ...opts }).map((row, index) => ({
+      ...row,
+      matchup: richMatchup(index === 0, index === 1),
+    }));
+  const fairRes = analyzeLiveMatch(makeRows(), { liveBetReady, nowMs: Date.now() });
+  check(
+    "analyst does not bet when the market is fairly priced (no fake edge)",
+    fairRes.bet === null && fairRes.analysis.strategy === "wait",
+    JSON.stringify(fairRes.analysis)
+  );
+  const valuePick = analyzeLiveMatch(strongRows(), { liveBetReady, nowMs: Date.now() }).bet;
+  check(
+    "analyst bets the side with the best edge after fee",
+    Boolean(valuePick) && valuePick.rule === ANALYST_RULE && valuePick.side === "yes" &&
+      valuePick.ticker === "EM-1" && valuePick.reason === "value" && valuePick.strategy === "leader_hold" &&
+      valuePick.edge >= 0 && valuePick.price_cents === 57 && valuePick.contracts === swingContracts(57, 100) &&
+      Math.abs(valuePick.model_prob - 0.595) < 1e-6,
+    JSON.stringify(valuePick)
+  );
+  const favRef = { market_ticker: "EM-1", player: "Alpha One", pre_mid: 70 };
+  const dipPick = analyzeLiveMatch(strongRows(), { liveBetReady, nowMs: Date.now(), favRef }).bet;
+  check(
+    "analyst picks the dip swing exit for a dipped pre-match favourite with positive edge",
+    Boolean(dipPick) && dipPick.strategy === "favourite_dip_swing" && dipPick.exit_policy === "take_profit_40c",
+    JSON.stringify(dipPick)
+  );
+  const favHoldPick = analyzeLiveMatch(strongRows(), {
+    liveBetReady,
+    nowMs: Date.now(),
+    favRef: { ...favRef, pre_mid: 50 },
+  }).bet;
+  check(
+    "analyst holds a pre-match favourite with positive edge when there is no dip",
+    Boolean(favHoldPick) && favHoldPick.strategy === "favourite_hold" && favHoldPick.exit_policy === "hold",
+    JSON.stringify(favHoldPick)
+  );
   const tiltedRows = makeRows().map((row, index) => ({
     ...row,
     matchup: richMatchup(index === 0, index === 1),
   }));
   const tiltedPick = analyzeLiveMatch(tiltedRows, { liveBetReady, nowMs: Date.now() }).bet;
   check(
-    "analyst uses all match data: form, rank, surface, head-to-head and fatigue tilt the win chance",
+    "analyst caps the match data tilt to 3c around the live market chance",
     strengthTilt(tiltedRows[0], tiltedRows[1]) > 0.1 &&
       Boolean(tiltedPick) && tiltedPick.ticker === "EM-1" &&
-      tiltedPick.strength_tilt > 0.1 && tiltedPick.model_prob > tiltedPick.score_prob &&
-      tiltedPick.strategy === "leader_hold",
+      tiltedPick.strength_tilt > 0.1 && Math.abs(tiltedPick.model_prob - 0.46) < 1e-6 &&
+      tiltedPick.score_prob !== tiltedPick.model_prob && tiltedPick.strategy === "comeback_value",
     JSON.stringify({ tilt: strengthTilt(tiltedRows[0], tiltedRows[1]), pick: tiltedPick })
   );
-  const comebackRows = makeRows({ aBid: 18, aAsk: 20, aMid: 19, bBid: 78, bAsk: 80, bMid: 79 }).map((row, index) => ({
+  const comebackRows = makeRows({ aBid: 18, aAsk: 19, aMid: 18.5, bBid: 80, bAsk: 82, bMid: 81 }).map((row, index) => ({
     ...row,
-    matchup: richMatchup(index === 1, index === 0),
+    matchup: richMatchup(index === 0, index === 1),
   }));
   const comebackPick = analyzeLiveMatch(comebackRows, { liveBetReady, nowMs: Date.now() }).bet;
   check(
-    "analyst backs the weaker side when its comeback chance is underpriced",
+    "analyst backs the cheaper side only when its market-anchored chance still beats the ask and fee",
     Boolean(comebackPick) && comebackPick.ticker === "EM-1" &&
       comebackPick.strategy === "comeback_value" && comebackPick.model_prob < 0.5 &&
       comebackPick.edge >= 0,
@@ -1390,14 +1686,13 @@ const freshDb = (file) => {
   const minusTwentyFive = new Date(Date.now() - 25 * 60000).toISOString();
   const fairRows = (start) => makeRows({ aBid: 49, aAsk: 51, aMid: 50, bBid: 49, bAsk: 51, bMid: 50, serve: 50, start });
   const waitRes = analyzeLiveMatch(fairRows(minusFive), { liveBetReady, nowMs: Date.now() });
-  const fallbackRes = analyzeLiveMatch(fairRows(minusTwentyFive), { liveBetReady, nowMs: Date.now() });
+  const lateRes = analyzeLiveMatch(fairRows(minusTwentyFive), { liveBetReady, nowMs: Date.now() });
   check(
-    "analyst waits for value early and takes the best side after 20 minutes in play",
+    "analyst waits when there is no positive edge, even after 20 minutes in play",
     EVERY_MATCH_FALLBACK_MINUTES === 20 &&
       Boolean(waitRes) && waitRes.bet === null && waitRes.analysis.strategy === "wait" &&
-      Boolean(fallbackRes) && fallbackRes.bet?.reason === "fallback" &&
-      fallbackRes.bet?.strategy === "best_price_fallback",
-    JSON.stringify({ wait: waitRes, fallback: fallbackRes })
+      Boolean(lateRes) && lateRes.bet === null && lateRes.analysis.strategy === "wait",
+    JSON.stringify({ wait: waitRes, late: lateRes })
   );
   check(
     "analyst skips a wide spread, doubles and a stale quote",
@@ -1420,7 +1715,7 @@ const freshDb = (file) => {
   check(
     "analyst analyses a new live market without a live score from the live price and match data",
     Boolean(noScoreRes && noScoreRes.bet) && noScoreRes.bet.rule === ANALYST_RULE &&
-      noScoreRes.bet.ticker === "EM-1" && noScoreRes.analysis.strategy === "leader_hold" &&
+      noScoreRes.bet.ticker === "EM-1" && noScoreRes.analysis.strategy === "comeback_value" &&
       noScoreRes.bet.model_prob > noScoreRes.bet.score_prob && noScoreRes.bet.edge >= 0 &&
       analyzeLiveMatch(
         noScoreRows.map((row) => ({ ...row, live_source: "window" })),
@@ -1440,35 +1735,47 @@ const freshDb = (file) => {
     status: 200,
     json: async () => ({ choices: [{ message: { content: JSON.stringify(content) } }] }),
   });
-  const aiPick = await aiAnalyzeLiveMatch(makeRows(), {
+  const aiPick = await aiAnalyzeLiveMatch(strongRows(), {
     liveBetReady,
     nowMs: Date.now(),
     env: aiEnv,
     fetchFn: async () =>
-      aiReply({ player: "Beta Two", strategy: "leader_hold", exit: "hold", confidence: 0.7, reason: "test pick" }),
+      aiReply({ player: "Alpha One", strategy: "leader_hold", exit: "hold", confidence: 0.7, reason: "test pick" }),
   });
   check(
-    "AI analyst bets the player and strategy the model chooses",
-    Boolean(aiPick && aiPick.bet) && aiPick.bet.rule === ANALYST_AI_RULE && aiPick.bet.ticker === "EM-2" &&
-      aiPick.bet.player === "Beta Two" && aiPick.bet.strategy === "leader_hold" && aiPick.bet.exit_policy === "hold" &&
-      aiPick.analysis.source === "ai" && aiPick.analysis.ai_reason === "test pick",
+    "AI analyst bets the player and strategy the model chooses when the bet has a positive edge",
+    Boolean(aiPick && aiPick.bet) && aiPick.bet.rule === ANALYST_AI_RULE && aiPick.bet.ticker === "EM-1" &&
+      aiPick.bet.player === "Alpha One" && aiPick.bet.strategy === "leader_hold" && aiPick.bet.exit_policy === "hold" &&
+      aiPick.bet.edge >= 0 && aiPick.analysis.source === "ai" && aiPick.analysis.ai_reason === "test pick",
     JSON.stringify(aiPick)
   );
-  const chatQuant = analyzeLiveMatch(makeRows(), { liveBetReady, nowMs: Date.now() });
+  const negativeAi = await aiAnalyzeLiveMatch(makeRows(), {
+    liveBetReady,
+    nowMs: Date.now(),
+    env: aiEnv,
+    fetchFn: async () =>
+      aiReply({ player: "Beta Two", strategy: "leader_hold", exit: "hold", confidence: 0.7, reason: "no edge" }),
+  });
+  check(
+    "AI analyst refuses a pick without a positive edge after fee",
+    Boolean(negativeAi) && negativeAi.bet === null,
+    JSON.stringify(negativeAi)
+  );
+  const chatQuant = analyzeLiveMatch(strongRows(), { liveBetReady, nowMs: Date.now() });
   const chatPick = applyChatPick(
-    makeRows(),
-    { player: "Beta Two", strategy: "comeback_value", exit: "hold", confidence: 0.6, reason: "chat test" },
+    strongRows(),
+    { player: "Alpha One", strategy: "leader_hold", exit: "hold", confidence: 0.6, reason: "chat test" },
     chatQuant,
     { liveBetReady, nowMs: Date.now() }
   );
   check(
     "chat analyst uses the pick posted in chat with its rule and safety limits",
-    Boolean(chatPick && chatPick.bet) && chatPick.bet.rule === CHAT_ANALYST_RULE && chatPick.bet.ticker === "EM-2" &&
-      chatPick.bet.strategy === "comeback_value" && chatPick.bet.exit_policy === "hold" &&
+    Boolean(chatPick && chatPick.bet) && chatPick.bet.rule === CHAT_ANALYST_RULE && chatPick.bet.ticker === "EM-1" &&
+      chatPick.bet.strategy === "leader_hold" && chatPick.bet.exit_policy === "hold" &&
       chatPick.analysis.source === "chat" && chatPick.analysis.ai_reason === "chat test",
     JSON.stringify(chatPick)
   );
-  const aiFallback = await aiAnalyzeLiveMatch(makeRows(), {
+  const aiFallback = await aiAnalyzeLiveMatch(strongRows(), {
     liveBetReady,
     nowMs: Date.now(),
     env: aiEnv,
@@ -1476,7 +1783,7 @@ const freshDb = (file) => {
       throw new Error("network down");
     },
   });
-  const aiOff = await aiAnalyzeLiveMatch(makeRows(), { liveBetReady, nowMs: Date.now(), env: {} });
+  const aiOff = await aiAnalyzeLiveMatch(strongRows(), { liveBetReady, nowMs: Date.now(), env: {} });
   check(
     "AI analyst falls back to the statistical analyst when the model call fails or no key is set",
     Boolean(aiFallback && aiFallback.bet) && aiFallback.bet.rule === ANALYST_RULE && aiFallback.bet.ticker === "EM-1" &&
@@ -1572,12 +1879,20 @@ const freshDb = (file) => {
   const res = btc15mEntry({ market, nowMs });
   const bet = res && res.bet;
   check(
-    "BTC late-favourite entry buys YES in the last 3 minutes at 92c+ mid and 95c or less ask",
+    "BTC late-favourite entry buys YES in the last 3 minutes at 92c+ mid and 95c or less ask, with a €2.50 minimum stake",
     Boolean(res) && Boolean(bet) && bet.rule === BTC15M_RULE && bet.tour === "BTC" && bet.side === "yes" &&
-      bet.contracts === 2 && bet.price === 0.94 && bet.price_cents === 94 && bet.cost === 1.88 && bet.fee === 0.01 &&
+      BTC15M_MIN_COST_CENTS === 250 && bet.contracts === 3 && bet.price === 0.94 && bet.price_cents === 94 &&
+      bet.cost === 2.82 && bet.fee === 0.02 &&
       bet.strategy === "btc_late_fav_yes" && bet.model_prob === 0.93 && bet.score_prob === 0.93 &&
       bet.strength_tilt === null && bet.reason === "late_favorite" && bet.event_ticker === "KXBTC15M-26DEC210530",
     JSON.stringify({ res })
+  );
+  const small = btc15mEntry({ market, nowMs, bankroll: 16.89 });
+  const smallBet = small && small.bet;
+  check(
+    "BTC stake keeps the €2.50 minimum when cash is low: $16.89 buys 3 contracts at 94c",
+    Boolean(smallBet) && smallBet.contracts === 3 && smallBet.cost === 2.82 && smallBet.fee === 0.02,
+    JSON.stringify({ small })
   );
   const liveTick = btc15mEntry({ market, nowMs: Date.parse("2026-12-21T10:28:05Z") });
   check(
@@ -1601,14 +1916,15 @@ const freshDb = (file) => {
     nowMs,
   });
   const noStrike = btc15mEntry({ market: { ...market, floor_strike: null }, nowMs });
+  const stale = btc15mEntry({ market, nowMs, quoteAgeSeconds: 121 });
   check(
     "BTC late-favourite entry waits below 92c, outside 2-3 min, above 95c or on bad quotes",
     Boolean(lowMid) && lowMid.bet === null && lowMid.analysis.strategy === "wait" &&
       Boolean(early) && early.bet === null && early.analysis.strategy === "wait" &&
       Boolean(late) && late.bet === null && late.analysis.strategy === "wait" &&
       Boolean(expensive) && expensive.bet === null && expensive.analysis.strategy === "wait" &&
-      wide === null && noStrike === null,
-    JSON.stringify({ lowMid, early, late, expensive, wide, noStrike })
+      wide === null && noStrike === null && stale === null,
+    JSON.stringify({ lowMid, early, late, expensive, wide, noStrike, stale })
   );
 }
 

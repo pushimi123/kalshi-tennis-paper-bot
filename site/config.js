@@ -125,6 +125,19 @@ export const LIVE_MIN_EDGE = -0.03; // minimum net edge after fee for a live bet
 // high-favorite and live score rules run as paper loggers only.
 export const PREMATCH_BETS_ENABLED = false;
 export const LIVE_HIGH_FAV_BETS_ENABLED = false;
+// Master switch for all tennis and BTC betting. When false, every open bet is
+// cancelled with its stake returned, no new bet opens, and no new paper watcher
+// rows are created or triggered. The live snapshot logger keeps collecting data.
+// Now on for the heavy-favourite live dip rule only; all old tennis and BTC
+// rules are off.
+export const BETS_ENABLED = true;
+export const PAPER_WATCHERS_ENABLED = false;
+// Old rules are kept in the code but disabled. Only the two live dip rules
+// (HEAVY_DIP_ENABLED and MODERATE_DIP_ENABLED) open bets.
+export const ANALYST_BETS_ENABLED = false;
+export const BTC15M_BETS_ENABLED = false;
+export const HEAVY_DIP_ENABLED = true;
+export const MODERATE_DIP_ENABLED = true;
 export const LIVE_MAX_STAKE_FRACTION = 0.0;
 export const LIVE_MAX_OPEN = 25;
 // Pre-match bets leave this much cash free so live bets can still open.
@@ -134,16 +147,24 @@ export const LIVE_SERIES_TTL = 45; // seconds between refreshes for a live serie
 export const LIVE_MAX_PRICE_AGE_SECONDS = 120; // live bets need a confirmed score and a price no older than this
 export const LIVE_PREDICT_SECONDS = 300; // store a live prediction every 5 min
 export const LIVE_FEED_TTL = 900; // score feed cache; free plan allows 100 calls/day
-// Paper-mode add-on logger. Logging only: it never places a bet or changes the
-// ledger. Track pre-match favorites whose pre-start mid is 70-79c. After the
-// match is more than 30 minutes old, log the first live quote where the ask is
-// at least 10c below the pre-match mid while the live mid stays at least 50c.
-export const PAPER_ADDON_RULE = "live_addon_30m_70_79_d10";
-export const PAPER_ADDON_BAND_MIN = 70;
-export const PAPER_ADDON_BAND_MAX = 80;
+// Paper-mode moderate-dip logger. Logging only: it never places a bet or
+// changes the ledger. Track pre-match favourites whose pre-start mid is 90c or
+// more. After the match is more than 30 minutes old, log the first live quote
+// where the ask is at least 5c below the pre-match mid, the live mid stays at
+// least 50c, the spread is 5c or less and the ask is 5-95c. Backtest on 69-day
+// Kalshi candles (14,669 matches): 663 triggers, 86.6% win, +2.9% ROI after
+// fee. The old 70-79c add-on is paused: its band lost -3.8% ROI on the same
+// history (1,451 triggers).
+export const PAPER_ADDON_RULE = "live_addon_30m_pre90_d5_hold_v1";
+export const PAPER_ADDON_PAUSED_RULES = ["live_addon_30m_70_79_d10"];
+export const PAPER_ADDON_BAND_MIN = 90;
+export const PAPER_ADDON_BAND_MAX = 100;
 export const PAPER_ADDON_AFTER_MINUTES = 30;
-export const PAPER_ADDON_DROP_CENTS = 10;
+export const PAPER_ADDON_DROP_CENTS = 5;
 export const PAPER_ADDON_MIN_LIVE_MID = 50;
+export const PAPER_ADDON_MAX_SPREAD = 5;
+export const PAPER_ADDON_MIN_ASK = 5;
+export const PAPER_ADDON_MAX_ASK = 95;
 // Paper-only pre-match logger for the 50-74c ask band. Logging only: it never
 // places a bet or changes the ledger. When a pre-match singles favorite's real
 // YES ask is from 50c up to (but not including) 75c, it logs one hypothetical
@@ -280,6 +301,71 @@ export const PAPER_SWING_MIN_COST_CENTS = 100;
 export const PAPER_SWING_MAX_OPEN = 25;
 export const PAPER_SWING_TAKE_PROFIT_CENTS = 40; // sell when the exit bid is entry + 40c
 export const PAPER_SWING_MAX_SIGNAL_AGE_SECONDS = 300; // candle data must be newer than 5 min
+// Heavy-favourite live dip (main paper bets book and ledger). After 69 days of
+// tennis candles, Oct-Dec 2026 (14,334 singles matches): freeze the pre-match
+// favourite when its YES mid is 96c or more. From 10 to 75 minutes after the
+// start, buy YES at the live ask when the same favourite has a live mid at
+// least 6c below the pre-match mid, the live mid stays 50c or more, the spread
+// is 5c or less and the ask is 5-95c. A match can get up to 2 entries: a
+// second entry needs the live mid at least 5c below the first entry's live
+// mid, inside the same 10-75 minute window and with the same filters. Hold to
+// settlement. Whole contracts with price plus fee at least $1 (usually 2 near
+// 90c). Max 25 open dip bets across both dip rules.
+// Backtest (up to 2 entries per match): n=146, win 98.6%, entry 87.7c,
+// +11.13% ROI after fee, t=10.01; +2c worse fill +8.90%; all 4 date folds
+// positive. Single entry only: n=105, win 99.0%, entry 89.8c, +9.03% ROI,
+// t=8.68. Only 2 losses in 146 trades, so forward paper only.
+export const HEAVY_DIP_RULE = "live_heavy_fav_dip_pre96_d6_10_75m_2e5c_hold_v3";
+export const HEAVY_DIP_LEGACY_RULES = ["live_heavy_fav_dip_pre96_d6_10_75m_hold_v2"];
+export const HEAVY_DIP_SERIES = [
+  "KXATPCHALLENGERMATCH",
+  "KXWTACHALLENGERMATCH",
+  "KXATPMATCH",
+  "KXWTAMATCH",
+  "KXITFMATCH",
+  "KXITFWMATCH",
+];
+export const HEAVY_DIP_MIN_PRE_MID = 96;
+export const HEAVY_DIP_MIN_DROP_CENTS = 6;
+export const HEAVY_DIP_MIN_AFTER_MINUTES = 10;
+export const HEAVY_DIP_MAX_AFTER_MINUTES = 75;
+export const HEAVY_DIP_MIN_LIVE_MID = 50;
+export const HEAVY_DIP_MAX_SPREAD = 5;
+export const HEAVY_DIP_MIN_ASK = 5;
+export const HEAVY_DIP_MAX_ASK = 95;
+export const HEAVY_DIP_MIN_COST_CENTS = 100;
+export const HEAVY_DIP_MAX_OPEN = 25;
+export const HEAVY_DIP_MAX_ENTRIES = 2; // first entry plus one re-entry per match
+export const HEAVY_DIP_REENTRY_DROP_CENTS = 5; // live mid must fall 5c below the last entry
+export const HEAVY_DIP_LOOKBACK_MINUTES = 75;
+// Moderate-favourite live dip (main paper bets book and ledger). A second,
+// lower-confidence band to get more bets after the heavy rule. Freeze the
+// pre-match favourite when its YES mid is 90c up to (but not including) 92c.
+// From 10 to 75 minutes after the start, buy YES at the live ask when the
+// same favourite has a live mid at least 8c below the pre-match mid, mid 50c
+// or more, spread 5c or less and ask 5-95c. Up to 2 entries per match like the
+// heavy rule: a second entry needs the live mid at least 5c below the first
+// entry's live mid. Hold to settlement. Same $1 whole-contract sizing as the
+// heavy rule; max 25 open dip bets total.
+// Backtest (up to 2 entries per match): n=323, win 85.1%, entry 78.5c,
+// +6.62% ROI after fee, t=2.68; +2c worse fill +4.13%; all 4 date folds
+// positive. Single entry only: n=199, win 87.4%, +6.19% ROI, t=2.16. Oct and
+// ITF Women were weak, so this is a lower-confidence forward paper test.
+export const MODERATE_DIP_RULE = "live_moderate_fav_dip_pre90_92_d8_10_75m_2e5c_hold_v2";
+export const MODERATE_DIP_LEGACY_RULES = ["live_moderate_fav_dip_pre90_92_d8_10_75m_hold_v1"];
+export const MODERATE_DIP_SERIES = HEAVY_DIP_SERIES;
+export const MODERATE_DIP_MIN_PRE_MID = 90;
+export const MODERATE_DIP_MAX_PRE_MID = 92;
+export const MODERATE_DIP_MIN_DROP_CENTS = 8;
+export const MODERATE_DIP_MIN_AFTER_MINUTES = 10;
+export const MODERATE_DIP_MAX_AFTER_MINUTES = 75;
+export const MODERATE_DIP_MIN_LIVE_MID = 50;
+export const MODERATE_DIP_MAX_SPREAD = 5;
+export const MODERATE_DIP_MIN_ASK = 5;
+export const MODERATE_DIP_MAX_ASK = 95;
+export const MODERATE_DIP_MIN_COST_CENTS = 100;
+export const MODERATE_DIP_MAX_ENTRIES = 2;
+export const MODERATE_DIP_REENTRY_DROP_CENTS = 5;
 // Live "game rollover" moneyline rule, triggered by the scenario from a
 // FanDuel post by DigNew6526. The scenario only decides when to buy. The bet
 // is a real main-ledger YES buy on the favourite to win the match (Kalshi
@@ -316,10 +402,15 @@ export const ROLLOVER_MAX_SPREAD = 5;
 // analyses every live singles match with all data (live score, serve, form,
 // win rate, surface, rank, head-to-head, fatigue, pre-match favourite, live
 // prices) and picks the best strategy for that match: favourite_dip_swing,
-// favourite_hold, leader_hold, comeback_value or best_price_fallback. No fixed
-// entry bands. Ask 5-95c, spread 10c or less, smallest whole contract count
-// whose price plus fee reaches $1.
+// favourite_hold, leader_hold or comeback_value. The live market mid is the
+// base chance and the data tilt may move it by at most ANALYST_MAX_MODEL_SHIFT
+// (3c). Calibration on 5,212 live states (94 paper matches, 18-22 Dec 2026):
+// market Brier 0.1049 / log loss 0.3428, score model 0.1392 / 0.4540, and
+// cheap sides the score model called 45%+ won 3.8% of the time. No forced
+// fallback bet: wait when there is no positive edge. Ask 5-95c, spread 10c or
+// less, smallest whole contract count whose price plus fee reaches $1.
 export const ANALYST_RULE = "live_match_analyst_v1";
+export const ANALYST_MAX_MODEL_SHIFT = 0.03;
 export const ANALYST_AI_RULE = "live_match_analyst_ai_v1";
 export const ANALYST_AI_DEFAULT_URL = "https://api.openai.com/v1/chat/completions";
 export const ANALYST_AI_DEFAULT_MODEL = "gpt-4o-mini";
@@ -361,15 +452,20 @@ export const KALSHI_TARGETS_TTL = 6 * 3600; // seconds between player identity r
 // strike). Full backtest: 6,017 settled windows from 19 Oct to 21 Dec 2026
 // with 1-minute Kalshi quotes and Coinbase candles. The spot vs strike model
 // did not beat the market mid (Brier 0.1660 vs 0.1634; the old 3c rule lost
-// 1.79% after fees). A late high-probability favourite rule did beat the fee:
+// 1.79% after fees). Every-window favourite betting lost 2.04% ROI after fees
+// (t=-3.02). A late high-probability favourite rule did beat the fee:
 // in the last 2-3 minutes buy YES when the market mid is at least 92c and the
-// ask is at most 95c. 352 trades, 96.6% wins, +2.57% ROI after fees (t=2.52);
-// all three date thirds positive and +1.51% with a 1c worse fill. Price 5-95c,
+// ask is at most 95c. 352 of 6,017 windows, 96.6% wins, +2.57% ROI after fees
+// (t=2.52); all three date thirds positive and +1.51% with a 1c worse fill.
+// With 10% bankroll sizing from $20: final $38.45 (+$18.45), worst drawdown
+// -$11.40 from a $44.11 peak, test half ROI +1.69% (t=0.98). Price 5-95c,
 // spread 4c or less, 2-3 minutes left, whole contracts worth at least $1, one
 // bet per window, max 4 open. The live tick runs near :05 each minute, so the
 // 1.5-3.1 minute window catches the 3-minute and 2-minute checks with a small
-// timing margin. Stake target is 10% of available cash, at least the $1 minimum
-// in whole contracts, so bet size grows with the bankroll. This is still a
+// timing margin. Stake target is 10% of available cash, with a minimum stake
+// of 250 cents (€2.50) in whole contracts, so bet size grows with the
+// bankroll. With the 250c minimum from $20 the same backtest ended at $46.08
+// (+$26.08, +2.30% ROI) with a worst drawdown of $12.02. This is still a
 // forward paper test.
 export const BTC15M_SERIES = "KXBTC15M";
 export const BTC15M_RULE = "btc15m_late_favorite_v2";
@@ -380,7 +476,7 @@ export const BTC15M_MAX_SPREAD = 4;
 export const BTC15M_MIN_MID = 92;
 export const BTC15M_MIN_MINUTES_LEFT = 1.5;
 export const BTC15M_MAX_MINUTES_LEFT = 3.1;
-export const BTC15M_MIN_COST_CENTS = 100;
+export const BTC15M_MIN_COST_CENTS = 250; // minimum stake €2.50 per bet
 export const BTC15M_STAKE_FRACTION = 0.1;
 export const BTC15M_MAX_OPEN = 4;
 export const BTC15M_MAX_AGE_SECONDS = 120;

@@ -97,8 +97,8 @@ function render(state) {
     `When Kalshi has no live score yet, it uses the two live mid prices as the prior, tilted by the same match data. ` +
     `Strategies: favourite_dip_swing (pre-match favourite dipped below its pre-match price and still has positive edge; ` +
     `take profit +${p.paper_swing_take_profit_cents ?? 40}c else settle), favourite_hold (favourite with positive edge), ` +
-    `leader_hold (model leader with positive edge), comeback_value (trailing side with underpriced comeback chance), ` +
-    `best_price_fallback (no positive edge: after ${p.every_match_fallback_minutes ?? 20} minutes in play take the side with the best edge). ` +
+    `leader_hold (model leader with positive edge), comeback_value (trailing side with underpriced comeback chance). ` +
+    `The live market mid is the base chance; the match data tilt moves it by at most 3c, and the bot waits when there is no positive edge after fee. ` +
     `Chat analyst: on (a fresh pick posted in the owner's chat, valid for ${p.chat_pick_ttl_min ?? 15} min, is used first). ` +
     `AI analyst: ${p.analyst_ai === "on" ? "on" : "off"}. ` +
     `No fixed entry bands. One live bet per match in whole contracts worth at least ${fmtMoney((p.every_match_min_cost_cents ?? 100) / 100)} cash, ` +

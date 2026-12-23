@@ -9,14 +9,19 @@
 // for the last 2-3 minutes, then buy YES when the market mid is at least 92c
 // and the ask is at most 95c. The backtest gave 352 bets, 96.6% wins and
 // +2.57% ROI after the real fee (t=2.52). All three date thirds were positive,
-// and a 1c worse fill still gave +1.51%. The old spot-vs-strike model did not
-// beat the market and is no longer used for entry.
+// and a 1c worse fill still gave +1.51%. With 10% bankroll sizing from $20 it
+// ended at $38.45 (+$18.45) with a worst drawdown of $11.40 from the $44.11
+// peak; the test half returned +1.69% (t=0.98). Every-window favourite betting
+// lost 2.04% ROI and the old spot-vs-strike model did not beat the market, so
+// neither is used for entry.
 //
-// Entry: one bet per window, max 4 open; asks 5-95c, spread 4c or less,
-// 2-3 minutes left, whole contracts worth at least $1. The stake target is 10%
-// of available cash, so size grows with the bankroll. model_prob and
-// score_prob both hold the market mid chance of YES at entry, so calibration
-// shows how the chosen high-probability side settles against its price.
+// Entry: one bet per window, max 4 open; asks 5-95c, market mid at least 92c,
+// spread 4c or less, 2-3 minutes left, whole contracts worth at least 250c
+// (€2.50). The stake target is 10% of available cash with the 250c minimum as
+// the floor, so size grows with the bankroll.
+// model_prob and score_prob both hold the market mid chance of YES at entry,
+// so calibration shows how the chosen high-probability side settles against
+// its price.
 import {
   BTC15M_MAX_AGE_SECONDS,
   BTC15M_MAX_MINUTES_LEFT,
@@ -90,8 +95,8 @@ export function pickBtcWindow(markets, nowMs = Date.now()) {
 }
 
 // Whole contracts for a target stake. A bankroll of $100 targets $10 (10%).
-// The $1 minimum cost always sets the floor, and the total price plus fee never
-// passes the target unless the floor is higher.
+// The 250c (€2.50) minimum cost always sets the floor, and the total price
+// plus fee never passes the target unless the floor is higher.
 export function btcStakeContracts(priceCents, bankrollDollars = null) {
   const price = Number(priceCents);
   const minQty = swingContracts(price, BTC15M_MIN_COST_CENTS);

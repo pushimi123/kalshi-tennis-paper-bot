@@ -5,8 +5,20 @@
 // needs in one Neon batch, stays inside a small Kalshi budget, and sends every
 // write of the step as one transaction.
 import {
+  ANALYST_BETS_ENABLED,
   ANALYST_RULE,
   ANALYST_AI_MAX_CALLS,
+  BETS_ENABLED,
+  BTC15M_BETS_ENABLED,
+  HEAVY_DIP_ENABLED,
+  HEAVY_DIP_LEGACY_RULES,
+  HEAVY_DIP_MAX_ENTRIES,
+  HEAVY_DIP_MAX_OPEN,
+  HEAVY_DIP_RULE,
+  MODERATE_DIP_ENABLED,
+  MODERATE_DIP_LEGACY_RULES,
+  MODERATE_DIP_MAX_ENTRIES,
+  MODERATE_DIP_RULE,
   BTC15M_MAX_OPEN,
   BTC15M_RULE,
   BTC15M_SERIES,
@@ -37,6 +49,7 @@ import {
   MAX_OPEN_BETS,
   MODEL_VERSION,
   PAPER_ADDON_RULE,
+  PAPER_ADDON_PAUSED_RULES,
   PAPER_GULIN_DOUBLES_RULE,
   ROLLOVER_RULE,
   ROLLOVER_SERIES,
@@ -59,6 +72,7 @@ import {
   PAPER_SWING_RULE,
   PAPER_SWING_SERIES,
   PAPER_SWING_TAKE_PROFIT_CENTS,
+  PAPER_WATCHERS_ENABLED,
   PREMATCH_BETS_ENABLED,
   isLegacySwingRule,
   isPaperSwingRule,
@@ -96,6 +110,7 @@ import { calibratedProb, evaluate, fitSkillWeight, isDoublesRow, isItfRow, itfDa
 import { gulinTrigger, inAddonBand, liveSnapshotRows, paperAddonResult, paperAddonTrigger, prematchFavorite, prematchPaperEntry, set1EventInfo, set1PaperEntries } from "./paper_addons.js";
 import { feeCents, playerKey, playerName, quote, skillFromFutures } from "./pricing.js";
 import { CONTEXT_QUERIES, contextFor, contextStoreFromRows, h2hFor, matchupFor, recentNews, skillAdjustment } from "./signals.js";
+import { heavyDipPreMatchRef, heavyDipTrigger, moderateDipPreMatchRef, moderateDipTrigger } from "./heavy_dip.js";
 import { collectSwingEntries, swingDiagnostics } from "./swing.js";
 import { exitCents, exitDecision } from "./trading.js";
 import { prematchUnderdogEntry } from "./underdog.js";
@@ -144,25 +159,34 @@ export function planSeriesRefresh(stale = [], refreshLimit = MAX_FEED_REFRESH, i
   return [...live, ...quiet.slice(0, quietSlots)];
 }
 
-// Pick settlement series for one step. Open-bet series always go first and
-// have their own cursor, so they never rotate behind optional series.
+// Pick settlement series for one step. Open-bet series and series with a
+// triggered paper add-on go first and share a cursor, with open-bet series
+// ahead of paper add-ons. The rest rotate separately, so an open bet or a
+// triggered paper add-on never falls behind optional series.
 export function planSettlementSeries({
   series = [],
   openBetSeries = new Set(),
+  triggeredPaperSeries = new Set(),
   stats = new Map(),
   openCursor = 0,
   cursor = 0,
   limit = SETTLE_SERIES_PER_STEP,
 } = {}) {
   const openSet = new Set([...openBetSeries].filter(Boolean));
-  const universe = new Set([...series, ...stats.keys(), ...openSet].filter(Boolean));
-  const openList = [...openSet].sort((a, b) => a.localeCompare(b));
+  const paperSet = new Set([...triggeredPaperSeries].filter(Boolean));
+  const prioritySet = new Set([...openSet, ...paperSet]);
+  const universe = new Set([...series, ...stats.keys(), ...prioritySet].filter(Boolean));
+  const openList = [...prioritySet].sort((a, b) => {
+    const ao = openSet.has(a) ? 0 : 1;
+    const bo = openSet.has(b) ? 0 : 1;
+    return ao - bo || a.localeCompare(b);
+  });
   const openStart = modIndex(openCursor, openList.length);
   const openPicks = [];
   const openSlots = Math.min(Math.max(0, Number(limit) || 0), openList.length);
   for (let i = 0; i < openSlots; i += 1) openPicks.push(openList[(openStart + i) % openList.length]);
   const rest = [...universe]
-    .filter((ticker) => !openSet.has(ticker))
+    .filter((ticker) => !prioritySet.has(ticker))
     .sort((a, b) => {
       const sa = stats.get(a) || { missing: 0, oldest: "", unresolved: 0 };
       const sb = stats.get(b) || { missing: 0, oldest: "", unresolved: 0 };
@@ -647,6 +671,22 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   const paperAddonByEvent = new Map(
     (paperAddonRows || []).map((row) => [`${row.rule}|${row.event_ticker}`, row])
   );
+  // Paused add-ons stop watching at once. When the master switch is off, all
+  // watching rows stop, except the active heavy-dip strategy watchers. Triggered
+  // and settled rows stay.
+  for (const [key, watcher] of [...paperAddonByEvent.entries()]) {
+    const keepDip =
+      (HEAVY_DIP_ENABLED && watcher.rule === HEAVY_DIP_RULE) ||
+      (MODERATE_DIP_ENABLED && watcher.rule === MODERATE_DIP_RULE);
+    if (
+      watcher.status === "watching" &&
+      !keepDip &&
+      (!PAPER_WATCHERS_ENABLED || PAPER_ADDON_PAUSED_RULES.includes(watcher.rule))
+    ) {
+      paperAddonByEvent.delete(key);
+      writes.push(env.DB.prepare("DELETE FROM paper_addons WHERE id = ? AND status = 'watching'").bind(watcher.id));
+    }
+  }
   const chatPickByEvent = new Map((chatPickRows || []).map((row) => [row.event_ticker, row]));
   // Fit the skill tilt on every resolved prediction. The prior shrinks the
   // weight toward zero, so a noisy sample cannot create a large made-up edge.
@@ -668,13 +708,16 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   const matchesByTicker = new Map((data.matches || []).map((row) => [row.ticker, row]));
   let balance = balanceRows.length ? Number(balanceRows[0].balance) : STARTING_BANKROLL;
 
-  // --- cancel open bets from old swing rules ---
-  // The favourite-dip rule replaces the old dip swing rules. An open old bet
-  // is cancelled and its stake is returned, so no old position stays live.
+  // --- cancel open bets when betting is off, or from old swing rules ---
+  // With BETS_ENABLED false, every open bet is cancelled and its stake is
+  // returned, so no position stays live while the bot is paused. Old swing
+  // rules are cancelled in the same way when betting is on.
   let swingCancelled = 0;
+  let betsCancelled = 0;
   for (const bet of betRows) {
     if (bet.status !== "open") continue;
-    if (!isLegacySwingRule(bet.model_version)) continue;
+    const legacy = isLegacySwingRule(bet.model_version);
+    if (BETS_ENABLED && !legacy) continue;
     const stake = round(Number(bet.cost) + Number(bet.fee), 4);
     balance = round(balance + stake, 4);
     bet.status = "cancelled";
@@ -692,16 +735,20 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
         kind: "cancel",
         amount: stake,
         balance,
-        note: `Cancelled old swing bet #${bet.id} ${bet.player}`,
+        note: BETS_ENABLED
+          ? `Cancelled old swing bet #${bet.id} ${bet.player}`
+          : `Cancelled bet #${bet.id} ${bet.player} (betting off)`,
         eventKey: `cancel:${bet.id}`,
       })
     );
     addLog(
       "settle",
-      `SWING CANCEL ${bet.event_title} | ${bet.side.toUpperCase()} ${bet.player} -> CANCELLED | ` +
+      `${BETS_ENABLED ? "SWING CANCEL" : "BET CANCEL"} ${bet.event_title} | ` +
+        `${bet.side.toUpperCase()} ${bet.player} -> CANCELLED | ` +
         `refunded $${stake.toFixed(2)} | balance $${balance.toFixed(2)}`
     );
-    swingCancelled += 1;
+    if (legacy) swingCancelled += 1;
+    betsCancelled += 1;
   }
 
   // --- settle finished matches ---
@@ -736,18 +783,27 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   }
   const knownSeries = new Set((data.series || []).map((item) => item.ticker));
   // Paper add-on watcher series must be swept too, even when they have no
-  // prediction or open bet left to keep them in the rotation.
+  // prediction or open bet left to keep them in the rotation. A triggered
+  // add-on goes in the first group, so its paper result settles at once.
   const paperSeries = new Set(
     [...paperAddonByEvent.values()]
       .filter((row) => row.status === "watching" || row.status === "triggered")
       .map((row) => prefixOf(row.event_ticker))
       .filter(Boolean)
   );
-  // Open-bet series go first and use their own rotation. The rest rotate
-  // separately, so an open bet can never fall behind optional series.
+  const triggeredPaperSeries = new Set(
+    [...paperAddonByEvent.values()]
+      .filter((row) => row.status === "triggered")
+      .map((row) => prefixOf(row.event_ticker))
+      .filter(Boolean)
+  );
+  // Open-bet series and triggered paper add-on series go first and use their
+  // own rotation. The rest rotate separately, so an open bet or a triggered
+  // paper add-on can never fall behind optional series.
   const plan = planSettlementSeries({
     series: [...knownSeries, ...stats.keys(), ...paperSeries],
     openBetSeries,
+    triggeredPaperSeries,
     stats,
     openCursor: next.open_settle_cursor,
     cursor: next.settle_cursor,
@@ -785,7 +841,14 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
         // The swing and rollover watchers are only frozen pre-match
         // references. The main bets book settles the trade, so mark the
         // reference done with no paper P&L.
-        if (watcher.rule === PAPER_SWING_RULE || watcher.rule === ROLLOVER_RULE) {
+        if (
+          watcher.rule === PAPER_SWING_RULE ||
+          watcher.rule === ROLLOVER_RULE ||
+          watcher.rule === HEAVY_DIP_RULE ||
+          watcher.rule === MODERATE_DIP_RULE ||
+          HEAVY_DIP_LEGACY_RULES.includes(watcher.rule) ||
+          MODERATE_DIP_LEGACY_RULES.includes(watcher.rule)
+        ) {
           const nextStatus = watcher.status === "triggered" ? "settled" : "no_trigger";
           watcher.status = nextStatus;
           watcher.outcome = round(settledMarket.yesValue, 6);
@@ -1192,15 +1255,18 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     writes.push(env.DB.prepare("UPDATE bets SET close_cents = ? WHERE id = ?").bind(closeCents, bet.id));
   }
 
-  // --- record exit marks for open model-version bets ---
-  // Model bets hold to settlement. Paper live swing bets sell at the bid after
-  // the rule's hold time when the quote is valid (see swingExitDecision).
+  // --- record exit marks for all open bets ---
+  // Every open bet records its current mark and best mark for the board.
+  // Only swing bets may sell early (see swingExitDecision); all other bets
+  // hold to settlement. The current KXBTC15M quote is used for BTC bets.
   let sold = 0;
   for (const bet of betRows) {
     if (bet.status !== "open") continue;
     const isSwing = isPaperSwingRule(bet.model_version);
-    if (bet.model_version !== MODEL_VERSION && !isSwing) continue;
-    const row = matchesByTicker.get(bet.market_ticker);
+    let row = matchesByTicker.get(bet.market_ticker);
+    if (!row && btcFeed && btcFeed.window && btcFeed.window.ticker === bet.market_ticker) {
+      row = btcFeed.window;
+    }
     if (!row) continue;
     const modelProb = row.model_prob === undefined ? storedProb.get(bet.market_ticker) : row.model_prob;
     const decision = exitDecision(bet, row, modelProb, now);
@@ -1385,9 +1451,10 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   }
 
   // --- paper-mode loggers (no bets, no stakes, no ledger) ---
-  // Rule 1: freeze the pre-match 70-79c favorite before the start, then log
-  // the first live quote after minute 30 where the ask is 10c below that
-  // pre-match mid while the live mid stays at least 50c.
+  // Rule 1: freeze the pre-match 90c+ favorite before the start, then log
+  // the first live quote after minute 30 where the ask is at least 5c below
+  // that pre-match mid while the live mid stays at least 50c and spread is
+  // 5c or less. The old 70-79c add-on is paused in PAPER_ADDON_PAUSED_RULES.
   // Rule 2 (below): log the first pre-match quote whose real YES ask is 50-74c.
   // Rows settle with the match result.
   let paperTriggered = 0;
@@ -1397,7 +1464,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     if (!paperGroups.has(row.event_ticker)) paperGroups.set(row.event_ticker, []);
     paperGroups.get(row.event_ticker).push(row);
   }
-  for (const [eventTicker, rows] of paperGroups) {
+  if (PAPER_WATCHERS_ENABLED) for (const [eventTicker, rows] of paperGroups) {
     const key = `${PAPER_ADDON_RULE}|${eventTicker}`;
     const existing = paperAddonByEvent.get(key);
     const ref = prematchFavorite(rows);
@@ -1473,7 +1540,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
         );
       }
     } else if (existing && existing.status === "watching" && !isLive && ref && !inAddonBand(ref.pre_mid)) {
-      // The favorite left the 70-79c band before the match started.
+      // The favorite left the 90-99c band before the match started.
       paperAddonByEvent.delete(key);
       writes.push(env.DB.prepare("DELETE FROM paper_addons WHERE id = ? AND status = 'watching'").bind(existing.id));
     }
@@ -1487,7 +1554,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     { rule: PAPER_GULIN_RULE, doubles: false },
     { rule: PAPER_GULIN_DOUBLES_RULE, doubles: true },
   ];
-  for (const [eventTicker, rows] of paperGroups) {
+  if (PAPER_WATCHERS_ENABLED) for (const [eventTicker, rows] of paperGroups) {
     const allRef = prematchFavorite(rows, { allowDoubles: true });
     const isLive = rows.some((row) => row.live);
     for (const cfg of gulinRules) {
@@ -1587,11 +1654,101 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     return prematchFavorite(rows);
   };
 
-  // Main favourite-dip rule. Every eligible singles match has a watcher with
-  // the frozen pre-match favourite. The main bets book opens a trade only when
-  // the favourite was 89c or more before the match, falls 15c+ live and the
-  // live YES ask is 45-60c.
-  for (const [eventTicker, rows] of paperGroups) {
+  // Live dip watchers. Every eligible singles match gets a frozen pre-match
+  // favourite reference for each enabled band: heavy at 96c or more, moderate
+  // at 90c up to (not including) 92c. The main bets book opens a trade only
+  // from 10 to 75 minutes after the start, when that favourite's live mid is
+  // down enough, mid is 50c or more, spread is 5c or less and the live YES ask
+  // is 5-95c. Hold to settlement.
+  const dipRules = [];
+  if (HEAVY_DIP_ENABLED) dipRules.push({ rule: HEAVY_DIP_RULE, preRef: heavyDipPreMatchRef });
+  if (MODERATE_DIP_ENABLED) dipRules.push({ rule: MODERATE_DIP_RULE, preRef: moderateDipPreMatchRef });
+  for (const { rule, preRef } of dipRules) for (const [eventTicker, rows] of paperGroups) {
+    const key = `${rule}|${eventTicker}`;
+    const existing = paperAddonByEvent.get(key);
+    const ref = preRef(rows);
+    const isLive = rows.some((row) => row.live);
+    const bandOk = Boolean(ref) && ref.start_ms > now * 1000;
+    if (bandOk && !isLive) {
+      if (!existing) {
+        const watcher = {
+          rule,
+          event_ticker: eventTicker,
+          market_ticker: ref.market_ticker,
+          tour: ref.tour,
+          event_title: ref.event_title,
+          player: ref.player,
+          pre_mid: ref.pre_mid,
+          pre_ask: ref.pre_ask,
+          start_time: ref.start_time,
+          recorded_at: stamp,
+          status: "watching",
+        };
+        paperAddonByEvent.set(key, watcher);
+        writes.push(
+          env.DB.prepare(
+            `INSERT INTO paper_addons(rule, event_ticker, market_ticker, tour, event_title, player,
+                pre_mid, pre_ask, start_time, recorded_at, status)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'watching')`
+          ).bind(
+            watcher.rule,
+            watcher.event_ticker,
+            watcher.market_ticker,
+            watcher.tour,
+            watcher.event_title,
+            watcher.player,
+            watcher.pre_mid,
+            watcher.pre_ask,
+            watcher.start_time,
+            watcher.recorded_at
+          )
+        );
+      } else if (existing.status === "watching") {
+        if (
+          existing.market_ticker === ref.market_ticker &&
+          existing.player === ref.player &&
+          near(existing.pre_mid, ref.pre_mid, 0.01) &&
+          near(existing.pre_ask, ref.pre_ask, 0.01) &&
+          existing.start_time === ref.start_time &&
+          existing.event_title === ref.event_title
+        ) {
+          continue;
+        }
+        existing.market_ticker = ref.market_ticker;
+        existing.player = ref.player;
+        existing.tour = ref.tour;
+        existing.event_title = ref.event_title;
+        existing.pre_mid = ref.pre_mid;
+        existing.pre_ask = ref.pre_ask;
+        existing.start_time = ref.start_time;
+        writes.push(
+          env.DB.prepare(
+            `UPDATE paper_addons SET market_ticker = ?, tour = ?, event_title = ?, player = ?,
+                pre_mid = ?, pre_ask = ?, start_time = ?
+             WHERE id = ? AND status = 'watching'`
+          ).bind(
+            existing.market_ticker,
+            existing.tour,
+            existing.event_title,
+            existing.player,
+            existing.pre_mid,
+            existing.pre_ask,
+            existing.start_time,
+            existing.id
+          )
+        );
+      }
+    } else if (existing && existing.status === "watching" && !isLive && !ref) {
+      // The favourite left its pre-match band, or the group is no longer a
+      // usable pre-match pair.
+      paperAddonByEvent.delete(key);
+      writes.push(env.DB.prepare("DELETE FROM paper_addons WHERE id = ? AND status = 'watching'").bind(existing.id));
+    }
+  }
+
+  // OLD main favourite-dip rule (paused). Every eligible singles match has a
+  // watcher with the frozen pre-match favourite. Kept for history only.
+  if (PAPER_WATCHERS_ENABLED) for (const [eventTicker, rows] of paperGroups) {
     const key = `${PAPER_SWING_RULE}|${eventTicker}`;
     const existing = paperAddonByEvent.get(key);
     const ref = watcherRef(rows, PAPER_SWING_SERIES);
@@ -1677,7 +1834,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   // with the frozen pre-match favourite. The live cycle buys the match
   // moneyline only when the favourite's pre-match mid is 85c or more and the
   // serve/down-one-point scenario occurs.
-  for (const [eventTicker, rows] of paperGroups) {
+  if (PAPER_WATCHERS_ENABLED) for (const [eventTicker, rows] of paperGroups) {
     const key = `${ROLLOVER_RULE}|${eventTicker}`;
     const existing = paperAddonByEvent.get(key);
     const ref = watcherRef(rows, ROLLOVER_SERIES);
@@ -1763,7 +1920,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   // 1-contract YES buy at the real ask, logged at the first pre-match quote in
   // the band. No bets, no stakes, no ledger.
   let paperEntries = 0;
-  for (const [eventTicker, rows] of paperGroups) {
+  if (PAPER_WATCHERS_ENABLED) for (const [eventTicker, rows] of paperGroups) {
     const entry = prematchPaperEntry(rows, now * 1000, { allowDoubles: true });
     if (!entry) continue;
     const rule = entry.doubles ? PAPER_PREMATCH_DOUBLES_RULE : PAPER_PREMATCH_RULE;
@@ -1833,7 +1990,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   // no ledger. One row per match when a singles underdog priced 20-45c has a
   // strong surface record or strong recent form. Holds to settlement.
   let paperUnderdogEntries = 0;
-  for (const [eventTicker, rows] of paperGroups) {
+  if (PAPER_WATCHERS_ENABLED) for (const [eventTicker, rows] of paperGroups) {
     const entry = prematchUnderdogEntry(rows, now * 1000);
     if (!entry) continue;
     const key = `${entry.rule}|${eventTicker}`;
@@ -1887,7 +2044,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   // ledger. Builds a live win chance from the score and serve rates, then logs
   // the best side when the edge after fee is at least 2c.
   let paperLiveScoreEntries = 0;
-  for (const [eventTicker, rows] of paperGroups) {
+  if (PAPER_WATCHERS_ENABLED) for (const [eventTicker, rows] of paperGroups) {
     const key = `${PAPER_LIVE_SCORE_RULE}|${eventTicker}`;
     if (paperAddonByEvent.has(key)) continue;
     const entry = liveScorePaperEntry(rows, now * 1000, { liveBetReady });
@@ -1942,7 +2099,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   // Paper-only live high-favorite logger. Same live rule as the old live bet,
   // but logging only: one hypothetical 1-contract YES buy, no bet or ledger.
   let paperLiveHighFavEntries = 0;
-  for (const [eventTicker, rows] of paperGroups) {
+  if (PAPER_WATCHERS_ENABLED) for (const [eventTicker, rows] of paperGroups) {
     const key = `${PAPER_LIVE_HIGH_FAV_RULE}|${eventTicker}`;
     if (paperAddonByEvent.has(key)) continue;
     const entry = liveHighFavPaperEntry(rows, now * 1000, { liveBetReady });
@@ -1999,7 +2156,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   // underdog band. Each row settles from the Set 1 market result.
   let set1Entries = 0;
   const set1Rows = data.set1_rows || [];
-  if (set1Rows.length) {
+  if (PAPER_WATCHERS_ENABLED && set1Rows.length) {
     const matchRowsByEvent = new Map();
     for (const row of data.matches || []) {
       if (!row.event_ticker) continue;
@@ -2141,9 +2298,15 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   );
 
   let paperGulinEntries = 0;
-  for (const watcher of paperAddonByEvent.values()) {
+  if (PAPER_WATCHERS_ENABLED) for (const watcher of paperAddonByEvent.values()) {
     if (watcher.status !== "watching") continue;
-    if (watcher.rule === PAPER_SWING_RULE || watcher.rule === ROLLOVER_RULE) continue;
+    if (
+      watcher.rule === PAPER_SWING_RULE ||
+      watcher.rule === ROLLOVER_RULE ||
+      watcher.rule === HEAVY_DIP_RULE ||
+      watcher.rule === MODERATE_DIP_RULE
+    ) continue;
+    if (PAPER_ADDON_PAUSED_RULES.includes(watcher.rule)) continue;
     const row = matchesByTicker.get(watcher.market_ticker);
     if (!row) continue;
     const isGulin = watcher.rule === PAPER_GULIN_RULE || watcher.rule === PAPER_GULIN_DOUBLES_RULE;
@@ -2336,6 +2499,156 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
     }
   }
 
+  // --- live favourite dip bets (the active strategies) ---
+  // Heavy and moderate bands allow up to 2 entries per match (first entry plus
+  // one re-entry when the live mid falls 5c more), max 25 open dip bets total,
+  // whole contracts with price plus fee >= $1. Hold to settlement. The watcher
+  // is the frozen pre-match reference and keeps the last entry's live mid.
+  let heavyDipOpened = 0;
+  let moderateDipOpened = 0;
+  let dipReentries = 0;
+  if (BETS_ENABLED && (HEAVY_DIP_ENABLED || MODERATE_DIP_ENABLED)) {
+    const openNowCount = betRows.filter((bet) => bet.status === "open").length;
+    const capacity = Math.max(
+      0,
+      Math.min(HEAVY_DIP_MAX_OPEN - openNowCount, MAX_OPEN_BETS - openNowCount)
+    );
+    for (const watcher of paperAddonByEvent.values()) {
+      if (heavyDipOpened + moderateDipOpened >= capacity) break;
+      const isHeavy = watcher.rule === HEAVY_DIP_RULE;
+      const isModerate = watcher.rule === MODERATE_DIP_RULE;
+      if (!isHeavy && !isModerate) continue;
+      if (watcher.status !== "watching" && watcher.status !== "triggered") continue;
+      const rows = paperGroups.get(watcher.event_ticker) || [];
+      const row = rows.find((item) => String(item.ticker) === String(watcher.market_ticker));
+      if (!row) continue;
+      const rule = isHeavy ? HEAVY_DIP_RULE : MODERATE_DIP_RULE;
+      const priorDip = betRows.filter(
+        (bet) => bet.market_ticker === watcher.market_ticker &&
+          (bet.model_version === HEAVY_DIP_RULE || bet.model_version === MODERATE_DIP_RULE)
+      );
+      const maxEntries = isHeavy ? HEAVY_DIP_MAX_ENTRIES : MODERATE_DIP_MAX_ENTRIES;
+      if (priorDip.length >= maxEntries) continue;
+      const entryNo = priorDip.length + 1;
+      const opts = { entryNo };
+      if (entryNo > 1) {
+        const lastMid = Number(watcher.trigger_mid);
+        if (!Number.isFinite(lastMid)) continue;
+        opts.reentry = true;
+        opts.lastMid = lastMid;
+      }
+      const cand = isHeavy
+        ? heavyDipTrigger(row, watcher, now * 1000, opts)
+        : moderateDipTrigger(row, watcher, now * 1000, opts);
+      if (!cand) continue;
+      const debit = round(cand.cost + cand.fee, 4);
+      if (debit > balance) break;
+      const label = isHeavy ? "HEAVY DIP BET" : "MODERATE DIP BET";
+      const title = cand.event_title || `${cand.player} match`;
+      writes.push(
+        env.DB.prepare(
+          `INSERT OR IGNORE INTO bets(created_at, event_ticker, market_ticker, tour, event_title, player,
+              side, price, contracts, cost, fee, model_prob, edge, status, last_cents, peak_cents,
+              model_version, is_live, strategy, entry_no)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, 1, ?, ?)`
+        ).bind(
+          stamp,
+          cand.event_ticker,
+          cand.ticker,
+          cand.tour,
+          title,
+          cand.player,
+          cand.side,
+          cand.price,
+          cand.contracts,
+          cand.cost,
+          cand.fee,
+          cand.model_prob,
+          cand.edge,
+          cand.price_cents,
+          cand.price_cents,
+          rule,
+          cand.strategy,
+          entryNo
+        )
+      );
+      balance = round(balance - debit, 4);
+      writes.push(
+        ledgerStatement(env, {
+          ts: stamp,
+          kind: "bet",
+          amount: -debit,
+          balance,
+          note: `${cand.side.toUpperCase()} ${cand.contracts}x ${cand.player} @ ${cand.price.toFixed(2)}`,
+          eventKey: betEventKey(cand.ticker, 1, entryNo),
+        })
+      );
+      addLog(
+        "bet",
+        `${label}${entryNo > 1 ? ` #${entryNo}` : ""} ${title}: ${cand.side.toUpperCase()} ${cand.contracts}x ${cand.player} @ ${cand.price_cents}c | ` +
+          `pre ${cand.pre_mid}c -> live mid ${cand.live_mid}c (drop ${cand.drop_cents}c), spread ${cand.spread}c, ` +
+          `minute ${cand.elapsed_min} | hold to settlement | balance $${balance.toFixed(2)}`
+      );
+      Object.assign(watcher, {
+        status: "triggered",
+        trigger_at: cand.trigger_at,
+        trigger_ts: cand.trigger_ts,
+        trigger_minute: cand.trigger_minute,
+        trigger_bid: cand.trigger_bid,
+        trigger_ask: cand.trigger_ask,
+        trigger_mid: cand.trigger_mid,
+        trigger_age: cand.trigger_age,
+        fee: cand.fee,
+      });
+      writes.push(
+        env.DB.prepare(
+          `UPDATE paper_addons SET status = 'triggered', trigger_at = ?, trigger_ts = ?, trigger_minute = ?,
+              trigger_bid = ?, trigger_ask = ?, trigger_mid = ?, trigger_age = ?, fee = ?
+           WHERE id = ? AND status IN ('watching', 'triggered')`
+        ).bind(
+          watcher.trigger_at,
+          watcher.trigger_ts,
+          watcher.trigger_minute,
+          watcher.trigger_bid,
+          watcher.trigger_ask,
+          watcher.trigger_mid,
+          watcher.trigger_age,
+          watcher.fee,
+          watcher.id
+        )
+      );
+      betRows.push({
+        created_at: stamp,
+        event_ticker: cand.event_ticker,
+        market_ticker: cand.ticker,
+        tour: cand.tour,
+        event_title: title,
+        player: cand.player,
+        side: cand.side,
+        price: cand.price,
+        contracts: cand.contracts,
+        cost: cand.cost,
+        fee: cand.fee,
+        model_prob: cand.model_prob,
+        edge: cand.edge,
+        status: "open",
+        last_cents: cand.price_cents,
+        peak_cents: cand.price_cents,
+        model_version: rule,
+        is_live: 1,
+        strategy: cand.strategy,
+        entry_no: entryNo,
+      });
+      usedEvents.add(cand.event_ticker);
+      betMarkets.add(cand.ticker);
+      betMarketLive.add(`${cand.ticker}|1`);
+      liveEvents.add(cand.event_ticker);
+      if (entryNo > 1) dipReentries += 1;
+      if (isHeavy) heavyDipOpened += 1;
+      else moderateDipOpened += 1;
+    }
+  }
+
   // Live favourite-serve moneyline (scenario from a FanDuel post by
   // DigNew6526). The scenario only decides when to buy. The bet is a real
   // main-ledger YES buy on the favourite to win the match at the live ask.
@@ -2466,7 +2779,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   let analystChatUsed = 0;
   const analystAiOn = Boolean(aiAnalystConfig(env));
   let analystAiCalls = 0;
-  {
+  if (BETS_ENABLED && ANALYST_BETS_ENABLED) {
     const chatCutoff = now * 1000 - CHAT_PICK_TTL_MIN * 60000;
     const openNowCount = betRows.filter((bet) => bet.status === "open").length;
     const analystCapacity = Math.max(0, MAX_OPEN_BETS - openNowCount);
@@ -2608,10 +2921,10 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
 
   // --- BTC 15-minute paper analyst (KXBTC15M) ---
   // One KXBTC15M market per 15-minute window. Wait for the last 2-3 minutes,
-  // then buy YES when the market mid is at least 92c and the ask is at most
-  // 95c (btc15m.js). The rule holds to settlement.
+  // then buy YES at 92c+ mid and 95c or less ask (btc15m.js). The rule holds
+  // to settlement and bets in a small share of windows.
   let btcOpened = 0;
-  {
+  if (BETS_ENABLED && BTC15M_BETS_ENABLED) {
     let note = btcFeed ? "no open window" : "no feed";
     if (btcFeed && btcFeed.window) {
       const window = btcFeed.window;
@@ -2726,7 +3039,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   let livePlaced = 0;
   let openCount = betRows.filter((bet) => bet.status === "open").length;
   let openLiveCount = betRows.filter((bet) => bet.status === "open" && Number(bet.is_live || 0) === 1).length;
-  if (openCount < MAX_OPEN_BETS && (PREMATCH_BETS_ENABLED || LIVE_HIGH_FAV_BETS_ENABLED)) {
+  if (BETS_ENABLED && openCount < MAX_OPEN_BETS && (PREMATCH_BETS_ENABLED || LIVE_HIGH_FAV_BETS_ENABLED)) {
     const groups = new Map();
     for (const row of data.matches || []) {
       if (!row.event_ticker) continue;
@@ -2924,7 +3237,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
 
   return {
     bot: next,
-    summary: { placed, live_placed: livePlaced, settled, sold, legacy_closed: legacyClosed, swing_opened: swingOpened, swing_cancelled: swingCancelled, swing_closed: swingClosed, paper_triggered: paperTriggered, paper_entries: paperEntries, paper_underdog_entries: paperUnderdogEntries, paper_live_high_fav_entries: paperLiveHighFavEntries, paper_live_score_entries: paperLiveScoreEntries, paper_set1_entries: set1Entries, paper_gulin_entries: paperGulinEntries, paper_live_snapshots: liveSnapshots, rollover_opened: rolloverOpened, analyst_opened: analystOpened, btc_opened: btcOpened, enrich: null },
+    summary: { placed, live_placed: livePlaced, settled, sold, legacy_closed: legacyClosed, swing_opened: swingOpened, swing_cancelled: swingCancelled, bets_cancelled: betsCancelled, swing_closed: swingClosed, paper_triggered: paperTriggered, paper_entries: paperEntries, paper_underdog_entries: paperUnderdogEntries, paper_live_high_fav_entries: paperLiveHighFavEntries, paper_live_score_entries: paperLiveScoreEntries, paper_set1_entries: set1Entries, paper_gulin_entries: paperGulinEntries, paper_live_snapshots: liveSnapshots, rollover_opened: rolloverOpened, analyst_opened: analystOpened, btc_opened: btcOpened, heavy_dip_opened: heavyDipOpened, moderate_dip_opened: moderateDipOpened, dip_reentries: dipReentries, enrich: null },
   };
   } finally {
     if (!lockReleased) {
@@ -2957,13 +3270,14 @@ export async function buildLive(env, options = {}) {
     ["SELECT key, ts, body FROM series_cache", []],
     ["SELECT key, value FROM settings", []],
     ["SELECT event_ticker FROM bets WHERE status = 'open'", []],
+    ["SELECT event_ticker FROM paper_addons WHERE status = 'triggered'", []],
   ];
   if (wantModel && staleModel) {
     reads.push(["SELECT player_key, tour, rating, matches FROM elo", []]);
     reads.push(...CONTEXT_QUERIES);
   }
   const results = await many(env, reads);
-  const [cacheRows, settingRows, openBetRows, ...modelRows] = results;
+  const [cacheRows, settingRows, openBetRows, triggeredPaperRows, ...modelRows] = results;
   const rawSettings = {};
   for (const row of settingRows) rawSettings[row.key] = row.value;
   const settings = botSettings(rawSettings);
@@ -2975,9 +3289,16 @@ export async function buildLive(env, options = {}) {
       .map((row) => String(row.event_ticker || "").split("-")[0])
       .filter(Boolean)
   );
-  // Reserve one Kalshi call for each open-bet series that settlement may read
-  // this step. Optional extras cannot spend those calls.
-  const settleReserve = cycleDue ? Math.min(openBetSeries.size, SETTLE_SERIES_PER_STEP) : 0;
+  const triggeredPaperSeries = new Set(
+    (triggeredPaperRows || [])
+      .map((row) => String(row.event_ticker || "").split("-")[0])
+      .filter(Boolean)
+  );
+  // Reserve one Kalshi call for each series in the first settlement group:
+  // open-bet series and triggered paper add-on series. Optional extras cannot
+  // spend those calls.
+  const prioritySeries = new Set([...openBetSeries, ...triggeredPaperSeries]);
+  const settleReserve = cycleDue ? Math.min(prioritySeries.size, SETTLE_SERIES_PER_STEP) : 0;
   const callsAboveReserve = () => Math.max(0, budgetLeft() - settleReserve);
   // Also reserve the outbound requests that come after the Kalshi calls. A
   // cycle step needs: the lock claim, the fresh minute-gate read, the claim

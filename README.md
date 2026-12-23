@@ -5,10 +5,15 @@ A bot that prices Kalshi ATP and WTA match markets, places **simulated** bets fr
 
 No real money is used and no orders are sent. The Kalshi API is read-only here.
 
-The bot is **in-play only**. Pre-match bets are off. The **live dip swing** rule
-is the main strategy, and it uses the main paper bets ledger. The live
-high-favorite and live score rules are paper loggers only: they log rows but
-never place a bet or change the ledger.
+The bot is **in-play only** and runs two **live favourite dip** rules: the main
+heavy band (`live_heavy_fav_dip_pre96_d6_10_75m_2e5c_hold_v3`) and a smaller
+moderate band (`live_moderate_fav_dip_pre90_92_d8_10_75m_2e5c_hold_v2`) added on
+23 Dec 2026 to get more bets. Each rule can bet up to **twice on one match**: a
+second entry needs the live mid at least 5c below the first entry's live mid.
+Backtest on 69 days: 469 bets instead of 81, +8.13% ROI after fee (+5.72% with
+fills 2c worse). All old tennis rules and all BTC 15-minute bets are switched
+off; open bets were cancelled and refunded on 23 Dec 2026. See **Main in-play
+strategy: live favourite dip** below. No real money is used.
 
 ## Live site
 
@@ -88,17 +93,27 @@ the secret it falls back to its D1 binding.
    edge. The model probability stays within 2c of the market price. Until 60 outcomes
    have resolved, the weight is 0 (the model equals the market).
 3. **In-play only.** New bets open only during live matches. Pre-match bets are
-   off (`PREMATCH_BETS_ENABLED = false`). The main strategy is the live dip swing
-   rule (see **Main in-play strategy: live dip swing** below): on a live confirmed
-   match, buy the side that fell 25c or more in 45 minutes, at 3-30c, with a
-   spread of 5c or less. ATP, WTA, Challenger and ITF singles are included. The fee is 0.07 × p × (1−p) per contract, rounded up to a
-   whole cent per order, and the fee is charged on entry and exit.
-4. **Stake and limits.** The dip swing uses 1 contract per full $20 of equity,
-   capped at the high-water bankroll mark so a drawdown cannot raise the stake.
-   It allows max 25 open swing trades and checks a unique market ticker so one
-   market takes one swing trade. Old
-   model versions keep settling in the ledger and hold to settlement. `CLV`
-   (closing line value) is still recorded for historical pre-match bets.
+   off (`PREMATCH_BETS_ENABLED = false`). The active strategies are the live
+   favourite dip rules (see **Main in-play strategy: live favourite dip** below):
+   freeze a pre-match favourite at 96c+ mid (heavy) or 90c up to 92c mid
+   (moderate). From 10 to 75 minutes after the start, buy YES at the live ask
+   when the heavy favourite's live mid is 6c+ below the pre-match mid, or the
+   moderate favourite's live mid is 8c+ below it. The live mid must stay 50c or
+   more, the spread must be 5c or less and the ask must be 5-95c. A match can
+   get up to 2 entries: a second entry needs the live mid at least 5c below the
+   last entry's live mid, in the same 10-75 minute window and with the same
+   filters. Hold to settlement. ATP, WTA, Challenger and ITF singles are
+   included. Doubles are excluded. The fee is 0.07 × p × (1−p) per contract,
+   rounded up to a whole cent per order, and the fee is charged on entry.
+4. **Stake and limits.** Both dip rules buy the smallest whole number of YES
+   contracts whose price plus fee reaches $1 (normally 2 contracts near 90c for
+   heavy and near 81c for moderate). Each rule allows up to 2 entries per match,
+   and both rules share max 25 open dip bets in total. `BETS_ENABLED`,
+   `HEAVY_DIP_ENABLED` and
+   `MODERATE_DIP_ENABLED` are on; `ANALYST_BETS_ENABLED`, `BTC15M_BETS_ENABLED`,
+   `PAPER_WATCHERS_ENABLED`, `PREMATCH_BETS_ENABLED` and
+   `LIVE_HIGH_FAV_BETS_ENABLED` are off. Old bets keep settling in the ledger.
+   `CLV` (closing line value) is kept for historical pre-match bets.
 5. **Paper loggers.** The live high-favorite rule (YES at 70c+ mid, ask at most
    95c, spread at most 12c, net edge after fee at least -3c, fresh price) now
    writes a row to `paper_addons` with rule `live_high_fav_paper_v1`; it places no
@@ -108,12 +123,9 @@ the secret it falls back to its D1 binding.
 6. **Settlement** uses the market result from Kalshi. Every prediction is stored with
    the market price, so the model Brier score, the market Brier score and the
    calibration can be compared later.
-7. **Exits.** The live dip swing rule is the main strategy. It buys a sharp
-   45-minute price drop and takes profit at +40c, otherwise sells after a
-   90-minute hold (see **Main in-play strategy: live dip swing** below). Old
-   model bets hold to settlement: no stop loss, take profit, trailing stop or
-   early sale. Legacy bets with no model version are closed early too (see item
-   8).
+7. **Exits.** The active heavy-dip rule holds every bet to settlement: no stop
+   loss, take profit, trailing stop or early sale. Old model bets also hold to
+   settlement. Legacy bets with no model version are closed early (see item 8).
 8. **Model recalibration and legacy bets.** The bot stores the de-vigged market
    probability with every prediction. When the fitted skill weight changes, it
    rewrites `model_prob` and `market_prob` of stored predictions, so the calibration
@@ -132,9 +144,10 @@ moves with the score. The bot is now in-play only.
   expiration is close to the real end of a match (on recent settled tennis markets
   the median was 17 min before settlement), so this covers most of the in-play
   phase. New pre-match bets are off.
-- **Main strategy: live dip swing.** The bot opens live dip swing trades on the
-  main paper bets ledger. It uses a confirmed live source, a fresh price and a
-  spread of 5c or less. See the section below for the entry, exit and limits.
+- **Main strategy: live favourite dip.** The bot opens only the heavy and
+  moderate dip rules on the main paper bets ledger. Both use a confirmed live
+  source, a fresh price and a spread of 5c or less. See the section below for
+  the entry and limits.
 - **Paper-only live high-favorite rule.** The old live favorite rule still logs
   to `paper_addons` but places no bet and does not touch the ledger. It logs YES
   when the live price reaches 70c mid, the ask is at most 95c, the spread is at
@@ -175,7 +188,61 @@ moves with the score. The bot is now in-play only.
   Brier score and the live sample count. Each live bet has `is_live = 1` and shows a
   LIVE badge.
 
-### Main in-play strategy: live dip swing
+### Main in-play strategy: live favourite dip (active)
+
+Backtest on 69 days of Kalshi 1-minute candles (Oct 11 to Dec 18 2026,
+14,334 usable singles matches): very heavy favourites barely lose, but their live
+price can fall sharply on an early break. The market overreacts more than the
+final result changes. On 23 Dec 2026 the rule was widened to get more bets:
+the drop floor went from 7c to 6c, the time window from 10-60 to 10-75 minutes,
+a second moderate band (pre-match 90c up to 92c, drop 8c+) was added, and each
+rule was allowed a second entry on the same match when the price falls 5c more.
+
+- **Heavy rule (`HEAVY_DIP_RULE = "live_heavy_fav_dip_pre96_d6_10_75m_2e5c_hold_v3"`).**
+  Freeze the pre-match favourite when its YES mid is 96c or more (last quote
+  before the start). From 10 to 75 minutes after the start, buy YES at the live
+  ask when the same side's live mid is at least 6c below the frozen pre-match
+  mid, the live mid is still 50c or more, the spread is 5c or less, and the ask
+  is 5-95c. A second entry is allowed on the same match when the live mid is at
+  least 5c below the first entry's live mid, inside the same 10-75 minute
+  window and with the same filters (`HEAVY_DIP_MAX_ENTRIES = 2`,
+  `HEAVY_DIP_REENTRY_DROP_CENTS = 5`). Use a confirmed live source and a fresh
+  price (`liveBetReady`, price age 120s or less). Whole contracts whose price
+  plus fee is at least $1 (usually 2 contracts near 90c). Max 25 open dip bets
+  across both rules. Hold to settlement. No stop loss, no take profit, no early
+  sale.
+- **Moderate rule (`MODERATE_DIP_RULE = "live_moderate_fav_dip_pre90_92_d8_10_75m_2e5c_hold_v2"`).**
+  Same entry, live filters, sizing, 2-entry limit and exit, but the pre-match
+  favourite mid is 90c up to (but not including) 92c and the live drop must be
+  at least 8c. This adds about 2.9 first entries a day and is a lower-confidence
+  forward paper test.
+- **Backtest result (`node site/backtest_heavy_dip.mjs`).** Heavy: n=146, win
+  98.6%, average entry 87.7c, +$28.84, +11.13% ROI after fee, t=10.01; +2c
+  worse fill +8.90%; folds +13.9%, +7.0%, +11.6%, +12.2%; 2 losses in 146
+  trades. Moderate: n=323, win 85.1%, average entry 78.5c, +$34.16, +6.62%
+  ROI, t=2.68; +2c worse fill +4.13%; folds +3.1%, +3.3%, +7.6%, +12.4%.
+  Combined: n=469 over 69 days (6.80 bets a day, old rule 1.17), win 89.3%,
+  +$63.00, +8.13% ROI, t=4.80; +1c +6.92%, +2c +5.72%, +3c +4.54%; delayed
+  entry plus 2c +5.13%; folds +4.6%, +6.8%, +8.1%, +12.9%. Months: Oct +2.8%
+  (n=177), Nov +11.5% (n=196), Dec +11.1% (n=96). 139 matches got 1 entry and
+  165 matches got 2 entries. ITF Women was the weakest series at +3.5%.
+  For reference, 1 entry per match on the same bands: n=304, +7.23% ROI.
+- **Caveats.** The heavy sample is small (146 trades, two losses). The 96.5c+
+  subset had 0 losses in 58 trades at the old thresholds, which is too good to
+  trust fully. Prices 96c+ before the match win more often than the market
+  implies (a favourite-longshot bias), and the dip roughly doubles that edge.
+  The moderate band is weaker: its t-stat is 2.68, October was weak, and fine
+  pre-match bands from 84c to 96c alternate between positive and negative, so
+  part of its edge may be noise. Both rules are forward paper tests. The old
+  pre-match 90-92c hold idea is still not used separately.
+- **Why old rules are off.** All other rules lost or did not beat the fee in
+  backtests. The pre-match/Live model, old swing rules, analyst, BTC late-favourite
+  and ITF mean-reversion were removed from the active set. All open bets were
+  cancelled at 15:59 UTC on 23 Dec 2026.
+
+### Old rule (paused): live dip swing
+
+This rule is off (`PAPER_SWING_RULE` is kept for history only).
 
 In-play Kalshi tennis prices can jump 20-40c in a few minutes on one break or set.
 A backtest on settled ATP, WTA, Challenger and ITF singles matches with usable
@@ -421,6 +488,11 @@ cap.
 
 ## BTC 15-minute paper bets (KXBTC15M)
 
+**Paused (23 Dec 2026):** BTC betting is off (`BTC15M_BETS_ENABLED = false`).
+All open BTC bets were cancelled with stake returned. The 2-year Binance proxy
+backtest did not confirm the late-favourite edge after fees, so this rule is not
+active. The text below is kept for history.
+
 Kalshi lists one Bitcoin up/down market every 15 minutes in the `KXBTC15M`
 series. The strike is the 60-second average of the CF Benchmarks BRTI before
 the window opens; the market pays YES when the same 60-second average before
@@ -442,22 +514,47 @@ Kalshi quotes and Coinbase BTC-USD candles):
 - Late entry worked better than entry at the open. In the last 2-3 minutes,
   buying YES when the market mid was at least 92c and the ask was at most 95c
   gave 352 bets, 96.6% wins, +$17.02 on $662.98 staked (+2.57% ROI after
-  fees), t=2.52. The first third (Oct 19-Nov 9) made +3.54%, the second
-  (Nov 9-30) +2.45% and the third (Nov 30-Dec 21) +1.71%. A 1c worse fill
-  still gave +1.51%. Losses are rare (12 of 352) but large compared with the
-  gain on a win: about -$1.89 against +$0.12 at a 94c ask. The sample is only
-  nine weeks, so this is a forward paper test, not a proven edge.
+  fees), t=2.52. Losses are rare (12 of 352) but large compared with the
+  gain on a win: about -$1.89 against +$0.12 at a 94c ask. That rule bets in
+  only 352 of 6,017 windows, about 5.5 bets a day.
+- Every-window test: buying the favourite side (YES when mid is at least
+  50c, else NO) at the ask in the last 1-6 minutes covered all 6,017 windows.
+  It lost 2.04% ROI after fees (t=-3.02; train -2.53%, test -1.29%). The
+  market is close to fair, so the fee and spread cost about 2c a bet. At a
+  flat $1 stake that is about -$1.70 a day. This is the cost of betting every
+  window.
 
-The bot runs this as a forward paper test (`btc15m_late_favorite_v2`): one bet
-per window, max 4 open; entry only around the last 2-3 minutes (1.5-3.1 minutes
-left so the minute tick catches both checks); ask 5-95c, market mid at least
-92c, spread 4c or less; whole contracts worth at least $1. The stake target is
-10% of available cash (about $2 at $20, $10 at $100), so bet size grows with
-the bankroll. The side is always YES and every bet holds to settlement. `model_prob` and
-`score_prob` both hold the market mid chance of YES at entry. Settlement uses
-the normal open-bet sweep, and the result feeds the BTC learning stats. The
-source is the Kalshi open market; the bot no longer reads Coinbase spot or
-candles for entry.
+- Every-window test: buying the favourite side (YES when mid is at least
+  50c, else NO) at the ask in the last 1-6 minutes covered all 6,017 windows.
+  It lost 2.04% ROI after fees (t=-3.02; train -2.53%, test -1.29%).
+- Multi-trade scalping and taking profit early also lost. Momentum, fade and
+  take-profit rules on 1-minute bars lost 6-32% ROI after fees, because each
+  round trip costs about 10c on a $1 stake.
+- With 10% bankroll sizing from $20 (19 Oct-21 Dec, 352 bets), the late
+  favourite rule ended at $38.45 (+$18.45, +92.2%), with a worst drawdown of
+  $11.40 from a $44.11 peak (-25.8%) and a worst single loss of $3.82. The
+  test half gave +$4.63 (+1.69% ROI, t=0.98). The sample is small (12 losses
+  in 352 bets) and the edge is thin, so this is a forward paper test.
+- With the 250c (€2.50) minimum stake, the same 10% sizing backtest from $20
+  ended at $46.08 (+$26.08, +2.30% ROI) with a worst drawdown of $12.02 and a
+  worst single loss of $4.72. From the live cash of $16.89 it ended at $41.45
+  (+$24.56) with a worst drawdown of $11.29. At $30 or more the stake is the
+  same as with a $1 minimum.
+
+The bot runs the late-favourite rule (`btc15m_late_favorite_v2`, strategy
+`btc_late_fav_yes`): one bet per window, max 4 open; entry only around the
+last 2-3 minutes (1.5-3.1 minutes left so the minute tick catches both
+checks); ask 5-95c, market mid at least 92c, spread 4c or less; whole
+contracts worth at least €2.50 (250 cents). The stake target is 10% of
+available cash, with the €2.50 minimum as the floor, so bet size grows with
+the bankroll (at $20 it buys 3 contracts at 94c, about $2.84 with fee; at
+$100 it buys 10 contracts, about $9.44). The side
+is always YES and every bet holds to settlement. `model_prob` and `score_prob`
+both hold the market mid chance of YES at entry. Settlement uses the normal
+open-bet sweep, and the result feeds the BTC learning stats. The source is
+the Kalshi open market; the bot no longer reads Coinbase spot or candles for
+entry. Old `btc_always_fav` and `btc_spot_edge_*` rows stay visible under
+their old strategies.
 
 ## Dashboard
 
@@ -494,7 +591,7 @@ the live price board is `site/public/board.html`.
   `learning.analyst_brier`, `learning.analyst_score_brier`.
 - BTC 15-minute learning: calibration of settled KXBTC15M bets (market chance
   at entry against the real win rate), results per strategy (`btc_late_fav_yes`,
-  plus old `btc_spot_edge_yes` / `btc_spot_edge_no` rows) with profit and ROI.
+  plus old `btc_always_fav` and `btc_spot_edge_*` rows) with profit and ROI.
   BTC bets are kept apart from the tennis analyst stats. `/api/state` returns
   `btc_stats`, `btc_calibration` and `learning.btc_samples`, `learning.btc_brier`,
   `learning.btc_market_brier`.
@@ -573,8 +670,9 @@ so a retry cannot add a duplicate ledger row.
    deadline in `close_time` (often a week out) and the expected match end in
    `expected_expiration_time`; the price reader uses the expected end for the live
    window. Settlement does not wait for that time: each step reads the newest
-   settled markets of three series. Series with open bets have their own rotation and
-   go first, with Kalshi calls reserved for them, and every result found settles,
+   settled markets of three series. Series with open bets or a triggered paper
+   add-on have their own rotation and go first, with open bets ahead of paper
+   add-ons, and Kalshi calls reserved for them. Every result found settles,
    including matches that ended early.
 3. Seed Elo from settled tennis results: two series per step, three pages of 1,000
    settled markets each, taken from the calls the price refresh leaves free. Series
@@ -601,10 +699,13 @@ Same rules, same prices, same $20 paper bankroll as the local bot. What is
 different on the site, and why:
 
 - **Paper-only logs.** Two logging-only rules sit beside the bets and never change
-  bets, stakes or the ledger. `live_addon_30m_70_79_d10` freezes the pre-match
-  70-79c favorite and logs a hypothetical 1-contract YES buy at the first live ask
-  after 30 minutes that is 10c below the pre-match mid while the live mid is at
-  least 50c. `prematch_fav_ask_50_74` logs a hypothetical 1-contract YES buy at
+  bets, stakes or the ledger. `live_addon_30m_pre90_d5_hold_v1` freezes the
+  pre-match 90c+ favorite and logs a hypothetical 1-contract YES buy at the first
+  live ask after 30 minutes that is at least 5c below the pre-match mid while the
+  live mid is at least 50c and the spread is 5c or less (69-day backtest: 663
+  triggers, 86.6% win, +2.9% ROI after fee). The old 70-79c add-on
+  `live_addon_30m_70_79_d10` is paused (full history: -3.8% ROI).
+  `prematch_fav_ask_50_74` logs a hypothetical 1-contract YES buy at
   the real ask when a pre-match singles favorite's YES ask is 50-74c.
   `prematch_fav_ask_50_74_doubles` runs the same rule on doubles pairs. These
   settle with the match result in `paper_addons`, write a line to the activity
@@ -671,7 +772,31 @@ different on the site, and why:
   model exit -3.77c, and hold only at 80%+ -3.72c. The same ranking held in
   both halves of the sample. Entry at the high-favorite ask has negative edge,
   so early exits do not fix a weak entry. Current bets still hold to
-  settlement; early exits are tested on paper first.
+  settlement; early exits are tested on paper first. A second test on 3,943
+  live low-priced entries (5-45c, 69-day candles) gave the same answer for
+  comeback entries: hold -2.50c per contract vs take profit +40c -3.80c. The
+  paper `comeback_value` bets are too few to show an edge (6 bets, 1 trigger),
+  so take profit stays off. All open bets now record their mark and peak for
+  the board.
+- **Live evaluation and partial take profit.** Calibration on 5,212 live score
+  states from 94 paper matches (18-22 Dec 2026): the live market mid alone had
+  Brier 0.1049 and log loss 0.3428; the live score model alone had 0.1392 and
+  0.4540; every blend of the two was worse than the market alone. Where the
+  score model called a <20c side 45%+, that side won only 3.8% of the time
+  (market 14.3%, score 47.4%, n=130). The analyst now uses the de-vigged live
+  mid as the base chance; match data may move it by at most 3c, and it waits
+  when there is no positive edge after fee (no forced fallback bet). Partial
+  take-profit test on 3,941 low-priced live entries (5-45c, 69-day candles):
+  hold -6.8% ROI, full take profit +40c -10.4%, half take profit +40c -8.6%,
+  sell three-quarters -9.6%. On the favourite-dip swing rule (n=42): hold
+  +11.3% ROI, full +40c +9.4%, half +40c +10.2%. Take profit improves the hit
+  rate but cuts the winners; holding stays the rule. Data sources tested:
+  SofaScore API and TennisTonic returned HTTP 403 from the VM; the FlashScore
+  tennis feed (`/x/feed/f_2_0_3_en_1` with the `x-fsign` header) returned live
+  score data (HTTP 200) but is not integrated; ESPN returned 403. The bot uses
+  Kalshi live data as the primary live score/serve source, the LiveTennis API
+  (LIVETENNIS_API_KEY) as fallback, and the TennisMyLife/Sackmann archive for
+  player history.
 
 - **Storage: Neon Postgres.** With the `DATABASE_URL` secret, every query goes to
   Neon over its HTTP SQL endpoint. A batch of writes is one HTTP transaction, so a
@@ -686,10 +811,11 @@ different on the site, and why:
 - **One step per request, driven from outside.** Sites has no cron and no daemon.
   `.github/workflows/tick.yml` keeps a loop that calls `GET /api/tick` at :05 past
   every minute, and a second job calls `GET /api/enrich` for one extra-data file
-  every 5 minutes. A page view or the dashboard poll also runs a step. GitHub can
-  delay a scheduled job and turns
-  the schedule off after 60 days without repo activity; open the Actions tab and
-  re-enable it if that happens.
+  every 5 minutes. When the tick loop ends, the tick job starts a new workflow
+  run itself, so a run that ends does not wait for the next GitHub schedule. A
+  page view or the dashboard poll also runs a step. GitHub can delay a scheduled
+  job and turns the schedule off after 60 days without repo activity; open the
+  Actions tab and re-enable it if that happens.
 - **One Worker invocation has a budget of about 20 outbound requests, and Kalshi
   calls, Neon HTTP sends, the score feed and archive files count the same.** The
   engine tracks all of them together and caps one request at 19 outbound
@@ -745,9 +871,11 @@ Sites has no cron, so the published engine is driven from outside:
 
 - `.github/workflows/tick.yml` starts `GET /api/tick` at :05 past every minute, so a
   fresh 1-minute candle is ready and cycles are about 60 s apart. `GET /api/enrich`
-  runs in a separate job every 5 minutes and never delays a trading cycle. GitHub can
-  delay a schedule, and it turns the schedule off after 60 days of repo inactivity;
-  open the Actions tab and re-enable it if that happens.
+  runs in a separate job every 5 minutes and never delays a trading cycle. When the
+  350-minute loop ends, the tick job dispatches the next tick run, so the loop starts
+  again without a manual start or a schedule event. GitHub can delay a schedule, and
+  it turns the schedule off after 60 days of repo inactivity; open the Actions tab
+  and re-enable it if that happens.
 - The dashboard polls `/api/state` every 60 seconds and the live card polls `/api/live`
   every 60 seconds (every 5 minutes while the tab is hidden). The Worker shares one
   in-flight feed between both routes and caches it for 45 seconds, so one load does

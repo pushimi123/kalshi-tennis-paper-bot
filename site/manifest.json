@@ -17,6 +17,7 @@
     { "name": "livefeed.js", "type": "esm", "path": "livefeed.js" },
     { "name": "paper_addons.js", "type": "esm", "path": "paper_addons.js" },
     { "name": "swing.js", "type": "esm", "path": "swing.js" },
+    { "name": "heavy_dip.js", "type": "esm", "path": "heavy_dip.js" },
     { "name": "game_rollover.js", "type": "esm", "path": "game_rollover.js" },
     { "name": "analyst.js", "type": "esm", "path": "analyst.js" },
     { "name": "btc15m.js", "type": "esm", "path": "btc15m.js" },

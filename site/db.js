@@ -13,13 +13,14 @@ import { noteOutbound, outboundLeft } from "./kalshi.js";
 export const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, kind TEXT NOT NULL, amount REAL NOT NULL, balance REAL NOT NULL, note TEXT, event_key TEXT)",
-  "CREATE TABLE IF NOT EXISTS bets (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, event_ticker TEXT NOT NULL, market_ticker TEXT NOT NULL, tour TEXT, event_title TEXT, player TEXT, side TEXT NOT NULL, price REAL NOT NULL, contracts REAL NOT NULL, cost REAL NOT NULL, fee REAL NOT NULL DEFAULT 0, model_prob REAL, edge REAL, status TEXT NOT NULL DEFAULT 'open', payout REAL, pnl REAL, settled_at TEXT, last_cents REAL, peak_cents REAL, model_version TEXT, is_live INTEGER NOT NULL DEFAULT 0, close_cents REAL, strategy TEXT, score_prob REAL, strength_tilt REAL)",
-  "CREATE UNIQUE INDEX IF NOT EXISTS idx_bets_market_live ON bets(market_ticker, is_live)",
+  "CREATE TABLE IF NOT EXISTS bets (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL, event_ticker TEXT NOT NULL, market_ticker TEXT NOT NULL, tour TEXT, event_title TEXT, player TEXT, side TEXT NOT NULL, price REAL NOT NULL, contracts REAL NOT NULL, cost REAL NOT NULL, fee REAL NOT NULL DEFAULT 0, model_prob REAL, edge REAL, status TEXT NOT NULL DEFAULT 'open', payout REAL, pnl REAL, settled_at TEXT, last_cents REAL, peak_cents REAL, model_version TEXT, is_live INTEGER NOT NULL DEFAULT 0, close_cents REAL, strategy TEXT, score_prob REAL, strength_tilt REAL, entry_no INTEGER NOT NULL DEFAULT 1)",
+  // The unique index on (market_ticker, is_live, entry_no) is created in
+  // ensureSchema after the entry_no column exists on older databases.
   "CREATE TABLE IF NOT EXISTS predictions (market_ticker TEXT PRIMARY KEY, event_ticker TEXT NOT NULL, tour TEXT, event_title TEXT, player TEXT, opponent TEXT, side_skill_diff REAL, model_prob REAL, market_price REAL, market_prob REAL, is_live INTEGER NOT NULL DEFAULT 0, close_time TEXT, updated_at TEXT, outcome REAL, resolved_at TEXT)",
   // Paper-mode log. One row per rule and match; records the pre-match
   // reference, the logged paper entry (trigger fields), the model probability
   // when known, and the 1-contract paper result. It is separate from bets and
-  // the ledger. Rule live_addon_30m_70_79_d10 watches a 70-79c favorite and
+  // the ledger. Rule live_addon_30m_pre90_d5_hold_v1 watches a 90c+ favorite and
   // logs the first live drop; rule prematch_fav_ask_50_74 logs a pre-match
   // favorite whose YES ask is 50-74c.
   "CREATE TABLE IF NOT EXISTS paper_addons (id INTEGER PRIMARY KEY AUTOINCREMENT, rule TEXT NOT NULL, event_ticker TEXT NOT NULL, market_ticker TEXT NOT NULL, tour TEXT, event_title TEXT, player TEXT, side TEXT NOT NULL DEFAULT 'yes', pre_mid REAL NOT NULL, pre_ask REAL, start_time TEXT, recorded_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'watching', trigger_at TEXT, trigger_ts INTEGER, trigger_minute INTEGER, trigger_bid REAL, trigger_ask REAL, trigger_mid REAL, trigger_age INTEGER, fee REAL, outcome REAL, win REAL, pnl REAL, model_prob REAL, ev REAL, settled_at TEXT, UNIQUE(rule, event_ticker))",
@@ -324,9 +325,12 @@ export async function ensureSchema(env) {
     statements.push(env.DB.prepare("ALTER TABLE bets ADD COLUMN IF NOT EXISTS strategy TEXT"));
     statements.push(env.DB.prepare("ALTER TABLE bets ADD COLUMN IF NOT EXISTS score_prob REAL"));
     statements.push(env.DB.prepare("ALTER TABLE bets ADD COLUMN IF NOT EXISTS strength_tilt REAL"));
-    // A match can hold one pre-match bet and one live bet, so the market ticker
-    // is unique per live flag, not on its own.
+    // A match can hold one pre-match bet and several live dip entries, so the
+    // market ticker is unique per live flag and entry number, not on its own.
     statements.push(env.DB.prepare("ALTER TABLE bets DROP CONSTRAINT IF EXISTS bets_market_ticker_key"));
+    statements.push(env.DB.prepare("ALTER TABLE bets ADD COLUMN IF NOT EXISTS entry_no INTEGER NOT NULL DEFAULT 1"));
+    statements.push(env.DB.prepare("DROP INDEX IF EXISTS idx_bets_market_live"));
+    statements.push(env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_bets_market_live_entry ON bets(market_ticker, is_live, entry_no)"));
     statements.push(env.DB.prepare("ALTER TABLE predictions ADD COLUMN IF NOT EXISTS is_live INTEGER NOT NULL DEFAULT 0"));
     // A partial (scalar) settlement gives a fractional outcome from 0 to 1, so
     // the old integer column must become a decimal one.
@@ -356,6 +360,7 @@ export async function ensureSchema(env) {
       "ALTER TABLE bets ADD COLUMN strategy TEXT",
       "ALTER TABLE bets ADD COLUMN score_prob REAL",
       "ALTER TABLE bets ADD COLUMN strength_tilt REAL",
+      "ALTER TABLE bets ADD COLUMN entry_no INTEGER NOT NULL DEFAULT 1",
       "ALTER TABLE predictions ADD COLUMN is_live INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE ledger ADD COLUMN event_key TEXT",
       "ALTER TABLE player_meta ADD COLUMN country TEXT",
@@ -374,6 +379,18 @@ export async function ensureSchema(env) {
     }
   }
   if (!isPg) {
+    try {
+      await env.DB.prepare("DROP INDEX IF EXISTS idx_bets_market_live").run();
+    } catch {
+      // The old index is already gone.
+    }
+    try {
+      await env.DB.prepare(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_bets_market_live_entry ON bets(market_ticker, is_live, entry_no)"
+      ).run();
+    } catch {
+      // The index is already there.
+    }
     try {
       await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_event_key ON ledger(event_key)").run();
     } catch {
@@ -515,9 +532,12 @@ const CLOSED_STATUSES = new Set(["settled", "sold", "void"]);
 const BET_LEDGER_KINDS = new Set(["bet", "close", "sell", "settle"]);
 
 // Stable ledger key for a bet debit. A pre-match bet and a live bet can share
-// one market ticker, so live bets use a separate key.
-export function betEventKey(marketTicker, isLive) {
-  return Number(isLive || 0) === 1 ? `bet:${marketTicker}:live` : `bet:${marketTicker}`;
+// one market ticker, and a match can hold more than one live entry, so live
+// bets use a separate key per entry number. Entry 1 keeps the old key shape.
+export function betEventKey(marketTicker, isLive, entryNo = 1) {
+  if (Number(isLive || 0) !== 1) return `bet:${marketTicker}`;
+  const n = Number(entryNo) || 1;
+  return n > 1 ? `bet:${marketTicker}:live:${n}` : `bet:${marketTicker}:live`;
 }
 
 export function rebuildLedger({ ledgerRows = [], bets = [], startingBankroll = STARTING_BANKROLL } = {}) {
@@ -565,7 +585,7 @@ export function rebuildLedger({ ledgerRows = [], bets = [], startingBankroll = S
       kind: "bet",
       amount: round(-stake, 4),
       note: `${String(bet.side || "").toUpperCase()} ${Number(bet.contracts)}x ${bet.player || ""} @ ${Number(bet.price || 0).toFixed(2)}`,
-      event_key: betEventKey(bet.market_ticker, bet.is_live),
+      event_key: betEventKey(bet.market_ticker, bet.is_live, bet.entry_no),
     });
     if (!CLOSED_STATUSES.has(String(bet.status || ""))) continue;
     const payout = round(Number(bet.payout || 0), 4);

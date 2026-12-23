@@ -26,7 +26,6 @@ const STRATEGIES = new Set([
   "favourite_hold",
   "leader_hold",
   "comeback_value",
-  "best_price_fallback",
 ]);
 const EXITS = new Set(["hold", "take_profit_40c"]);
 
@@ -38,8 +37,8 @@ const SYSTEM_PROMPT =
   "the pre-match favourite price, the live prices and the statistical model view. " +
   "Choose the player and strategy with the best expected value after fees. " +
   "Allowed strategies: favourite_dip_swing (pre-match favourite dipped and still has value; " +
-  "take profit at +40c else settle), favourite_hold, leader_hold, comeback_value, " +
-  "best_price_fallback (no clear edge; take the best priced side). " +
+  "take profit at +40c else settle), favourite_hold, leader_hold, comeback_value. " +
+  "The model chance is anchored to the live market mid within 3c; do not bet without a positive edge after fee. " +
   "Allowed exits: hold or take_profit_40c. " +
   "Limits: live ask 5-95c, spread 10c or less. Fees are already included in the edges shown. " +
   'Return ONLY a JSON object: {"player":"<one of the two player names>","strategy":"<allowed>",' +
@@ -148,6 +147,7 @@ function buildBetFromPick(rows, pick, quant, options, meta = {}) {
   const qty = swingContracts(ask, EVERY_MATCH_MIN_COST_CENTS);
   const fee = round(feeCents(ask, qty) / 100, 4);
   const edge = round(prob - ask / 100 - fee / qty, 6);
+  if (edge < 0) return null;
   const strategy = STRATEGIES.has(String(pick.strategy)) ? String(pick.strategy) : analysis.strategy;
   const exitPolicy = EXITS.has(String(pick.exit))
     ? String(pick.exit)

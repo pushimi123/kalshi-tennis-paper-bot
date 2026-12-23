@@ -414,18 +414,18 @@ check(
 // ------------------------------------------------- paper add-on log checks
 const addonStart = new Date(Date.now() + 2 * 3600 * 1000).toISOString();
 const addonRows = [
-  { ticker: "ADDON-A", event_ticker: "ADDON-E", player: "Fav One", event_title: "Fav One vs Dog Two", tour: "ATP", series: "KXATPMATCH", mid: 75, bid: 74, ask: 76, start_time: addonStart, live: false },
-  { ticker: "ADDON-B", event_ticker: "ADDON-E", player: "Dog Two", event_title: "Fav One vs Dog Two", tour: "ATP", series: "KXATPMATCH", mid: 25, bid: 24, ask: 26, start_time: addonStart, live: false },
+  { ticker: "ADDON-A", event_ticker: "ADDON-E", player: "Fav One", event_title: "Fav One vs Dog Two", tour: "ATP", series: "KXATPMATCH", mid: 92, bid: 91, ask: 93, start_time: addonStart, live: false },
+  { ticker: "ADDON-B", event_ticker: "ADDON-E", player: "Dog Two", event_title: "Fav One vs Dog Two", tour: "ATP", series: "KXATPMATCH", mid: 8, bid: 7, ask: 9, start_time: addonStart, live: false },
 ];
 const addonFav = prematchFavorite(addonRows);
 check(
-  "paper add-on picks the 70-79c pre-match favorite",
-  Boolean(addonFav) && addonFav.market_ticker === "ADDON-A" && addonFav.pre_mid === 75 && addonFav.pre_ask === 76 && inAddonBand(addonFav.pre_mid),
+  "paper add-on picks the 90c+ pre-match favorite",
+  Boolean(addonFav) && addonFav.market_ticker === "ADDON-A" && addonFav.pre_mid === 92 && addonFav.pre_ask === 93 && inAddonBand(addonFav.pre_mid),
   JSON.stringify(addonFav)
 );
 check(
   "paper add-on ignores the wrong band and doubles",
-  !inAddonBand(69.9) && !inAddonBand(80) && inAddonBand(70) && inAddonBand(79.9) &&
+  !inAddonBand(89.9) && !inAddonBand(100) && inAddonBand(90) && inAddonBand(99.9) &&
     prematchFavorite([
       { ...addonRows[0], event_title: "Fav One / Dog Two vs Other / Pair", player: "Fav One / Dog Two" },
       { ...addonRows[1], event_title: "Fav One / Dog Two vs Other / Pair", player: "Other / Pair" },
@@ -434,7 +434,7 @@ check(
 );
 const addonWatcher = { ...addonFav, status: "watching" };
 const addonStartMs = Date.parse(addonStart);
-const addonLive = { ...addonRows[0], live: true, mid: 64, bid: 63, ask: 65, start_time: addonStart };
+const addonLive = { ...addonRows[0], live: true, mid: 86, bid: 85, ask: 87, start_time: addonStart };
 check(
   "paper add-on waits strictly more than 30 minutes",
   paperAddonTrigger(addonWatcher, addonLive, addonStartMs + 30 * 60000) === null &&
@@ -443,18 +443,19 @@ check(
 );
 const addonTrigger = paperAddonTrigger(addonWatcher, addonLive, addonStartMs + 40 * 60000);
 check(
-  "paper add-on triggers at a 10c drop while still a favorite and charges the fee",
+  "paper add-on triggers at a 5c drop while still a favorite and charges the fee",
   Boolean(addonTrigger) &&
-    addonTrigger.trigger_ask === 65 &&
-    addonTrigger.trigger_mid === 64 &&
+    addonTrigger.trigger_ask === 87 &&
+    addonTrigger.trigger_mid === 86 &&
     addonTrigger.trigger_minute === 40 &&
-    Math.abs(addonTrigger.fee - 0.02) < 1e-9,
+    Math.abs(addonTrigger.fee - 0.01) < 1e-9,
   JSON.stringify(addonTrigger)
 );
 check(
-  "paper add-on rejects a 9c drop, a mid below 50c, and a non-live row",
-  paperAddonTrigger(addonWatcher, { ...addonLive, mid: 65.5, ask: 66 }, addonStartMs + 40 * 60000) === null &&
-    paperAddonTrigger(addonWatcher, { ...addonLive, mid: 49, ask: 48 }, addonStartMs + 40 * 60000) === null &&
+  "paper add-on rejects a 4c drop, a wide spread, a mid below 50c, and a non-live row",
+  paperAddonTrigger(addonWatcher, { ...addonLive, mid: 87.5, bid: 87, ask: 88 }, addonStartMs + 40 * 60000) === null &&
+    paperAddonTrigger(addonWatcher, { ...addonLive, mid: 84, bid: 81, ask: 87 }, addonStartMs + 40 * 60000) === null &&
+    paperAddonTrigger(addonWatcher, { ...addonLive, mid: 49, bid: 48, ask: 50 }, addonStartMs + 40 * 60000) === null &&
     paperAddonTrigger(addonWatcher, { ...addonLive, live: false }, addonStartMs + 40 * 60000) === null,
   ""
 );
@@ -464,8 +465,8 @@ const addonLoss = paperAddonResult(addonTriggered, 0);
 const addonMiss = paperAddonResult(addonWatcher, 1);
 check(
   "paper add-on settles at 1 contract with the logged ask and fee",
-  addonWin.status === "settled" && Math.abs(addonWin.pnl - 0.33) < 1e-9 &&
-    addonLoss.status === "settled" && Math.abs(addonLoss.pnl + 0.67) < 1e-9 &&
+  addonWin.status === "settled" && Math.abs(addonWin.pnl - 0.12) < 1e-9 &&
+    addonLoss.status === "settled" && Math.abs(addonLoss.pnl + 0.88) < 1e-9 &&
     addonMiss.status === "no_trigger" && addonMiss.pnl === null,
   JSON.stringify({ addonWin, addonLoss, addonMiss })
 );

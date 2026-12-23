@@ -12,22 +12,30 @@
 //   - frozen pre-match favourite (pre-mid) for the match
 //   - live bid, ask, mid and spread
 //
-// Win chance: live score + serve model, tilted by the pre-match data (capped).
-// Action for each side: buy YES at the live ask. Expected edge per contract
-// after fee = model chance - ask - fee/contract.
+// Win chance: the live market mid (de-vigged) is the base chance. Calibration
+// on 5,212 live score states from 94 paper matches (18-22 Dec 2026) showed the
+// market alone had Brier 0.1049 and log loss 0.3428, the live score model alone
+// 0.1392 / 0.4540, and every blend was worse than the market. Where the score
+// model called a <20c side 45%+, that side won 3.8% of the time. So the score
+// model is logged for learning only and the match data tilt may move the
+// chance by at most ANALYST_MAX_MODEL_SHIFT (3c) around the market. Action for
+// each side: buy YES at the live ask only when the chance beats ask plus fee.
 //
-// Strategy chosen for the match:
+// Strategy chosen for the match when a positive edge exists:
 //   - favourite_dip_swing: the pre-match favourite dipped below its pre-match
 //     price and still shows positive edge -> buy it; take profit at entry+40c,
 //     else settle.
 //   - favourite_hold: pre-match favourite with positive edge, no dip -> hold.
 //   - leader_hold: side the model says is ahead, positive edge -> hold.
 //   - comeback_value: trailing side whose comeback chance is underpriced -> hold.
-//   - best_price_fallback: no side shows positive edge; once the match is
-//     ANALYST_FALLBACK_MINUTES in play, take the side with the best edge anyway.
+//     Take profit +40c and half take profit tested on 3,941 live low-priced
+//     entries (5-45c, 69-day Kalshi candles): hold -6.8% ROI, full take profit
+//     -10.4%, half take profit -8.6%. Keep hold, and take no bet when there is
+//     no positive edge (no forced fallback bet).
 // One live bet per match; price 5-95c, spread 10c or less, fresh confirmed
 // live quote, smallest whole contract count whose price plus fee reaches $1.
 import {
+  ANALYST_MAX_MODEL_SHIFT,
   ANALYST_RULE,
   EVERY_MATCH_FALLBACK_MINUTES,
   EVERY_MATCH_MAX_PRICE,
@@ -137,8 +145,20 @@ export function analyzeLiveMatch(rows, options = {}) {
     : rows[1];
   if (!r1 || !r2) return null;
   const tilt = strengthTilt(r1, r2);
-  let scoreProb;
-  let p1;
+  // The live market mid (de-vigged) is the base chance. A new live market with
+  // no live score (common in ITF and Challenger) uses the same base.
+  const midOf = (row) => {
+    const mid = num(row.mid);
+    if (mid !== null && mid > 0) return mid;
+    const bid = num(row.bid);
+    const ask = num(row.ask);
+    return bid !== null && ask !== null && ask > bid ? (bid + ask) / 2 : null;
+  };
+  const m1 = midOf(r1);
+  const m2 = midOf(r2);
+  if (m1 === null || m2 === null || !(m1 + m2 > 0)) return null;
+  const marketProb = round(clamp(m1 / (m1 + m2), 0.02, 0.98), 6);
+  let scoreProb = marketProb;
   if (state) {
     const [serve1, serve2] = liveServeRates(
       servePctOf(r1),
@@ -148,25 +168,9 @@ export function analyzeLiveMatch(rows, options = {}) {
     );
     const bestOf = Number(state.best_of || r1._best_of || r1.matchup_best_of || 3) === 5 ? 5 : 3;
     scoreProb = liveWinProbability(state.score, { serveA: serve1, serveB: serve2, bestOf });
-    p1 = round(clamp(scoreProb + tilt, 0.03, 0.97), 6);
-  } else {
-    // New live market with no live score yet (common in ITF and Challenger).
-    // Use the two live mid prices as the market prior, then tilt it by the
-    // same match data. The confirmed live source and fresh price checks in
-    // the loop below still apply.
-    const midOf = (row) => {
-      const mid = num(row.mid);
-      if (mid !== null && mid > 0) return mid;
-      const bid = num(row.bid);
-      const ask = num(row.ask);
-      return bid !== null && ask !== null && ask > bid ? (bid + ask) / 2 : null;
-    };
-    const m1 = midOf(r1);
-    const m2 = midOf(r2);
-    if (m1 === null || m2 === null) return null;
-    scoreProb = round(clamp(m1 / (m1 + m2), 0.02, 0.98), 6);
-    p1 = round(clamp(scoreProb + tilt, 0.03, 0.97), 6);
   }
+  const shift = clamp(tilt, -ANALYST_MAX_MODEL_SHIFT, ANALYST_MAX_MODEL_SHIFT);
+  const p1 = round(clamp(marketProb + shift, 0.03, 0.97), 6);
   const props = new Map([
     [r1.ticker, p1],
     [r2.ticker, round(1 - p1, 6)],
@@ -212,9 +216,7 @@ export function analyzeLiveMatch(rows, options = {}) {
         : best.prob >= 0.5
           ? "leader_hold"
           : "comeback_value"
-    : fallback
-      ? "best_price_fallback"
-      : "wait";
+    : "wait";
   const { row, prob, bid, ask, spread, qty, fee, edge } = best;
   const analysis = {
     event_title: row.event_title || rows[0].event_title || null,
@@ -229,7 +231,7 @@ export function analyzeLiveMatch(rows, options = {}) {
     pre_mid: preMid === null ? null : round(preMid, 2),
     elapsed_min: Number.isFinite(elapsedMin) ? Math.round(elapsedMin) : null,
   };
-  if (!value && !fallback) return { bet: null, analysis };
+  if (!value) return { bet: null, analysis };
   const exitPolicy = strategy === "favourite_dip_swing" ? "take_profit_40c" : "hold";
   const age = Number(row.series_age);
   const price = round(ask / 100, 4);

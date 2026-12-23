@@ -1,11 +1,14 @@
 // Paper-mode logs. They never place a bet and never touch the ledger.
-// 1. 30-minute add-on slice: a 70-79c pre-match favorite that drops 10c live.
+// 1. 30-minute add-on slice: a 90c+ pre-match favorite that drops 5c live.
 // 2. Pre-match ask slice: a pre-match favorite whose YES ask is 50-74c.
 import {
   PAPER_ADDON_AFTER_MINUTES,
   PAPER_ADDON_BAND_MAX,
   PAPER_ADDON_BAND_MIN,
   PAPER_ADDON_DROP_CENTS,
+  PAPER_ADDON_MAX_ASK,
+  PAPER_ADDON_MAX_SPREAD,
+  PAPER_ADDON_MIN_ASK,
   PAPER_ADDON_MIN_LIVE_MID,
   PAPER_GULIN_DROP_CENTS,
   PAPER_GULIN_MAX_ASK,
@@ -123,8 +126,9 @@ export function prematchPaperEntry(rows, nowMs, options = {}) {
 }
 
 // Trigger when the match is more than 30 minutes past its start, the favorite's
-// live mid is still at least 50c, and its live ask is at least 10c below the
-// frozen pre-match mid.
+// live mid is still at least 50c, the quote is two-sided with a spread of 5c or
+// less, the ask is 5-95c, and the live ask is at least 5c below the frozen
+// pre-match mid.
 export function paperAddonTrigger(watcher, row, nowMs) {
   if (!watcher || !row || watcher.status !== "watching") return null;
   if (String(row.ticker) !== String(watcher.market_ticker)) return null;
@@ -137,7 +141,10 @@ export function paperAddonTrigger(watcher, row, nowMs) {
   const bid = Number(row.bid);
   const mid = Number(row.mid);
   if (!Number.isFinite(preMid)) return null;
-  if (!Number.isFinite(ask) || !(ask > 0 && ask < 100)) return null;
+  if (!Number.isFinite(bid) || !Number.isFinite(ask)) return null;
+  if (!(bid > 0 && ask > bid && ask < 100)) return null;
+  if (ask - bid > PAPER_ADDON_MAX_SPREAD) return null;
+  if (!(ask >= PAPER_ADDON_MIN_ASK && ask <= PAPER_ADDON_MAX_ASK)) return null;
   if (!Number.isFinite(mid) || !(mid >= PAPER_ADDON_MIN_LIVE_MID)) return null;
   if (!(ask <= preMid - PAPER_ADDON_DROP_CENTS)) return null;
   const age = Number(row.series_age);
@@ -145,7 +152,7 @@ export function paperAddonTrigger(watcher, row, nowMs) {
     trigger_at: iso(nowMs),
     trigger_ts: Math.floor(nowMs / 1000),
     trigger_minute: Math.floor((nowMs - startMs) / 60000),
-    trigger_bid: Number.isFinite(bid) ? round(bid, 2) : null,
+    trigger_bid: round(bid, 2),
     trigger_ask: round(ask, 2),
     trigger_mid: round(mid, 2),
     trigger_age: row.series_age === null || row.series_age === undefined || !Number.isFinite(age) ? null : Math.round(age),
