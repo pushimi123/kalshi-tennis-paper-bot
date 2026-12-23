@@ -2502,8 +2502,9 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
   // --- live favourite dip bets (the active strategies) ---
   // Heavy and moderate bands allow up to 2 entries per match (first entry plus
   // one re-entry when the live mid falls 5c more), max 25 open dip bets total,
-  // whole contracts with price plus fee >= $1. Hold to settlement. The watcher
-  // is the frozen pre-match reference and keeps the last entry's live mid.
+  // stake target 10% of available cash in whole contracts with a $1 floor.
+  // Hold to settlement. The watcher is the frozen pre-match reference and
+  // keeps the last entry's live mid.
   let heavyDipOpened = 0;
   let moderateDipOpened = 0;
   let dipReentries = 0;
@@ -2530,7 +2531,7 @@ async function runCycleStep(env, { data, settings, bot, elo, store, stamp, now, 
       const maxEntries = isHeavy ? HEAVY_DIP_MAX_ENTRIES : MODERATE_DIP_MAX_ENTRIES;
       if (priorDip.length >= maxEntries) continue;
       const entryNo = priorDip.length + 1;
-      const opts = { entryNo };
+      const opts = { entryNo, bankroll: balance };
       if (entryNo > 1) {
         const lastMid = Number(watcher.trigger_mid);
         if (!Number.isFinite(lastMid)) continue;

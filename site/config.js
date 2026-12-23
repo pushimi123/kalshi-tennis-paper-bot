@@ -309,8 +309,9 @@ export const PAPER_SWING_MAX_SIGNAL_AGE_SECONDS = 300; // candle data must be ne
 // is 5c or less and the ask is 5-95c. A match can get up to 2 entries: a
 // second entry needs the live mid at least 5c below the first entry's live
 // mid, inside the same 10-75 minute window and with the same filters. Hold to
-// settlement. Whole contracts with price plus fee at least $1 (usually 2 near
-// 90c). Max 25 open dip bets across both dip rules.
+// settlement. Up to 10% of available cash per bet in whole contracts, with a
+// price plus fee floor of $1 (usually 4 near 90c at $36 cash). Max 25 open dip
+// bets across both dip rules.
 // Backtest (up to 2 entries per match): n=146, win 98.6%, entry 87.7c,
 // +11.13% ROI after fee, t=10.01; +2c worse fill +8.90%; all 4 date folds
 // positive. Single entry only: n=105, win 99.0%, entry 89.8c, +9.03% ROI,
@@ -334,6 +335,9 @@ export const HEAVY_DIP_MAX_SPREAD = 5;
 export const HEAVY_DIP_MIN_ASK = 5;
 export const HEAVY_DIP_MAX_ASK = 95;
 export const HEAVY_DIP_MIN_COST_CENTS = 100;
+// Stake target is this share of available cash before each bet. Whole contracts
+// must stay within the target, but the $1 floor can exceed it at low cash.
+export const DIP_STAKE_FRACTION = 0.10;
 export const HEAVY_DIP_MAX_OPEN = 25;
 export const HEAVY_DIP_MAX_ENTRIES = 2; // first entry plus one re-entry per match
 export const HEAVY_DIP_REENTRY_DROP_CENTS = 5; // live mid must fall 5c below the last entry
@@ -345,8 +349,8 @@ export const HEAVY_DIP_LOOKBACK_MINUTES = 75;
 // same favourite has a live mid at least 8c below the pre-match mid, mid 50c
 // or more, spread 5c or less and ask 5-95c. Up to 2 entries per match like the
 // heavy rule: a second entry needs the live mid at least 5c below the first
-// entry's live mid. Hold to settlement. Same $1 whole-contract sizing as the
-// heavy rule; max 25 open dip bets total.
+// entry's live mid. Hold to settlement. Same 10%-of-cash stake sizing (with
+// the $1 floor) as the heavy rule; max 25 open dip bets total.
 // Backtest (up to 2 entries per match): n=323, win 85.1%, entry 78.5c,
 // +6.62% ROI after fee, t=2.68; +2c worse fill +4.13%; all 4 date folds
 // positive. Single entry only: n=199, win 87.4%, +6.19% ROI, t=2.16. Oct and

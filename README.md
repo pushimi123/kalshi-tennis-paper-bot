@@ -105,10 +105,12 @@ the secret it falls back to its D1 binding.
    filters. Hold to settlement. ATP, WTA, Challenger and ITF singles are
    included. Doubles are excluded. The fee is 0.07 × p × (1−p) per contract,
    rounded up to a whole cent per order, and the fee is charged on entry.
-4. **Stake and limits.** Both dip rules buy the smallest whole number of YES
-   contracts whose price plus fee reaches $1 (normally 2 contracts near 90c for
-   heavy and near 81c for moderate). Each rule allows up to 2 entries per match,
-   and both rules share max 25 open dip bets in total. `BETS_ENABLED`,
+4. **Stake and limits.** Both dip rules target **10% of available cash** per
+   bet, in the largest whole number of YES contracts whose price plus fee stays
+   within that target, with a $1 minimum floor (100c). At about $36.60 cash this
+   is normally 4 contracts near 90c. Each bet uses the cash balance before that
+   bet, so open bets lower the size of the next bet. Each rule allows up to 2
+   entries per match, and both rules share max 25 open dip bets in total. `BETS_ENABLED`,
    `HEAVY_DIP_ENABLED` and
    `MODERATE_DIP_ENABLED` are on; `ANALYST_BETS_ENABLED`, `BTC15M_BETS_ENABLED`,
    `PAPER_WATCHERS_ENABLED`, `PREMATCH_BETS_ENABLED` and
@@ -207,10 +209,11 @@ rule was allowed a second entry on the same match when the price falls 5c more.
   least 5c below the first entry's live mid, inside the same 10-75 minute
   window and with the same filters (`HEAVY_DIP_MAX_ENTRIES = 2`,
   `HEAVY_DIP_REENTRY_DROP_CENTS = 5`). Use a confirmed live source and a fresh
-  price (`liveBetReady`, price age 120s or less). Whole contracts whose price
-  plus fee is at least $1 (usually 2 contracts near 90c). Max 25 open dip bets
-  across both rules. Hold to settlement. No stop loss, no take profit, no early
-  sale.
+  price (`liveBetReady`, price age 120s or less). Target stake is 10% of
+  available cash in whole contracts, with a price plus fee floor of $1 (usually
+  4 contracts near 90c at $36 cash; `DIP_STAKE_FRACTION = 0.10`). Max 25 open
+  dip bets across both rules. Hold to settlement. No stop loss, no take profit,
+  no early sale.
 - **Moderate rule (`MODERATE_DIP_RULE = "live_moderate_fav_dip_pre90_92_d8_10_75m_2e5c_hold_v2"`).**
   Same entry, live filters, sizing, 2-entry limit and exit, but the pre-match
   favourite mid is 90c up to (but not including) 92c and the live drop must be
@@ -227,6 +230,13 @@ rule was allowed a second entry on the same match when the price falls 5c more.
   (n=177), Nov +11.5% (n=196), Dec +11.1% (n=96). 139 matches got 1 entry and
   165 matches got 2 entries. ITF Women was the weakest series at +3.5%.
   For reference, 1 entry per match on the same bands: n=304, +7.23% ROI.
+- **Stake sizing.** A 69-day replay from $36.61 cash with 10% of cash per bet
+  and whole contracts ended at $586.30 (+$549.69) with quoted fills, or
+  $245.93 (+$209.32) with fills 2c worse. At 5% per bet it ended at $182.72
+  (+$146.11), or $105.32 (+$68.71) with 2c worse fills. At 10% the largest
+  observed open stake was 56% of equity, and the largest realized drawdown was
+  $106.73 (no worse fill) or $47.80 (2c worse). These replay figures compound
+  profits and depend on bet order; they are estimates, not a promise.
 - **Caveats.** The heavy sample is small (146 trades, two losses). The 96.5c+
   subset had 0 losses in 58 trades at the old thresholds, which is too good to
   trust fully. Prices 96c+ before the match win more often than the market

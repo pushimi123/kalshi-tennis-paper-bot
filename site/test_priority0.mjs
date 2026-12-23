@@ -44,6 +44,7 @@ import {
   ANALYST_AI_RULE,
   BETS_ENABLED,
   BTC15M_BETS_ENABLED,
+  DIP_STAKE_FRACTION,
   HEAVY_DIP_ENABLED,
   HEAVY_DIP_LEGACY_RULES,
   HEAVY_DIP_MAX_AFTER_MINUTES,
@@ -107,7 +108,7 @@ import {
   isLegacySwingRule,
 } from "./config.js";
 import { gulinTrigger, paperAddonResult, prematchFavorite } from "./paper_addons.js";
-import { heavyDipPreMatchRef, heavyDipTrigger, moderateDipPreMatchRef, moderateDipTrigger } from "./heavy_dip.js";
+import { dipStakeContracts, heavyDipPreMatchRef, heavyDipTrigger, moderateDipPreMatchRef, moderateDipTrigger } from "./heavy_dip.js";
 import { collectSwingEntries, swingCandidate, swingContracts, swingDiagnostics, swingPreMatchRef } from "./swing.js";
 import { gameRolloverPreMatchRef, gameRolloverTrigger } from "./game_rollover.js";
 import { analyzeLiveMatch, strengthTilt } from "./analyst.js";
@@ -1280,6 +1281,22 @@ const freshDb = (file) => {
       cand.pre_mid === 97 && cand.live_mid === 88.5 && cand.spread === 1 &&
       cand.strategy === "heavy_fav_dip",
     JSON.stringify(cand)
+  );
+  check(
+    "dip stake targets 10% of available cash with a $1 floor",
+    DIP_STAKE_FRACTION === 0.1 &&
+      dipStakeContracts(90, 36.61, 100) === 4 &&
+      dipStakeContracts(90, 100, 100) === 11 &&
+      dipStakeContracts(90, null, 100) === 2 &&
+      dipStakeContracts(90, 5, 100) === 2,
+    JSON.stringify({ fraction: DIP_STAKE_FRACTION, q36: dipStakeContracts(90, 36.61, 100), q100: dipStakeContracts(90, 100, 100), qNull: dipStakeContracts(90, null, 100) })
+  );
+  const sizedCand = heavyDipTrigger(liveRow, watcher, nowMs, { bankroll: 36.61 });
+  check(
+    "dip trigger sizes the bet with available cash",
+    Boolean(sizedCand) && sizedCand.contracts === 4 && sizedCand.cost === 3.56 &&
+      sizedCand.fee === 0.03 && sizedCand.price_cents === 89,
+    JSON.stringify(sizedCand)
   );
   check(
     "heavy dip rejects early, late, wrong side, weak drop, wide spread and stale quotes",

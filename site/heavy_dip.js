@@ -3,8 +3,9 @@
 // Both rules freeze the pre-match favourite before the start. From 10 to 75
 // minutes after the start, they buy YES at the live ask when the same side has
 // dropped enough from its frozen pre-match mid, is still at 50c or more, has a
-// spread of 5c or less and an ask of 5-95c. Hold to settlement. Whole contracts
-// whose price plus fee is at least $1. A match can get up to 2 entries: a
+// spread of 5c or less and an ask of 5-95c. Hold to settlement. The stake
+// targets 10% of available cash in whole contracts, with a $1 minimum floor.
+// A match can get up to 2 entries: a
 // second entry needs the live mid at least 5c below the last entry's live mid,
 // inside the same window and filters. Max 25 open dip bets across both rules.
 //
@@ -20,6 +21,7 @@
 // positive. October was flat (-0.3%) and ITF Women was -0.6%, so this is a
 // lower-confidence forward paper test.
 import {
+  DIP_STAKE_FRACTION,
   HEAVY_DIP_MAX_AFTER_MINUTES,
   HEAVY_DIP_MAX_ASK,
   HEAVY_DIP_MAX_SPREAD,
@@ -87,6 +89,21 @@ const MODERATE_PARAMS = {
 const inPreBand = (preMid, p) =>
   Number.isFinite(preMid) && preMid >= p.minPreMid && preMid < p.maxPreMid;
 
+// Whole contracts for a target stake of DIP_STAKE_FRACTION of available cash.
+// The $1 minimum cost still sets the floor. The target never goes below the
+// floor, and the order cost stays within the target unless the floor is higher.
+export function dipStakeContracts(entryCents, bankrollDollars = null, minCostCents = 100) {
+  const price = Math.max(1, Number(entryCents) || 0);
+  const minQty = swingContracts(price, minCostCents);
+  const bankroll = Number(bankrollDollars);
+  if (!(bankroll > 0) || !Number.isFinite(bankroll)) return minQty;
+  const floor = Math.max(1, Number(minCostCents) || 1);
+  const targetCents = Math.max(floor, bankroll * 100 * DIP_STAKE_FRACTION);
+  let qty = Math.max(minQty, Math.floor(targetCents / price));
+  while (qty > minQty && qty * price + feeCents(price, qty) > targetCents + 1e-9) qty -= 1;
+  return qty;
+}
+
 // One pre-match singles match group -> frozen favourite reference, or null.
 function dipPreMatchRef(rows, p) {
   if (!Array.isArray(rows) || !rows.length) return null;
@@ -145,7 +162,7 @@ function dipTrigger(row, watcher, nowMs, p, opts = {}) {
   }
   const entryCents = round(ask, 2);
   if (entryCents < p.minAsk || entryCents > p.maxAsk) return null;
-  const qty = swingContracts(entryCents, p.minCostCents);
+  const qty = dipStakeContracts(entryCents, opts.bankroll, p.minCostCents);
   const price = round(entryCents / 100, 4);
   const fee = round(feeCents(entryCents, qty) / 100, 4);
   const cost = round(qty * price, 4);
