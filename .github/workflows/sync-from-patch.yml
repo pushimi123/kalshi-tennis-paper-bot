@@ -1,0 +1,23 @@
+name: sync from patch
+
+on: workflow_dispatch
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Apply patch from the site
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://kalshi-tennis-board-zyqsta-preview.freebuff.site/sync-stake-20261223.patch" -o /tmp/sync.patch
+          echo "a29d10bd3df824cf106cb7c284d75ff6b7d5cb644c6d4071c77525f61a29a2cc  /tmp/sync.patch" | sha256sum -c -
+          git apply --whitespace=nowarn /tmp/sync.patch
+          git add -A
+          git -c user.name="Freebuff" -c user.email="noreply@freebuff.com" commit -m "Size both live dip rules at 10% of available cash per bet" -m 'Add DIP_STAKE_FRACTION = 0.10 and dipStakeContracts() so each dip bet targets 10% of the cash balance before the bet, in whole contracts with a $1 minimum floor. Pass the balance from the live loop, expose the fraction in /api/state, and update the README, config comments and priority 0 tests.' -m $'\U0001F916 Generated with Freebuff\nCo-Authored-By: Freebuff <noreply@freebuff.com>'
+          git push origin HEAD:main
