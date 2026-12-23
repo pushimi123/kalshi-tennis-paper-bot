@@ -1,0 +1,23 @@
+name: sync from patch
+
+on: workflow_dispatch
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Apply patch from the site
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://kalshi-tennis-board-zyqsta-preview.freebuff.site/sync-dip-20261223.patch" -o /tmp/sync.patch
+          echo "1a52869b4664facff14d7a03cd48ba1f86621d1e7c61c6076bb589057167bfc2  /tmp/sync.patch" | sha256sum -c -
+          git apply --whitespace=nowarn /tmp/sync.patch
+          git add -A
+          git -c user.name="Freebuff" -c user.email="noreply@freebuff.com" commit -m "Allow two live dip entries per match and deploy wider dip rules" -m "Each heavy and moderate dip watcher can place a second entry when the live mid falls 5c below the last entry, within the same 10-75 minute window. Add entry_no to bets, per-entry ledger keys and update the backtest and docs."
+          git push origin HEAD:main
